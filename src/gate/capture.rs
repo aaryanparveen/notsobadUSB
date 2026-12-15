@@ -603,19 +603,27 @@ impl Out {
     }
 
     pub fn line(&self, kind: &str, text: &str) {
+        self.lines(kind, std::slice::from_ref(&text));
+    }
+
+    /// Several lines of one kind in one write (each cleaned of tabs and line breaks).
+    pub fn lines<S: AsRef<str>>(&self, kind: &str, texts: &[S]) {
         use std::io::Write;
-        let clean: String = text
-            .chars()
-            .map(|c| {
+        let mut buf = String::new();
+        for t in texts {
+            buf.push_str(kind);
+            buf.push('\t');
+            buf.extend(t.as_ref().chars().map(|c| {
                 if c == '\t' || c == '\n' || c == '\r' {
                     ' '
                 } else {
                     c
                 }
-            })
-            .collect();
+            }));
+            buf.push('\n');
+        }
         let mut l = self.0.lock();
-        let _ = writeln!(l, "{kind}\t{clean}");
+        let _ = l.write_all(buf.as_bytes());
         let _ = l.flush();
     }
 }
@@ -638,14 +646,124 @@ impl Drop for Winusb {
 }
 
 /// One IN pipe to read: its interface's WinUSB handle, number and class, the pipe, and (for
-/// HID) the report layout.
+/// HID) the report field map.
 struct InPipe {
     handle: usize,
+    iface: u8,
     class: u8,
     pipe: u8,
     max: u16,
     kind: &'static str,
-    layout: Option<super::hidcap::Layout>,
+    map: Option<super::hidcap::ReportMap>,
+}
+
+impl InPipe {
+    /// Bytes asked for per read: one packet for interrupt pipes (reports longer than a packet
+    /// are put back together by [`Transfers`]), 4 KiB for bulk.
+    fn read_len(&self) -> usize {
+        if self.kind == "bulk" {
+            4096
+        } else {
+            self.max.clamp(8, 1024) as usize
+        }
+    }
+}
+
+/// Puts HID transfers back together from packets the way the host controller ends a transfer
+/// for Windows' HID driver: at a short packet, or once the longest input report has arrived.
+/// Reports are then split by their declared lengths, so a report never gets decoded in pieces.
+#[derive(Default)]
+struct Transfers {
+    pending: Vec<Vec<u8>>,
+}
+
+impl Transfers {
+    /// Adds one read of pipe `idx`; returns the transfer when it is complete.
+    fn add(&mut self, idx: usize, p: &InPipe, data: &[u8]) -> Option<Vec<u8>> {
+        if self.pending.len() <= idx {
+            self.pending.resize(idx + 1, Vec::new());
+        }
+        let want = p
+            .map
+            .as_ref()
+            .map_or(0, |m| m.max_input_len())
+            .clamp(1, super::hidcap::MAX_DESCRIPTOR);
+        let buf = &mut self.pending[idx];
+        buf.extend_from_slice(data);
+        (data.len() < p.read_len() || buf.len() >= want).then(|| std::mem::take(buf))
+    }
+
+    /// Whatever is left half-sent when the capture ends.
+    fn rest(&mut self) -> Vec<(usize, Vec<u8>)> {
+        self.pending
+            .iter_mut()
+            .enumerate()
+            .filter(|(_, b)| !b.is_empty())
+            .map(|(i, b)| (i, std::mem::take(b)))
+            .collect()
+    }
+}
+
+/// KEY lines, never dropped. Up to 500 a second go out one by one as they come; past that (an
+/// injector flooding junk to bury its payload in) the rest of that second's keys are held and
+/// written together when the second ends (or every 4096 keys), each still its own KEY line in
+/// order, followed by a RAW line saying how many came in that second.
+struct KeyOut {
+    window: u64,
+    in_window: u32,
+    held: Vec<String>,
+}
+
+impl KeyOut {
+    const LIVE: u32 = 500;
+    const BATCH: usize = 4096;
+
+    fn new() -> Self {
+        Self {
+            window: crate::win::tick_ms(),
+            in_window: 0,
+            held: Vec::new(),
+        }
+    }
+
+    fn push(&mut self, out: &Out, t: String) {
+        self.tick(out);
+        self.in_window = self.in_window.saturating_add(1);
+        if self.in_window <= Self::LIVE && self.held.is_empty() {
+            out.line("KEY", &t);
+        } else {
+            self.held.push(t);
+            if self.held.len() >= Self::BATCH {
+                out.lines("KEY", &std::mem::take(&mut self.held));
+            }
+        }
+    }
+
+    /// Ends the current second when it is over.
+    fn tick(&mut self, out: &Out) {
+        let now = crate::win::tick_ms();
+        if now.saturating_sub(self.window) >= 1_000 {
+            self.flush(out);
+            self.window = now;
+            self.in_window = 0;
+        }
+    }
+
+    fn flush(&mut self, out: &Out) {
+        if !self.held.is_empty() {
+            out.lines("KEY", &std::mem::take(&mut self.held));
+        }
+        if self.in_window > Self::LIVE {
+            out.line(
+                "RAW",
+                &format!(
+                    "{} keys within one second, far faster than anyone types (all shown)",
+                    self.in_window
+                ),
+            );
+            self.in_window = 0;
+        }
+    }
 }
 
 /// A control transfer we make, logged as request + response packets.
@@ -704,7 +822,101 @@ fn guid_from(s: &str) -> windows_sys::core::GUID {
     windows_sys::core::GUID::from_u128(p(0, 32))
 }
 
-/// Opens the bound device through WinUSB and finds its HID interfaces.
+/// Reads one HID interface's report descriptor (as long as its HID descriptor says, which is
+/// what Windows asks for) and maps its reports. Whatever may keep keystrokes from being
+/// decoded is said as an INCOMPLETE line.
+fn hid_map(
+    out: &Out,
+    h: windows_sys::Win32::Devices::Usb::WINUSB_INTERFACE_HANDLE,
+    d: &windows_sys::Win32::Devices::Usb::USB_INTERFACE_DESCRIPTOR,
+    config: &[u8],
+) -> super::hidcap::ReportMap {
+    use super::hidcap::{self, MAX_DESCRIPTOR};
+    let n = d.bInterfaceNumber;
+    let incomplete = |why: &str| {
+        out.line(
+            "INCOMPLETE",
+            &format!("keystrokes may be missed on interface {n}: {why}"),
+        )
+    };
+    let declared = hidcap::report_descriptor_len(config, n).filter(|&l| l > 0);
+    let ask = declared.map_or(MAX_DESCRIPTOR, |l| (l as usize).min(MAX_DESCRIPTOR));
+    let read = control(out, h, 3, 0x81, 6, 0x2200, n as u16, ask as u16).filter(|r| !r.is_empty());
+    let map = match &read {
+        Some(rd) => {
+            if let Some(l) = declared {
+                if l as usize > MAX_DESCRIPTOR {
+                    incomplete(&format!(
+                        "its report descriptor is {l} bytes; only the first {MAX_DESCRIPTOR} were read"
+                    ));
+                } else if rd.len() < l as usize {
+                    incomplete(&format!(
+                        "it returned {} of the {l} report descriptor bytes it declares",
+                        rd.len()
+                    ));
+                }
+            }
+            // Device bytes: a parser panic must not skip the teardown.
+            let map = std::panic::catch_unwind(|| hidcap::report_map(rd)).unwrap_or_else(|_| {
+                incomplete("its report descriptor could not be parsed");
+                hidcap::ReportMap::default()
+            });
+            for why in &map.lossy {
+                incomplete(why);
+            }
+            map
+        }
+        // Unreadable: a boot keyboard or mouse is decoded by the boot layout, flagged as a
+        // guess; anything else cannot be decoded at all.
+        None => match (d.bInterfaceSubClass, d.bInterfaceProtocol) {
+            (1, 1) => {
+                incomplete("its report descriptor could not be read; reports are decoded as a boot keyboard's, which may be wrong");
+                hidcap::report_map(hidcap::BOOT_KEYBOARD)
+            }
+            (1, 2) => {
+                incomplete("its report descriptor could not be read; reports are decoded as a boot mouse's, which may be wrong");
+                hidcap::report_map(hidcap::BOOT_MOUSE)
+            }
+            _ => {
+                incomplete("its report descriptor could not be read, so nothing it sends can be decoded");
+                hidcap::ReportMap::default()
+            }
+        },
+    };
+    let kinds: Vec<String> = map
+        .reports
+        .iter()
+        .map(|r| {
+            let mut k: Vec<&str> = Vec::new();
+            if r.keys {
+                k.push("keys");
+            }
+            if r.pointer {
+                k.push("pointer");
+            }
+            if r.controls {
+                k.push("controls");
+            }
+            if k.is_empty() {
+                k.push("not decoded");
+            }
+            let id = if map.uses_ids {
+                format!("report {}", r.id)
+            } else {
+                "reports".into()
+            };
+            format!("{id} ({}, {} bytes)", k.join("+"), r.byte_len())
+        })
+        .collect();
+    if !kinds.is_empty() {
+        out.line(
+            "STATUS",
+            &format!("interface {n}: HID {}", kinds.join(", ")),
+        );
+    }
+    map
+}
+
 /// What a bound device offers to read, by kind of reader.
 struct Opened {
     dev: Winusb,
@@ -933,17 +1145,8 @@ fn open_winusb(instance: &str, out: &Out) -> Result<Opened, String> {
             }
             continue;
         }
-        // HID: the report descriptor (to tell the keyboard's report ID from the mouse's).
-        let layout = (d.bInterfaceClass == 0x03).then(|| {
-            match control(out, h, 3, 0x81, 6, 0x2200, d.bInterfaceNumber as u16, 1024) {
-                Some(rd) => super::hidcap::layout(&rd),
-                None => super::hidcap::Layout {
-                    has_keyboard: d.bInterfaceProtocol == 1,
-                    has_mouse: d.bInterfaceProtocol == 2,
-                    ..Default::default()
-                },
-            }
-        });
+        // HID: the report descriptor, mapped field by field (where every key is).
+        let map = (d.bInterfaceClass == 0x03).then(|| hid_map(out, h, &d, &config_raw));
         // Every IN pipe, interrupt or bulk: whatever the device sends is logged. Nothing is
         // ever written to these interfaces' OUT pipes.
         for p in 0..d.bNumEndpoints.min(16) {
@@ -976,11 +1179,12 @@ fn open_winusb(instance: &str, out: &Out) -> Result<Opened, String> {
             }
             pipes.push(InPipe {
                 handle: h as usize,
+                iface: d.bInterfaceNumber,
                 class: d.bInterfaceClass,
                 pipe: pi.PipeId,
                 max: pi.MaximumPacketSize,
                 kind,
-                layout,
+                map: map.clone(),
             });
         }
     }
@@ -991,6 +1195,172 @@ fn open_winusb(instance: &str, out: &Out) -> Result<Opened, String> {
         cdc,
         ptp,
     })
+}
+
+/// A reader stopped before the capture did. Unless the device is gone within 2 s (unplugged,
+/// or re-enumerated as something else), what it would have read is missing: INCOMPLETE.
+fn reader_ended(instance: &str, what: &str) {
+    let t0 = crate::win::tick_ms();
+    while crate::win::tick_ms().saturating_sub(t0) < 2_000 {
+        if cfg::locate(instance, false).is_none() {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    Out(std::io::stdout()).line("INCOMPLETE", what);
+}
+
+/// Turns HID transfers into KEY, MOUSE and INCOMPLETE lines. One decoder for every HID
+/// interface of the device: a modifier held in one report applies to keys sent in another.
+struct HidSink {
+    decoder: super::hidcap::Decoder,
+    keys: KeyOut,
+    /// KEY lines written.
+    typed: u32,
+    /// (interface, reason) already said as INCOMPLETE: each is said once.
+    said: Vec<(u8, &'static str)>,
+    moves: u32,
+    mx: i64,
+    my: i64,
+    clicks: u32,
+    at: Option<(Option<i32>, Option<i32>)>,
+    last_mouse: u64,
+}
+
+impl HidSink {
+    fn new() -> Self {
+        Self {
+            decoder: Default::default(),
+            keys: KeyOut::new(),
+            typed: 0,
+            said: Vec::new(),
+            moves: 0,
+            mx: 0,
+            my: 0,
+            clicks: 0,
+            at: None,
+            last_mouse: 0,
+        }
+    }
+
+    fn once(&mut self, out: &Out, iface: u8, reason: &'static str, text: String) {
+        if !self.said.contains(&(iface, reason)) {
+            self.said.push((iface, reason));
+            out.line("INCOMPLETE", &text);
+        }
+    }
+
+    /// One complete transfer of HID pipe `idx`.
+    fn transfer(&mut self, out: &Out, idx: usize, p: &InPipe, data: &[u8]) {
+        // Device bytes: the decoder never panics on them, and if it did, the capture (and its
+        // teardown) would go on with this transfer marked as not decoded.
+        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            self.decode(out, idx, p, data)
+        }));
+        if r.is_err() {
+            self.once(
+                out,
+                p.iface,
+                "panic",
+                format!(
+                    "keystrokes not decodable: the decoder failed on a report (interface {})",
+                    p.iface
+                ),
+            );
+        }
+    }
+
+    fn decode(&mut self, out: &Out, idx: usize, p: &InPipe, data: &[u8]) {
+        use super::hidcap::{MAX_HELD, MAX_PIECES};
+        let Some(map) = &p.map else { return };
+        let iface = p.iface;
+        let (pieces, cut) = map.split(data);
+        if cut {
+            self.once(
+                out,
+                iface,
+                "cut",
+                format!(
+                    "keystrokes not decodable: more than {MAX_PIECES} reports in one transfer (interface {iface})"
+                ),
+            );
+        }
+        for pc in pieces {
+            let Some(d) = pc.decoded else {
+                // A report that is no keyboard, pointer or control we know: it may type
+                // something we cannot show, so the capture is not complete.
+                self.once(
+                    out,
+                    iface,
+                    "report",
+                    format!(
+                        "keystrokes not decodable: report id {}, {} bytes (interface {iface})",
+                        pc.id.map_or("none".to_string(), |i| i.to_string()),
+                        pc.len
+                    ),
+                );
+                continue;
+            };
+            let ev = self
+                .decoder
+                .feed(((idx as u32) << 8) | pc.id.unwrap_or(0) as u32, &d);
+            if ev.overflow {
+                self.once(
+                    out,
+                    iface,
+                    "overflow",
+                    format!(
+                        "keystrokes not decodable: more than {MAX_HELD} keys held at once (interface {iface})"
+                    ),
+                );
+            }
+            for t in ev.tokens {
+                self.typed = self.typed.saturating_add(1);
+                self.keys.push(out, t);
+            }
+            if let Some(ptr) = ev.pointer {
+                self.moves = self.moves.saturating_add(1);
+                self.mx = self.mx.saturating_add(ptr.dx as i64);
+                self.my = self.my.saturating_add(ptr.dy as i64);
+                if ptr.buttons != 0 {
+                    self.clicks = self.clicks.saturating_add(1);
+                }
+                if ptr.x.is_some() || ptr.y.is_some() {
+                    self.at = Some((ptr.x, ptr.y));
+                }
+            }
+        }
+    }
+
+    /// Ends the KEY second and writes the pointer summary every half second.
+    fn tick(&mut self, out: &Out) {
+        self.keys.tick(out);
+        if self.moves > 0 && crate::win::tick_ms().saturating_sub(self.last_mouse) > 500 {
+            self.mouse_line(out);
+        }
+    }
+
+    fn mouse_line(&mut self, out: &Out) {
+        let mut s = format!("moved {},{}", self.mx, self.my);
+        if self.clicks > 0 {
+            s.push_str(&format!(", {} click report(s)", self.clicks));
+        }
+        if let Some((x, y)) = self.at {
+            let v = |c: Option<i32>| c.map_or("?".to_string(), |c| c.to_string());
+            s.push_str(&format!(", pointer at {},{} (absolute)", v(x), v(y)));
+        }
+        out.line("MOUSE", &s);
+        (self.moves, self.mx, self.my, self.clicks, self.at) = (0, 0, 0, 0, None);
+        self.last_mouse = crate::win::tick_ms();
+    }
+
+    /// Writes everything still held.
+    fn finish(&mut self, out: &Out) {
+        self.keys.flush(out);
+        if self.moves > 0 {
+            self.mouse_line(out);
+        }
+    }
 }
 
 /// Captures a device the gate is holding: binds WinUSB while it is switched off, verifies,
@@ -1076,101 +1446,123 @@ pub fn session(
         // Bounded: if a device floods, its readers wait (the device is simply not read faster);
         // memory never grows without limit. The capture keeps running.
         let (tx, rx) = std::sync::mpsc::sync_channel::<(usize, Vec<u8>)>(4096);
-        let mut threads = Vec::new();
+        // Every reader with what it reads, so one that dies is named (M6).
+        let mut threads: Vec<(String, std::thread::JoinHandle<()>)> = Vec::new();
         for (idx, hif) in hids.iter().enumerate() {
             let tx = tx.clone();
-            let (h, pipe, max) = (
-                hif.handle,
-                hif.pipe,
-                if hif.kind == "bulk" {
-                    4096
-                } else {
-                    hif.max.clamp(8, 1024) as usize
-                },
-            );
+            let (h, pipe, len, hid) = (hif.handle, hif.pipe, hif.read_len(), hif.map.is_some());
+            let what = format!("interface {} pipe {:02X} reader", hif.iface, hif.pipe);
+            let (w, inst) = (what.clone(), instance.to_string());
             let stop_ptr = stop as *const std::sync::atomic::AtomicBool as usize;
-            threads.push(std::thread::spawn(move || {
-                let stop = unsafe { &*(stop_ptr as *const std::sync::atomic::AtomicBool) };
-                let mut buf = vec![0u8; max];
-                while !stop.load(Ordering::Acquire) {
-                    let mut got = 0u32;
-                    let ok = unsafe {
-                        WinUsb_ReadPipe(
-                            h as _,
-                            pipe,
-                            buf.as_mut_ptr(),
-                            buf.len() as u32,
-                            &mut got,
-                            std::ptr::null(),
-                        )
-                    } != 0;
-                    if ok {
-                        if got > 0 && tx.send((idx, buf[..got as usize].to_vec())).is_err() {
-                            break;
+            threads.push((
+                what,
+                std::thread::spawn(move || {
+                    let stop = unsafe { &*(stop_ptr as *const std::sync::atomic::AtomicBool) };
+                    let mut buf = vec![0u8; len];
+                    let mut failed = None;
+                    while !stop.load(Ordering::Acquire) {
+                        let mut got = 0u32;
+                        let ok = unsafe {
+                            WinUsb_ReadPipe(
+                                h as _,
+                                pipe,
+                                buf.as_mut_ptr(),
+                                buf.len() as u32,
+                                &mut got,
+                                std::ptr::null(),
+                            )
+                        } != 0;
+                        if ok {
+                            // HID: an empty packet ends a transfer too, so it is passed on.
+                            let got = (got as usize).min(buf.len());
+                            if (got > 0 || hid) && tx.send((idx, buf[..got].to_vec())).is_err() {
+                                break;
+                            }
+                            continue;
                         }
-                        continue;
+                        match last() {
+                            121 => {} // ERROR_SEM_TIMEOUT: nothing sent in 500 ms
+                            // DEVICE_NOT_CONNECTED, BAD_COMMAND, OPERATION_ABORTED, INVALID_HANDLE:
+                            // the device is gone (unplugged or re-enumerated), we stopped, or
+                            // the pipe broke.
+                            e @ (1167 | 22 | 995 | 6) => {
+                                failed = Some(e);
+                                break;
+                            }
+                            _ => std::thread::sleep(std::time::Duration::from_millis(100)), // anything else: keep reading
+                        }
                     }
-                    match last() {
-                        121 => {} // ERROR_SEM_TIMEOUT: nothing sent in 500 ms
-                        // The device itself is gone (unplugged, or it re-enumerated as something else).
-                        1167 | 22 | 995 | 6 => break, // DEVICE_NOT_CONNECTED, BAD_COMMAND, OPERATION_ABORTED, INVALID_HANDLE
-                        _ => std::thread::sleep(std::time::Duration::from_millis(100)), // anything else: keep reading
+                    if let Some(e) = failed.filter(|_| !stop.load(Ordering::Acquire)) {
+                        reader_ended(&inst, &format!("{w} stopped unexpectedly (error {e})"));
                     }
-                }
-            }));
+                }),
+            ));
         }
         // Storage: one reader per mass-storage interface asks what is on it (read-only SCSI)
         // and lists it. The device stays captured afterwards, until you stop or unplug it.
         for m in storage.iter().copied() {
             let stop_ptr = stop as *const std::sync::atomic::AtomicBool as usize;
-            threads.push(std::thread::spawn(move || {
-                let stop = unsafe { &*(stop_ptr as *const std::sync::atomic::AtomicBool) };
-                let out = Out(std::io::stdout());
-                super::msc::scan(m, &out, stop, defender);
-            }));
+            threads.push((
+                format!("storage (interface {}) reader", m.iface),
+                std::thread::spawn(move || {
+                    let stop = unsafe { &*(stop_ptr as *const std::sync::atomic::AtomicBool) };
+                    let out = Out(std::io::stdout());
+                    super::msc::scan(m, &out, stop, defender);
+                }),
+            ));
         }
         // Serial and network functions (cdc.rs), cameras and phones (ptp.rs): each driven by its
         // own reader with the same stop flag; they only ever send the requests their module's
         // closed enum allows.
         for f in cdc.iter().cloned() {
             let stop_ptr = stop as *const std::sync::atomic::AtomicBool as usize;
-            threads.push(std::thread::spawn(move || {
-                let stop = unsafe { &*(stop_ptr as *const std::sync::atomic::AtomicBool) };
-                let out = Out(std::io::stdout());
-                let summary = super::cdc::run(
-                    &f,
-                    stop,
-                    &mut |k, fields| out.fields(k, &fields),
-                    &mut |d, ep, k, c, st, x| out.pkt(d, ep, k, c, st, x),
-                );
-                out.line("STATUS", &summary);
-            }));
+            let what = format!(
+                "{} (interface {}) reader",
+                f.kind.label(),
+                f.control_iface
+            );
+            let (w, inst) = (what.clone(), instance.to_string());
+            threads.push((
+                what,
+                std::thread::spawn(move || {
+                    let stop = unsafe { &*(stop_ptr as *const std::sync::atomic::AtomicBool) };
+                    let out = Out(std::io::stdout());
+                    let summary = super::cdc::run(
+                        &f,
+                        stop,
+                        &mut |k, fields| out.fields(k, &fields),
+                        &mut |d, ep, k, c, st, x| out.pkt(d, ep, k, c, st, x),
+                    );
+                    out.line("STATUS", &summary);
+                    // It streams until stopped: ending before that, with the device still
+                    // there, leaves the rest of what it says unread.
+                    if !stop.load(Ordering::Acquire) {
+                        reader_ended(&inst, &format!("{w} stopped unexpectedly: {summary}"));
+                    }
+                }),
+            ));
         }
         for f in ptp.iter().copied() {
             let stop_ptr = stop as *const std::sync::atomic::AtomicBool as usize;
-            threads.push(std::thread::spawn(move || {
-                let stop = unsafe { &*(stop_ptr as *const std::sync::atomic::AtomicBool) };
-                let out = Out(std::io::stdout());
-                super::ptp::run(
-                    &f,
-                    stop,
-                    &mut |k, fields| out.fields(k, &fields),
-                    &mut |d, ep, k, c, st, x| out.pkt(d, ep, k, c, st, x),
-                );
-            }));
+            threads.push((
+                format!("camera/phone (interface {}) reader", f.iface),
+                std::thread::spawn(move || {
+                    let stop = unsafe { &*(stop_ptr as *const std::sync::atomic::AtomicBool) };
+                    let out = Out(std::io::stdout());
+                    super::ptp::run(
+                        &f,
+                        stop,
+                        &mut |k, fields| out.fields(k, &fields),
+                        &mut |d, ep, k, c, st, x| out.pkt(d, ep, k, c, st, x),
+                    );
+                }),
+            ));
         }
         // Without IN pipes nothing would keep the queue open: watch for the unplug instead.
         let keep_open = hids.is_empty().then(|| tx.clone());
         drop(tx);
-        let mut decoders: Vec<super::hidcap::KeyDecoder> =
-            hids.iter().map(|_| Default::default()).collect();
-        // Media, launch and power buttons (consumer / system control reports).
-        let mut controls: Vec<super::hidcap::ControlDecoder> =
-            hids.iter().map(|_| Default::default()).collect();
-        let (mut moves, mut mx, mut my, mut last_mouse, mut clicks) =
-            (0u32, 0i32, 0i32, 0u64, 0u32);
-        let mut keys = 0u32;
-        let (mut burst_start, mut burst_count, mut burst_dropped) = (0u64, 0u32, 0u32);
+        let mut transfers = Transfers::default();
+        let mut sink = HidSink::new();
         // Runs until you stop it (the app closes our stdin) or the device is really gone. No time
         // or volume limit: the app caps what it keeps on screen.
         let end_reason = loop {
@@ -1179,61 +1571,13 @@ pub fn session(
             }
             match rx.recv_timeout(std::time::Duration::from_millis(250)) {
                 Ok((idx, data)) => {
-                    out.pkt(
-                        "in",
-                        hids[idx].pipe,
-                        hids[idx].kind,
-                        hids[idx].class,
-                        None,
-                        &data,
-                    );
-                    let Some(l) = hids[idx].layout else { continue };
-                    let (id, payload) = if l.uses_ids {
-                        (data.first().copied(), &data[1.min(data.len())..])
-                    } else {
-                        (None, &data[..])
-                    };
-                    let is_kb = if l.uses_ids {
-                        id.is_some() && id == l.keyboard_id
-                    } else {
-                        l.has_keyboard && !l.has_mouse
-                    };
-                    let is_mouse = if l.uses_ids {
-                        id.is_some() && id == l.mouse_id
-                    } else {
-                        l.has_mouse && !l.has_keyboard
-                    };
-                    if is_kb {
-                        for t in decoders[idx].feed(payload) {
-                            keys += 1;
-                            // More than 500 keys in a second: summarise instead of streaming each.
-                            let now = crate::win::tick_ms();
-                            if now - burst_start >= 1_000 {
-                                if burst_dropped > 0 {
-                                    out.line("RAW", &format!("{burst_dropped} more keys in that second (too fast to show one by one)"));
-                                }
-                                (burst_start, burst_count, burst_dropped) = (now, 0, 0);
-                            }
-                            burst_count += 1;
-                            if burst_count <= 500 {
-                                out.line("KEY", &t);
-                            } else {
-                                burst_dropped += 1;
-                            }
-                        }
-                    } else if let Some(names) = controls[idx].feed(&l, id, payload) {
-                        for n in names {
-                            keys += 1;
-                            out.line("KEY", n);
-                        }
-                    } else if is_mouse {
-                        if let Some((b, dx, dy)) = super::hidcap::mouse(payload) {
-                            moves += 1;
-                            mx += dx as i32;
-                            my += dy as i32;
-                            if b != 0 {
-                                clicks += 1;
-                            }
+                    let p = &hids[idx];
+                    if !data.is_empty() {
+                        out.pkt("in", p.pipe, p.kind, p.class, None, &data);
+                    }
+                    if p.map.is_some() {
+                        if let Some(t) = transfers.add(idx, p, &data) {
+                            sink.transfer(out, idx, p, &t);
                         }
                     }
                 }
@@ -1246,22 +1590,14 @@ pub fn session(
                     break "the device was unplugged or re-enumerated";
                 }
             }
-            let now = crate::win::tick_ms();
-            if moves > 0 && now - last_mouse > 500 {
-                out.line(
-                    "MOUSE",
-                    &format!(
-                        "moved {mx},{my}{}",
-                        if clicks > 0 {
-                            format!(", {clicks} click report(s)")
-                        } else {
-                            String::new()
-                        }
-                    ),
-                );
-                (moves, mx, my, clicks, last_mouse) = (0, 0, 0, 0, now);
-            }
+            sink.tick(out);
         };
+        // A report still half-sent is decoded as far as it goes.
+        for (idx, t) in transfers.rest() {
+            sink.transfer(out, idx, &hids[idx], &t);
+        }
+        sink.finish(out);
+        let keys = sink.typed;
         stop.store(true, Ordering::Release);
         // Close the queue first: a reader blocked on a full queue then gets an error and exits,
         // so joining can never hang and the teardown always runs.
@@ -1276,8 +1612,10 @@ pub fn session(
                 WinUsb_AbortPipe(m.handle as _, m.bulk_out);
             }
         }
-        for t in threads {
-            let _ = t.join();
+        for (what, t) in threads {
+            if t.join().is_err() {
+                out.line("INCOMPLETE", &format!("{what} stopped unexpectedly"));
+            }
         }
         drop(dev);
         Ok(format!("{end_reason}; {keys} key(s) captured"))
