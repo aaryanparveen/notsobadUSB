@@ -158,6 +158,37 @@ pub fn program_files() -> std::path::PathBuf {
     if path.is_empty() { std::path::PathBuf::from(r"C:\Program Files") } else { std::path::PathBuf::from(path) }
 }
 
+/// Removes `%ProgramData%\notsobadUSB` (gate log of early builds). Elevated only; the
+/// folder is admin-only, and a link in its place is removed as a link, never walked.
+pub fn remove_legacy_program_data() {
+    use windows_sys::Win32::System::Com::CoTaskMemFree;
+    use windows_sys::Win32::UI::Shell::{FOLDERID_ProgramData, SHGetKnownFolderPath};
+    let mut p: windows_sys::core::PWSTR = std::ptr::null_mut();
+    let hr = unsafe { SHGetKnownFolderPath(&FOLDERID_ProgramData, 0, std::ptr::null_mut(), &mut p) };
+    let base = if hr >= 0 && !p.is_null() { unsafe { crate::win::from_wide_ptr(p, 1024) } } else { String::new() };
+    if !p.is_null() {
+        unsafe { CoTaskMemFree(p as *const core::ffi::c_void) };
+    }
+    if base.is_empty() {
+        return;
+    }
+    let dir = std::path::PathBuf::from(base).join("notsobadUSB");
+    match std::fs::symlink_metadata(&dir) {
+        Ok(md) if md.file_type().is_symlink() => {
+            let _ = std::fs::remove_dir(&dir);
+        }
+        Ok(md) if md.is_dir() => {
+            use std::os::windows::fs::MetadataExt;
+            if md.file_attributes() & 0x400 != 0 {
+                let _ = std::fs::remove_dir(&dir); // junction: the link only
+            } else {
+                let _ = std::fs::remove_dir_all(&dir);
+            }
+        }
+        _ => {}
+    }
+}
+
 /// `C:\Windows\System32` from the kernel, never from `%SystemRoot%`.
 pub fn system32() -> std::path::PathBuf {
     let mut buf = [0u16; 512];
@@ -201,8 +232,13 @@ pub fn fingerprint(r: &crate::device::DeviceReport) -> String {
 
 /// Serialises every gate change across processes (the elevated helper, its install-then
 /// parent and the service): none of them may act while another is half-way through.
-/// Global\ objects can only be created by admins/services, so a standard user cannot squat
-/// the name. An abandoned lock (holder crashed) is taken over; recover() repairs the state.
+///
+/// Any user can create a mutex in Global\, so the name could be squatted. The lock is
+/// created with a DACL for SYSTEM and Administrators only, and an existing object is used
+/// only if its owner is SYSTEM or Administrators. A squatted name never blocks the gate
+/// (turning it off must always work): callers then go ahead without the lock and log it.
+/// The lock only orders our own elevated processes, which a standard user cannot start.
+/// An abandoned lock (holder crashed) is taken over; recover() repairs the state.
 pub struct GateLock(windows_sys::Win32::Foundation::HANDLE);
 
 impl Drop for GateLock {
@@ -214,22 +250,64 @@ impl Drop for GateLock {
     }
 }
 
-pub fn lock(timeout_ms: u32) -> Option<GateLock> {
-    use windows_sys::Win32::Foundation::{CloseHandle, WAIT_ABANDONED, WAIT_OBJECT_0};
-    use windows_sys::Win32::System::Threading::{CreateMutexW, OpenMutexW, SYNCHRONIZATION_SYNCHRONIZE, WaitForSingleObject};
-    let name = crate::win::wide(r"Global\notsobadUSB.gate");
-    let mut h = unsafe { CreateMutexW(std::ptr::null(), 0, name.as_ptr()) };
-    if h.is_null() {
-        h = unsafe { OpenMutexW(SYNCHRONIZATION_SYNCHRONIZE, 0, name.as_ptr()) };
+pub enum Lock {
+    Held(GateLock),
+    /// The name is taken by an object we do not trust: go ahead unserialised.
+    Squatted,
+    /// Another gate change holds it.
+    Busy,
+}
+
+impl Lock {
+    pub fn busy(&self) -> bool {
+        matches!(self, Lock::Busy)
     }
+}
+
+fn owner_trusted(h: windows_sys::Win32::Foundation::HANDLE) -> bool {
+    use windows_sys::Win32::Foundation::LocalFree;
+    use windows_sys::Win32::Security::Authorization::{GetSecurityInfo, SE_KERNEL_OBJECT};
+    use windows_sys::Win32::Security::{IsWellKnownSid, OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID, WinBuiltinAdministratorsSid, WinLocalSystemSid};
+    let mut owner: PSID = std::ptr::null_mut();
+    let mut sd: PSECURITY_DESCRIPTOR = std::ptr::null_mut();
+    let r = unsafe { GetSecurityInfo(h, SE_KERNEL_OBJECT, OWNER_SECURITY_INFORMATION, &mut owner, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut(), &mut sd) };
+    let ok = r == 0 && !owner.is_null() && unsafe { IsWellKnownSid(owner, WinLocalSystemSid) != 0 || IsWellKnownSid(owner, WinBuiltinAdministratorsSid) != 0 };
+    if !sd.is_null() {
+        unsafe { LocalFree(sd as _) };
+    }
+    ok
+}
+
+pub fn lock(timeout_ms: u32) -> Lock {
+    use windows_sys::Win32::Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, LocalFree, WAIT_ABANDONED, WAIT_OBJECT_0};
+    use windows_sys::Win32::Security::Authorization::{ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1};
+    use windows_sys::Win32::Security::{PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES};
+    use windows_sys::Win32::System::Threading::{CreateMutexW, WaitForSingleObject};
+    let name = crate::win::wide(r"Global\notsobadUSB.gate");
+    // Protected DACL: full access for SYSTEM and Administrators, nobody else.
+    let sddl = crate::win::wide("D:P(A;;GA;;;SY)(A;;GA;;;BA)");
+    let mut sd: PSECURITY_DESCRIPTOR = std::ptr::null_mut();
+    if unsafe { ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl.as_ptr(), SDDL_REVISION_1, &mut sd, std::ptr::null_mut()) } == 0 {
+        return Lock::Squatted;
+    }
+    let sa = SECURITY_ATTRIBUTES { nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32, lpSecurityDescriptor: sd, bInheritHandle: 0 };
+    let h = unsafe { CreateMutexW(&sa, 0, name.as_ptr()) };
+    let existed = unsafe { GetLastError() } == ERROR_ALREADY_EXISTS;
+    unsafe { LocalFree(sd as _) };
+    // Null: the name exists as something we cannot open (another type, or a DACL that shuts
+    // out administrators): only a squatter does that.
     if h.is_null() {
-        return None;
+        return Lock::Squatted;
+    }
+    if existed && !owner_trusted(h) {
+        unsafe { CloseHandle(h) };
+        return Lock::Squatted;
     }
     match unsafe { WaitForSingleObject(h, timeout_ms) } {
-        WAIT_OBJECT_0 | WAIT_ABANDONED => Some(GateLock(h)),
+        WAIT_OBJECT_0 | WAIT_ABANDONED => Lock::Held(GateLock(h)),
         _ => {
             unsafe { CloseHandle(h) };
-            None
+            Lock::Busy
         }
     }
 }

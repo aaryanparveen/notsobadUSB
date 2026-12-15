@@ -56,6 +56,33 @@ fn write_dword(sub: &str, name: &str, v: Option<u32>) -> bool {
     ok
 }
 
+/// Deletes `HKCU\Software\notsobadUSB\HardeningBackup` and `HKCU\Software\notsobadUSB` when
+/// they hold nothing (a backup is only needed while a toggle is on).
+pub fn tidy_registry() {
+    use windows_sys::Win32::System::Registry::RegDeleteKeyW;
+    for sub in [BACKUP, r"Software\notsobadUSB"] {
+        if key_is_empty(sub) {
+            let s = wide(sub);
+            unsafe { RegDeleteKeyW(HKEY_CURRENT_USER, s.as_ptr()) };
+        }
+    }
+}
+
+fn key_is_empty(sub: &str) -> bool {
+    use windows_sys::Win32::System::Registry::RegQueryInfoKeyW;
+    let s = wide(sub);
+    let mut hk: HKEY = std::ptr::null_mut();
+    if unsafe { RegOpenKeyExW(HKEY_CURRENT_USER, s.as_ptr(), 0, KEY_READ, &mut hk) } != 0 {
+        return false;
+    }
+    let (mut subkeys, mut values) = (0u32, 0u32);
+    let r = unsafe {
+        RegQueryInfoKeyW(hk, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null(), &mut subkeys, std::ptr::null_mut(), std::ptr::null_mut(), &mut values, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut())
+    };
+    unsafe { RegCloseKey(hk) };
+    r == 0 && subkeys == 0 && values == 0
+}
+
 /// Sentinel stored in the backup key meaning "the value did not exist".
 const ABSENT: u32 = 0xFFFF_FFFE;
 
@@ -111,6 +138,7 @@ impl Toggle {
             };
             let ok = write_dword(k, n, restore);
             write_dword(BACKUP, &backup_name, None);
+            tidy_registry();
             ok
         }
     }

@@ -22,6 +22,9 @@ pub struct Settings {
     pub close_to_tray: bool,
     pub sounds: bool,
     pub alert_window: bool,
+    /// Delete the app's logs and saved reports when it closes (and any left by a crash when
+    /// it starts). Settings and trusted devices are kept.
+    pub wipe_on_exit: bool,
     /// Device instance IDs the user trusts (upper-case).
     pub trusted: BTreeSet<String>,
 }
@@ -43,6 +46,7 @@ impl Default for Settings {
             close_to_tray: true,
             sounds: true,
             alert_window: true,
+            wipe_on_exit: true,
             trusted: BTreeSet::new(),
         }
     }
@@ -87,6 +91,7 @@ impl Settings {
                 "close_to_tray" => s.close_to_tray = b(v).unwrap_or(s.close_to_tray),
                 "sounds" => s.sounds = b(v).unwrap_or(s.sounds),
                 "alert_window" => s.alert_window = b(v).unwrap_or(s.alert_window),
+                "wipe_on_exit" => s.wipe_on_exit = b(v).unwrap_or(s.wipe_on_exit),
                 "trusted" if !v.is_empty() => {
                     s.trusted.insert(v.to_uppercase());
                 }
@@ -118,6 +123,7 @@ impl Settings {
         kv("close_to_tray", self.close_to_tray.to_string());
         kv("sounds", self.sounds.to_string());
         kv("alert_window", self.alert_window.to_string());
+        kv("wipe_on_exit", self.wipe_on_exit.to_string());
         for t in &self.trusted {
             kv("trusted", t.clone());
         }

@@ -153,11 +153,25 @@ fn fail(s: &str) -> u32 {
     EXIT_ERROR
 }
 
+/// Takes the gate lock for a change; refuses while another change runs. A squatted lock
+/// name never blocks (turning the gate off must always work): logged and ignored.
+fn take_lock() -> Result<super::Lock, u32> {
+    match super::lock(120_000) {
+        super::Lock::Busy => Err(fail("another gate change is still running; try again in a minute")),
+        l @ super::Lock::Squatted => {
+            log_line("WARNING: the gate lock name is held by a non-admin object; continuing without it");
+            Ok(l)
+        }
+        l => Ok(l),
+    }
+}
+
 /// After the gate is off: remove the helper, its service, its log and our HKLM key.
 fn cleanup_if_off(log: policy::Log) -> Result<(), String> {
     if policy::phase() != policy::Phase::Off {
         return Ok(());
     }
+    super::remove_legacy_program_data();
     let mut r = super::service::remove_all();
     if !super::reg::delete_tree(super::APP_KEY) && r.is_ok() {
         r = Err(format!("could not delete HKLM\\{}", super::APP_KEY));
@@ -266,7 +280,10 @@ pub fn cli(args: &[String]) -> u32 {
         // Off: normally from the installed copy (removes itself after exit); also from the
         // app's exe, so a missing helper never blocks turning the gate off.
         "disable" | "uninstall" => {
-            let Some(_g) = super::lock(120_000) else { return fail("another gate change is still running; try again in a minute") };
+            let _g = match take_lock() {
+                Ok(l) => l,
+                Err(code) => return code,
+            };
             log_line("disable requested");
             if let Err(e) = policy::disable(&mut log) {
                 return fail(&e);
@@ -279,7 +296,10 @@ pub fn cli(args: &[String]) -> u32 {
         }
         // Leaves nothing behind (minimal policy, verified restore, no log folder).
         "selftest" => {
-            let Some(_g) = super::lock(120_000) else { return fail("another gate change is still running; try again in a minute") };
+            let _g = match take_lock() {
+                Ok(l) => l,
+                Err(code) => return code,
+            };
             match super::selftest::standalone(&mut log) {
                 Ok(m) => {
                     console(&format!("RESULT: PASS: {m}"));
@@ -292,11 +312,17 @@ pub fn cli(args: &[String]) -> u32 {
         // Everything below loosens or sets security state: only from the installed copy.
         _ if !running_installed() => fail("refused: enable and approve run only from the installed copy in Program Files"),
         "enable" => {
-            let Some(_g) = super::lock(120_000) else { return fail("another gate change is still running; try again in a minute") };
+            let _g = match take_lock() {
+                Ok(l) => l,
+                Err(code) => return code,
+            };
             log_line("enable requested");
             let keep: Vec<String> = args.windows(2).filter(|w| w[0] == "--keep").map(|w| w[1].clone()).filter(|k| super::safe_instance_id(k)).collect();
             let o = policy::EnableOptions { hid_friendly: has(args, "--hid-friendly"), consent_foreign: has(args, "--consent-foreign"), keep_phantoms: keep };
-            match policy::enable(&o, &mut log) {
+            let r = policy::enable(&o, &mut log);
+            // Never hold the lock across a dialog: the service must stay able to revoke.
+            drop(_g);
+            match r {
                 Ok(msg) => {
                     console(&msg);
                     let keep = ask_with_timeout(
@@ -308,6 +334,10 @@ pub fn cli(args: &[String]) -> u32 {
                         console("kept");
                         EXIT_OK
                     } else {
+                        let _g = match take_lock() {
+                            Ok(l) => l,
+                            Err(code) => return code,
+                        };
                         let _ = policy::disable(&mut log);
                         console("reverted");
                         EXIT_REVERTED
@@ -325,7 +355,6 @@ pub fn cli(args: &[String]) -> u32 {
                 }
                 std::thread::sleep(std::time::Duration::from_millis(500));
             }
-            let Some(_g) = super::lock(120_000) else { return fail("another gate change is still running; try again in a minute") };
             let (Some(id), Some(mode)) = (args.get(1), args.get(2).and_then(|m| Mode::parse(m))) else {
                 console("usage: --gate approve <USB instance id> <full|storage|hid> <once|always> <fingerprint>");
                 return EXIT_ERROR;
@@ -376,6 +405,12 @@ pub fn cli(args: &[String]) -> u32 {
                 console("declined");
                 return EXIT_DECLINED;
             }
+            // The lock covers the change only, never the dialog above (the service must stay
+            // able to revoke one-time approvals while a prompt is open).
+            let _g = match take_lock() {
+                Ok(l) => l,
+                Err(code) => return code,
+            };
             match policy::approve(id, mode, always, &mut log) {
                 Ok(ids) => {
                     console(&format!("approved; {} new allow entries", ids.len()));

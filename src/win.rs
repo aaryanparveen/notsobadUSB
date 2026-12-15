@@ -189,6 +189,27 @@ pub fn data_dir() -> std::path::PathBuf {
     dir
 }
 
+/// Deletes what the app leaves behind for the current user: its logs and saved reports,
+/// the folder of the app's old name, and empty registry keys. Settings (incl. trusted
+/// devices) stay. Never follows links: a junction planted in place of a folder is removed
+/// as a link, not walked.
+pub fn wipe_user_data() {
+    let base = std::env::var_os("LOCALAPPDATA").map(std::path::PathBuf::from);
+    let mut targets = vec![data_dir().join("logs"), data_dir().join("reports")];
+    if let Some(b) = &base {
+        targets.push(b.join("goodUSB"));
+    }
+    for t in targets {
+        let Ok(md) = std::fs::symlink_metadata(&t) else { continue };
+        if md.file_type().is_symlink() || md.file_type().is_file() {
+            let _ = std::fs::remove_file(&t).or_else(|_| std::fs::remove_dir(&t));
+        } else {
+            let _ = std::fs::remove_dir_all(&t);
+        }
+    }
+    crate::hardening::tidy_registry();
+}
+
 /// A Win32 handle closed on drop.
 pub struct Handle(pub windows_sys::Win32::Foundation::HANDLE);
 

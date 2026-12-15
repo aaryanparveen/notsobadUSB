@@ -168,7 +168,12 @@ pub fn show(app: &mut App, ctx: &Context, ui: &mut Ui, r: Rect) {
             if let Some((t, c)) = status {
                 widgets::clip(ctx, &p, pos2(bar.min.x + 44.0, bar.min.y + 70.0), &t, uif(12.0), c, bar.width() - 60.0);
             } else {
-                widgets::clip(ctx, &p, pos2(bar.min.x + 44.0, bar.min.y + 70.0), "Allow only what you expect this device to be. Doing nothing keeps it blocked.", uif(12.0), T3, bar.width() - 60.0);
+                let hint = if crate::gate::has_hid(rep) {
+                    "Doing nothing keeps it blocked. If you allow its keyboard, the keyboard shield still holds it until you type the unlock code."
+                } else {
+                    "Allow only what you expect this device to be. Doing nothing keeps it blocked."
+                };
+                widgets::clip(ctx, &p, pos2(bar.min.x + 44.0, bar.min.y + 70.0), hint, uif(12.0), T3, bar.width() - 60.0);
             }
             let ifs: Vec<u8> = rep.usb.as_ref().and_then(|u| u.config.as_ref()).map(|c| c.interfaces.iter().map(|i| i.class).collect()).unwrap_or_default();
             let dev_class = rep.usb.as_ref().map(|u| u.device.class).unwrap_or(0);
@@ -206,6 +211,11 @@ pub fn show(app: &mut App, ctx: &Context, ui: &mut Ui, r: Rect) {
             }
             match clicked {
                 Some((Some(mode), always)) => {
+                    // An allowed keyboard still meets the keyboard shield: arm it first, so the
+                    // new keyboard is held (keys blocked and shown) until the unlock code.
+                    if hid && mode != crate::gate::Mode::StorageReadOnly && !app.engine.is_armed() {
+                        app.engine.arm();
+                    }
                     let fp = crate::gate::fingerprint(rep);
                     app.gate_approve(&rep.instance.clone(), mode, always, &fp);
                 }
@@ -226,6 +236,20 @@ pub fn show(app: &mut App, ctx: &Context, ui: &mut Ui, r: Rect) {
         pc.text(content.min + vec2(24.0, 60.0), Align2::LEFT_TOP, "Asking the hub and Windows for everything about this device…", uif(13.0), T3);
         return;
     };
+    let situation = {
+        let e = app.model.selected.as_deref().and_then(|id| app.model.device(id));
+        Situation {
+            gate_on: app.model.gate.enabled,
+            armed: app.engine.is_armed(),
+            present: e.map(|e| e.present).unwrap_or(rep.present),
+            held: e.map(|e| e.held_keyboard).unwrap_or(false),
+            keys_blocked: e.map(|e| e.keys_while_held).unwrap_or(0),
+            letters: e.map(|e| e.letters.clone()).unwrap_or_default(),
+            burst: e.and_then(|e| e.burst.map(|(r, n)| (super::rule_words(r), n))),
+            arrived_after_arming: e.map(|e| e.origin == super::state::Origin::New).unwrap_or(false),
+            first_seen: e.map(|e| e.first_seen.clone()).unwrap_or_default(),
+        }
+    };
     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(content).layout(egui::Layout::top_down(egui::Align::Min)));
     let key = format!("insp:{:?}:{}", app.tab as u8, rep.instance);
     let prev_h = ctx.data(|d| d.get_temp::<f32>(egui::Id::new(&key))).unwrap_or(content.height());
@@ -234,7 +258,7 @@ pub fn show(app: &mut App, ctx: &Context, ui: &mut Ui, r: Rect) {
         let p = ui.painter().clone();
         let mut cx = Cx { ctx, gfx: &mut app.gfx };
         let h = match app.tab {
-            Tab::Overview => overview(&mut cx, ui, &p, area, &rep),
+            Tab::Overview => overview(&mut cx, ui, &p, area, &rep, &situation),
             Tab::Descriptors => descriptors(&mut cx, ui, &p, area, &rep),
             Tab::Interfaces => interfaces(&mut cx, ui, &p, area, &rep),
             Tab::Driver => driver(&mut cx, ui, &p, area, &rep),
@@ -301,10 +325,91 @@ fn hex(v: u16) -> String {
 
 // ------------------------------------------------------------------ overview
 
-fn overview(cx: &mut Cx, ui: &Ui, p: &Painter, a: Rect, r: &DeviceReport) -> f32 {
+/// What the app knows about this device right now, beyond its report.
+pub struct Situation {
+    gate_on: bool,
+    armed: bool,
+    present: bool,
+    held: bool,
+    keys_blocked: u32,
+    letters: String,
+    burst: Option<(&'static str, u32)>,
+    arrived_after_arming: bool,
+    first_seen: String,
+}
+
+/// Plain-language account of what this device is, what it is doing and what the app is
+/// doing about it. Facts first; device-supplied names are quoted and marked as claims.
+fn story(r: &DeviceReport, s: &Situation) -> Vec<(Color32, String)> {
+    let mut out: Vec<(Color32, String)> = Vec::new();
+    let funcs = crate::gate::functions_summary(r);
+    let has = |c: IfaceClass| r.nodes.iter().any(|n| n.interface_paths.iter().any(|(k, _)| *k == c));
+    let kbd_fn = crate::gate::has_hid(r);
+    out.push((T1, format!(
+        "What it is: a USB device from {} ({}) with these functions: {}. It calls itself {} (unverified: any device can claim any name).",
+        r.vendor_label, r.vid_pid(), funcs, crate::gate::untrusted_label(r.claimed_product.as_deref())
+    )));
+    if !s.present {
+        out.push((T2, format!("Now: unplugged. First seen {}.", if s.first_seen.is_empty() { "earlier".into() } else { format!("at {}", s.first_seen) })));
+    } else if r.driverless && s.gate_on {
+        out.push((AMBER, "Now: held by the quarantine gate. Windows has loaded no driver for it, so it cannot type, click, use the network or show files. Nothing it does reaches this PC until you decide on the card above.".into()));
+    } else if r.driverless {
+        out.push((T2, "Now: it has no driver (Windows did not install one), so it cannot act on this PC.".into()));
+    } else {
+        let mut acts: Vec<&str> = Vec::new();
+        if has(IfaceClass::Keyboard) { acts.push("type as a keyboard"); }
+        if has(IfaceClass::Mouse) { acts.push("move the pointer and click"); }
+        if has(IfaceClass::Network) { acts.push("act as a network adapter"); }
+        if has(IfaceClass::SerialPort) { acts.push("open a serial port"); }
+        if has(IfaceClass::Disk) || has(IfaceClass::Volume) { acts.push("show up as a disk"); }
+        if acts.is_empty() {
+            out.push((T2, "Now: connected and working. Windows created nothing for it that can type, click, network or store files.".into()));
+        } else {
+            out.push((T1, format!("Now: connected with drivers loaded. Through Windows it can {}.", acts.join(", "))));
+        }
+    }
+    if s.held {
+        let mut t = format!("Keyboard shield: holding its keyboard. {} keystrokes blocked so far; none reached any program.", s.keys_blocked);
+        if !s.letters.is_empty() {
+            t.push_str(&format!(" It tried to type: \"{}\".", s.letters.chars().take(120).collect::<String>()));
+        }
+        t.push_str(" It stays blocked until you type the unlock code shown on the hold screen, or unplug it.");
+        out.push((VERM, t));
+    } else if let Some((rule, n)) = s.burst {
+        out.push((VERM, format!("Keyboard shield: it typed like a machine ({rule}); {n} keystrokes were blocked.")));
+    } else if (has(IfaceClass::Keyboard) || kbd_fn) && s.present && !r.driverless {
+        out.push(if !s.armed {
+            (AMBER, "Keyboard shield: OFF, so nothing stops this keyboard from typing. Turn the shield on in the left panel.".to_string())
+        } else if s.arrived_after_arming {
+            (T2, "Keyboard shield: you let this keyboard type (unlock code). The shield still blocks typing that is faster than a person.".to_string())
+        } else {
+            (T2, "Keyboard shield: this keyboard was here when the shield was turned on. The shield still blocks typing that is faster than a person.".to_string())
+        });
+    }
+    let level = r.risk.level;
+    let c = match level {
+        crate::device::risk::Level::Danger => VERM,
+        crate::device::risk::Level::Caution => AMBER,
+        crate::device::risk::Level::Clean => MINT,
+        _ => T2,
+    };
+    out.push((c, format!("Verdict: {}. {} The reasons are listed below.", level.label(), r.risk.summary)));
+    out
+}
+
+fn overview(cx: &mut Cx, ui: &Ui, p: &Painter, a: Rect, r: &DeviceReport, s: &Situation) -> f32 {
+    // WHAT'S HAPPENING: full width, plain sentences, before any detail.
+    let mut top = Col { x: a.min.x + 24.0, y: a.min.y + 20.0, w: a.width() - 48.0 };
+    sec(cx, p, &mut top, "WHAT'S HAPPENING", None);
+    for (color, line) in story(r, s) {
+        wrap_text(cx, p, &mut top, &line, uif(13.0), color, 19.0);
+        top.y += 8.0;
+    }
+    top.y += 14.0;
+
     let colw = ((a.width() - 72.0) / 2.0).max(300.0);
-    let mut l = Col { x: a.min.x + 24.0, y: a.min.y + 20.0, w: colw };
-    let mut rc = Col { x: a.min.x + 48.0 + colw, y: a.min.y + 20.0, w: colw };
+    let mut l = Col { x: a.min.x + 24.0, y: top.y, w: colw };
+    let mut rc = Col { x: a.min.x + 48.0 + colw, y: top.y, w: colw };
 
     // VERDICT
     sec(cx, p, &mut l, "VERDICT", Some(&format!("score {}", r.risk.score)));

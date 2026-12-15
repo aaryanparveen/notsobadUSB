@@ -35,6 +35,10 @@ fn main() -> eframe::Result {
 
     let tray_start = std::env::args().any(|a| a == "--tray");
     let mut settings = Settings::load();
+    // Leftovers of a session that crashed or was killed (on_exit never ran).
+    if settings.wipe_on_exit {
+        notsobadusb::win::wipe_user_data();
+    }
     // Testing/inspection only: start without installing the keyboard hook.
     if std::env::args().any(|a| a == "--disarmed") {
         settings.start_armed = false;

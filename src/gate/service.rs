@@ -176,12 +176,13 @@ pub fn start() -> Result<(), String> {
 }
 
 /// Takes the gate lock in 1 s slices so a stop request is never ignored while waiting.
-fn lock_or_stop() -> Option<super::GateLock> {
+fn lock_or_stop() -> Option<super::Lock> {
     loop {
         if STOP.load(Ordering::Acquire) {
             return None;
         }
-        if let Some(l) = super::lock(1_000) {
+        let l = super::lock(1_000);
+        if !l.busy() {
             return Some(l);
         }
     }
@@ -347,14 +348,28 @@ unsafe extern "system" fn service_main(_argc: u32, _argv: *mut windows_sys::core
     let started = crate::win::tick_ms();
     let mut boot_test_done = false;
     let mut integrity_err: Option<String> = None;
+    let mut revoke_waiting_since: Option<u64> = None;
+    let mut revoke_wait_logged = false;
     let mut last_integrity = 0u64;
     while !STOP.load(Ordering::Acquire) {
         // Poll cheaply: one CfgMgr lookup per one-time approval every 3 s.
         let gone = policy::unplugged_once();
-        if !gone.is_empty() {
-            if let Some(_g) = super::lock(500) {
+        if gone.is_empty() {
+            revoke_waiting_since = None;
+        } else {
+            let l = super::lock(500);
+            if !l.busy() {
                 for root in gone {
                     policy::revoke_once(&root, &mut log);
+                }
+                revoke_waiting_since = None;
+            } else {
+                // A gate change is running (bounded: no change holds the lock across a
+                // dialog). Retried every 3 s; logged if it ever takes long.
+                let since = *revoke_waiting_since.get_or_insert(crate::win::tick_ms());
+                if crate::win::tick_ms() - since > 60_000 && !revoke_wait_logged {
+                    revoke_wait_logged = true;
+                    log("WARNING: revoking an unplugged one-time approval has waited over 60 s for a gate change");
                 }
             }
         }
@@ -362,7 +377,8 @@ unsafe extern "system" fn service_main(_argc: u32, _argv: *mut windows_sys::core
         // Windows updates can change enforcement: prove it again after every boot, once the
         // system has settled.
         if !boot_test_done && now - started > 90_000 && policy::phase() == Phase::On {
-            if let Some(_g) = super::lock(500) {
+            let _g = super::lock(500);
+            if !_g.busy() {
                 boot_test_done = true;
                 match super::selftest::run(&mut log) {
                     Ok(m) => log(&format!("boot self-test PASS: {m}")),

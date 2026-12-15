@@ -426,6 +426,22 @@ impl eframe::App for App {
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         self.engine.shutdown();
         self.save_settings();
+        if self.settings.wipe_on_exit {
+            // Let the journal thread see Quit and stop writing first.
+            std::thread::sleep(std::time::Duration::from_millis(150));
+            crate::win::wipe_user_data();
+        }
+    }
+}
+
+/// A typing rule in plain words.
+pub fn rule_words(r: crate::engine::TimingRule) -> &'static str {
+    use crate::engine::TimingRule::*;
+    match r {
+        Burst => "keys less than 20 ms apart",
+        Robotic => "perfectly even rhythm",
+        Dwell => "keys held for under 15 ms",
+        Chord => "a shortcut pressed in one instant",
     }
 }
 
