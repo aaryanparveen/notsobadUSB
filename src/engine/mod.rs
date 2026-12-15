@@ -406,6 +406,20 @@ impl Shared {
     }
 
     /// Removes a held keyboard; returns true when none are left.
+    /// Releases every held keyboard/mouse function that belongs to `root_upper` (a device you
+    /// just trusted). Ends the unknown-keyboard hold if nothing else is held.
+    pub fn release_keyboards_under(&self, root_upper: &str) {
+        let held: Vec<String> = self.new_keyboards.lock().map(|k| k.iter().cloned().collect()).unwrap_or_default();
+        for id in held {
+            if crate::device::cfg::usb_root(&id).is_some_and(|r| r.eq_ignore_ascii_case(root_upper)) {
+                self.unhold_keyboard(&id);
+            }
+        }
+        if !self.keyboard_held() {
+            self.end_reason(BlockReason::NewKeyboard, 0);
+        }
+    }
+
     pub fn unhold_keyboard(&self, instance_upper: &str) -> bool {
         match self.new_keyboards.lock() {
             Ok(mut k) => {
@@ -536,6 +550,12 @@ impl Shared {
         if let Ok(mut a) = self.allowed_roots.write() {
             a.remove(&root.to_uppercase());
         }
+    }
+
+    /// A whole device you trusted (its USB root is in the trusted set): every function it
+    /// has, now or later, is known to the shield.
+    pub fn root_trusted(&self, root_upper: &str) -> bool {
+        self.trusted.read().map(|t| t.contains(root_upper)).unwrap_or(false)
     }
 
     pub fn root_allowed(&self, root_upper: &str) -> bool {
@@ -687,8 +707,9 @@ impl Engine {
         for path in crate::device::cfg::interfaces_present(&GUID_DEVINTERFACE_KEYBOARD) {
             let Some(inst) = crate::device::cfg::interface_instance(&path) else { continue };
             let upper = inst.to_uppercase();
-            let trusted = self.shared.trusted.read().map(|t| t.contains(&upper)).unwrap_or(false);
-            if trusted || crate::device::cfg::is_internal(&inst) || crate::device::cfg::usb_root(&inst).is_none() {
+            let root = crate::device::cfg::usb_root(&inst);
+            let trusted = self.shared.trusted.read().map(|t| t.contains(&upper) || root.as_ref().is_some_and(|r| t.contains(&r.to_uppercase()))).unwrap_or(false);
+            if trusted || crate::device::cfg::is_internal(&inst) || root.is_none() {
                 continue;
             }
             held.push((inst, upper));
@@ -773,6 +794,21 @@ impl Engine {
         if let Ok(mut t) = self.shared.trusted.write() {
             *t = ids.into_iter().map(|s| s.to_uppercase()).collect();
         }
+    }
+
+    /// Trusts a whole device for good (you right-clicked it and chose Trust): the shield never
+    /// holds or switches off its keyboard/mouse functions again, and if it is switched off
+    /// right now it is switched back on. The root is saved with your trusted devices.
+    pub fn trust_root(&self, root: &str) {
+        let up = root.to_uppercase();
+        if let Ok(mut t) = self.shared.trusted.write() {
+            t.insert(up.clone());
+        }
+        if self.shared.is_switched_off(&up) {
+            self.allow_switched_off(&up);
+        }
+        self.shared.release_keyboards_under(&up);
+        self.send(Event::KeyboardsTrusted(vec![up]));
     }
 
     /// Lets a switched-off device work: its functions are trusted until it is unplugged, then

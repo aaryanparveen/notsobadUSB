@@ -172,7 +172,7 @@ fn on_interface(arrival: bool, class_guid: GUID, path: String) {
     // ports, so a trusted mouse stays trusted on any port.)
     let root_up = usb_root.as_deref().map(str::to_uppercase);
     // Functions of a device you allowed after a switch-off count as known until it is unplugged.
-    let is_new = !shared.is_known(&upper) && !root_up.as_deref().is_some_and(|r| shared.root_allowed(r));
+    let is_new = !shared.is_known(&upper) && !root_up.as_deref().is_some_and(|r| shared.root_allowed(r) || shared.root_trusted(r));
     let armed = shared.armed.load(Acquire);
 
     let _ = ctx.tx.send(Event::Iface(IfaceEvent {
