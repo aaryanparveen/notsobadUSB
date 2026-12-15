@@ -3,6 +3,7 @@
 pub mod cfg;
 pub mod hid;
 pub mod ids;
+pub mod kind;
 pub mod net;
 pub mod props;
 pub mod report;

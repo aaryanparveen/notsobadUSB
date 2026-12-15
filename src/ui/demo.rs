@@ -1281,3 +1281,71 @@ fn payload() -> Vec<KeyEvent> {
     key(0x0D, true, &mut out);
     out
 }
+
+#[cfg(test)]
+mod verdict_tests {
+    use super::*;
+    use crate::device::risk::Level;
+
+    fn held(f: impl FnOnce(&mut DeviceReport)) -> Arc<DeviceReport> {
+        report("USB\\VID_FFFF&PID_FFFF\\TEST", &Behaviour::default(), |r| {
+            f(r);
+            r.driverless = true;
+        })
+    }
+
+    #[test]
+    fn a_wifi_card_and_an_unidentified_device_are_never_clean() {
+        // A Realtek Wi-Fi card: vendor-specific everything, named only by its ID and strings.
+        let wifi = held(|r| {
+            set_ids(
+                r,
+                0x0BDA,
+                0x8812,
+                0x0200,
+                "Realtek",
+                "802.11ac WLAN Adapter",
+                Some("00e04c000001"),
+            );
+            r.usb = Some(usb(
+                device_raw(0x0210, 0, 0x0BDA, 0x8812, 0x0200, 64),
+                config_raw(
+                    &[(0xFF, 0xFF, 0xFF, &[(0x81, 2, 512, 0), (0x02, 2, 512, 0)])],
+                    500,
+                ),
+                Speed::High,
+                3,
+                "Realtek",
+                "802.11ac WLAN Adapter",
+                Some("00e04c000001"),
+            ));
+        });
+        assert!(wifi.risk.level >= Level::Caution, "{:?}", wifi.risk);
+        assert!(
+            wifi.risk
+                .reasons
+                .iter()
+                .any(|x| x.text.starts_with("Wi-Fi adapter"))
+        );
+        assert!(!wifi.risk.summary.starts_with("Nothing"));
+        // The same, with nothing that says what it is.
+        let unknown = held(|r| {
+            set_ids(r, 0x1209, 0x7777, 1, "ACME", "Device", None);
+            r.usb = Some(usb(
+                device_raw(0x0200, 0, 0x1209, 0x7777, 1, 64),
+                config_raw(&[(0xFF, 0, 0, &[(0x81, 2, 512, 0)])], 100),
+                Speed::High,
+                3,
+                "ACME",
+                "Device",
+                None,
+            ));
+        });
+        assert!(unknown.risk.level >= Level::Caution, "{:?}", unknown.risk);
+        assert!(
+            unknown.risk.summary.starts_with("Unidentified"),
+            "{}",
+            unknown.risk.summary
+        );
+    }
+}

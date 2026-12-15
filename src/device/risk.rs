@@ -144,6 +144,88 @@ fn borrowed_id(name: &str) -> bool {
     not_typing.iter().any(|w| n.contains(w)) && !typing.iter().any(|w| n.contains(w))
 }
 
+/// Control, zero-width or direction-changing characters: invisible, or reorder what is shown.
+fn hides_chars(s: &str) -> bool {
+    s.chars().any(|c| {
+        c.is_control()
+            || matches!(c, '\u{200B}'..='\u{200F}' | '\u{2028}'..='\u{202E}' | '\u{2060}'..='\u{2069}' | '\u{FEFF}' | '\u{061C}' | '\u{00AD}')
+    })
+}
+
+/// A word with Latin letters and Cyrillic or Greek ones: "Logitеch" with a Cyrillic е.
+fn mixed_script(s: &str) -> bool {
+    s.split(|c: char| !c.is_alphanumeric()).any(|w| {
+        let latin = w.chars().any(|c| c.is_ascii_alphabetic());
+        let other = w
+            .chars()
+            .any(|c| matches!(c, '\u{0370}'..='\u{03FF}' | '\u{0400}'..='\u{04FF}'));
+        latin && other
+    })
+}
+
+/// Serial numbers that thousands of units share.
+fn default_serial(s: &str) -> bool {
+    let t = s.trim();
+    let l = t.to_lowercase();
+    let chars: Vec<char> = t.chars().collect();
+    (chars.len() >= 4 && chars.iter().all(|c| *c == chars[0]))
+        || [
+            "0123456789",
+            "123456789",
+            "12345678",
+            "1234567890",
+            "deadbeef",
+            "0123456789abcdef",
+            "abcdef",
+        ]
+        .iter()
+        .any(|d| l == *d)
+        || (chars.len() >= 6 && l.trim_start_matches('0') == "1")
+}
+
+/// A HID report descriptor with a keyboard application collection (Generic Desktop, usage 6)
+/// or keys from the Keyboard/Keypad usage page.
+pub fn hid_keyboard(rd: &[u8]) -> bool {
+    let mut page: u32 = 0;
+    let mut last_usage: Option<u32> = None;
+    let mut i = 0usize;
+    while i < rd.len() {
+        let b = rd[i];
+        if b == 0xFE {
+            // Long item: skip it.
+            let n = rd.get(i + 1).copied().unwrap_or(0) as usize;
+            i += 3 + n;
+            continue;
+        }
+        let size = match b & 3 {
+            3 => 4,
+            n => n as usize,
+        };
+        let mut v: u32 = 0;
+        for k in 0..size {
+            v |= u32::from(rd.get(i + 1 + k).copied().unwrap_or(0)) << (8 * k);
+        }
+        match b & 0xFC {
+            0x04 => page = v,                           // Usage Page
+            0x08 => last_usage = Some(v),               // Usage
+            0x18 | 0x28 if page == 0x07 => return true, // Usage Min/Max on Keyboard/Keypad
+            0xA0 => {
+                // Collection (Application) of Generic Desktop / Keyboard.
+                if v == 1 && page == 0x01 && last_usage == Some(6) {
+                    return true;
+                }
+                last_usage = None;
+            }
+            _ => {}
+        }
+        if b & 0xFC == 0x08 && page == 0x07 {
+            return true;
+        }
+        i += 1 + size;
+    }
+    false
+}
+
 /// A Device Firmware Upgrade interface (class FE, subclass 01), runtime or DFU mode.
 fn has_dfu(c: &super::usb::Config) -> bool {
     c.interfaces
@@ -172,10 +254,52 @@ pub fn assess(r: &DeviceReport, b: &Behaviour) -> Risk {
     // Any HID function can type (boot protocol or not) unless its report descriptor was read
     // and shows no keyboard; the device chooses its subclass/protocol bytes.
     let hid_read = !r.hid.is_empty();
+    // Without Windows' view, the report descriptors read from the device decide (when every
+    // HID interface's was read).
+    let rd_kb = r
+        .usb
+        .as_ref()
+        .and_then(|u| u.config.as_ref())
+        .and_then(|c| {
+            let hid: Vec<_> = c
+                .interfaces
+                .iter()
+                .filter(|i| i.alt == 0 && i.class == 0x03)
+                .collect();
+            (!hid.is_empty() && hid.iter().all(|i| i.report_descriptor.is_some())).then(|| {
+                hid.iter()
+                    .any(|i| i.report_descriptor.as_deref().is_some_and(hid_keyboard))
+            })
+        });
     let kb = r.has(IfaceClass::Keyboard)
-        || (declared(&|c, _, _| c == 0x03) && (!hid_read || r.hid.iter().any(|h| h.is_keyboard())));
+        || (declared(&|c, _, _| c == 0x03)
+            && if hid_read {
+                r.hid.iter().any(|h| h.is_keyboard())
+            } else {
+                rd_kb.unwrap_or(true)
+            });
     let mouse = r.has(IfaceClass::Mouse) || declared(&|c, _, p| c == 0x03 && p == 2);
-    if r.driverless && declared(&|c, _, _| c == 0xFF) {
+    // What it is from every clue (class codes, known chip IDs, names): Wi-Fi, Ethernet and
+    // serial chips, radios and debug probes mostly declare vendor-specific codes.
+    let clues = super::kind::clues(r);
+    let is = |k: super::kind::Kind| clues.iter().any(|c| c.kind == k);
+    use super::kind::Kind as K;
+    let wifi = is(K::WiFi);
+    let unexplained = super::kind::unexplained(r, &clues);
+    if unexplained {
+        add(
+            25,
+            "Unidentified: only vendor-specific interfaces, and no ID or name says what it is; what it does is up to its own driver".into(),
+        );
+    } else if r.driverless
+        && declared(&|c, _, _| c == 0xFF)
+        && !clues.iter().any(|c| {
+            matches!(
+                c.kind,
+                K::WiFi | K::Ethernet | K::Serial | K::Radio | K::Debug | K::Phone | K::Cellular
+            )
+        })
+    {
         add(
             10,
             "Vendor-specific function: its purpose can't be read from the descriptors".into(),
@@ -189,47 +313,10 @@ pub fn assess(r: &DeviceReport, b: &Behaviour) -> Risk {
                 || (c == 0xE0 && s == 0x01 && p == 0x03)
                 || (c == 0xEF && s == 0x04)
         });
-    // Wi-Fi and Ethernet adapters mostly use vendor-specific descriptors; their names give
-    // them away (the product string, or what the ID is registered as).
-    let named = |pat: &[&str]| {
-        let mut names: Vec<String> = Vec::new();
-        if let Some(u) = &r.usb {
-            names.extend(u.product.iter().cloned());
-        }
-        if let Some(n) = r
-            .vid
-            .zip(r.pid)
-            .and_then(|(v, p)| super::ids::registered_product(v, p))
-        {
-            names.push(n.to_string());
-        }
-        names.push(r.title.clone());
-        names.iter().any(|n| {
-            let l = n.to_lowercase();
-            pat.iter().any(|w| l.contains(w))
-        })
-    };
-    let wifi = named(&[
-        "802.11",
-        "wlan",
-        "wireless lan",
-        "wi-fi",
-        "wifi",
-        "wireless adapter",
-        "wireless network",
-        "wireless usb adapter",
-    ]);
-    let net = net
-        || wifi
-        || named(&[
-            "ethernet",
-            "gigabit",
-            "lan adapter",
-            "network adapter",
-            "nic",
-        ]);
-    let serial =
-        r.has(IfaceClass::SerialPort) || declared(&|c, s, p| c == 0x02 && s == 0x02 && p != 0xFF);
+    let net = net || wifi || is(K::Ethernet);
+    let serial = r.has(IfaceClass::SerialPort)
+        || declared(&|c, s, p| c == 0x02 && s == 0x02 && p != 0xFF)
+        || is(K::Serial);
     let cd = r.has(IfaceClass::CdRom);
 
     // What it can do.
@@ -270,6 +357,37 @@ pub fn assess(r: &DeviceReport, b: &Behaviour) -> Risk {
     } else if net {
         add(30, "USB network adapter: can hand out DHCP routes/DNS and hijack traffic (PoisonTap, LAN Turtle)".into());
     }
+    if is(K::Cellular) {
+        add(30, "Mobile broadband modem: gives this PC a route to the internet around your network and its filters".into());
+    }
+    if is(K::Bluetooth) {
+        add(15, "Bluetooth adapter: can pair this PC with devices nearby (keyboards, phones) and expose it over the air".into());
+    }
+    if is(K::Radio) {
+        add(
+            10,
+            "Radio tool (SDR, RFID or sub-GHz): built for capturing and replaying signals".into(),
+        );
+    }
+    if is(K::Debug) {
+        add(
+            15,
+            "Debug probe or programmer: reads and rewrites the firmware of other hardware".into(),
+        );
+    }
+    if is(K::Phone) {
+        add(
+            10,
+            "A phone in debug or download mode: it can run commands or be flashed".into(),
+        );
+    }
+    if !clues.is_empty() {
+        let what: Vec<String> = clues
+            .iter()
+            .map(|c| format!("{} ({})", c.kind.label(), c.because))
+            .collect();
+        add(0, format!("What it is: {}", what.join("; ")));
+    }
     if serial && !kb {
         add(
             10,
@@ -299,6 +417,206 @@ pub fn assess(r: &DeviceReport, b: &Behaviour) -> Risk {
             10,
             "Firmware update (DFU) interface: its firmware can be replaced".into(),
         );
+    }
+
+    // Strings that hide characters or borrow look-alike letters.
+    if let Some(u) = &r.usb {
+        let mut fields: Vec<(&str, &String)> = Vec::new();
+        if let Some(m) = &u.manufacturer {
+            fields.push(("manufacturer", m));
+        }
+        if let Some(p) = &u.product {
+            fields.push(("product", p));
+        }
+        if let Some(sn) = &u.serial {
+            fields.push(("serial number", sn));
+        }
+        if let Some(c) = &u.config {
+            for i in &c.interfaces {
+                if let Some(n) = &i.name {
+                    fields.push(("interface name", n));
+                }
+            }
+        }
+        for (what, v) in fields {
+            if hides_chars(v) {
+                add(
+                    15,
+                    format!(
+                        "Its {what} string hides characters (control, zero-width or direction marks)"
+                    ),
+                );
+            } else if mixed_script(v) {
+                add(
+                    20,
+                    format!(
+                        "Its {what} \"{v}\" mixes Latin letters with look-alike Cyrillic or Greek ones"
+                    ),
+                );
+            } else if v.chars().count() > 64 {
+                add(
+                    5,
+                    format!("Its {what} string is {} characters long", v.chars().count()),
+                );
+            }
+        }
+        // Speed: a USB 3 device never drops to USB 1 speeds.
+        let slow = matches!(u.speed, super::usb::Speed::Low | super::usb::Speed::Full);
+        if slow && u.device.bcd_usb >= 0x0300 {
+            add(
+                5,
+                format!(
+                    "Says it is USB {} but runs at {}",
+                    super::ids::bcd(u.device.bcd_usb),
+                    u.speed.short()
+                ),
+            );
+        } else if slow
+            && u.product.as_ref().is_some_and(|p| {
+                let l = p.to_lowercase();
+                l.contains("usb 3")
+                    || l.contains("usb3")
+                    || l.contains("3.0")
+                    || l.contains("3.1")
+                    || l.contains("3.2")
+            })
+        {
+            add(
+                5,
+                format!("Its name says USB 3, but it runs at {}", u.speed.short()),
+            );
+        }
+        if let Some(c) = &u.config {
+            if matches!(u.speed, super::usb::Speed::Low)
+                && c.interfaces
+                    .iter()
+                    .any(|i| i.endpoints.iter().any(|e| e.attributes & 3 == 2))
+            {
+                add(
+                    10,
+                    "Low-speed device with bulk endpoints (the USB spec does not allow it)".into(),
+                );
+            }
+            // Power: bus power past what a port gives, or a keyboard/mouse asking for a lot.
+            let bus_powered = c.attributes & 0x40 == 0;
+            let port_max = if u.device.bcd_usb >= 0x0300 { 900 } else { 500 };
+            if bus_powered && c.max_power_ma > port_max {
+                add(
+                    10,
+                    format!(
+                        "Asks for {} mA of bus power; a port gives at most {port_max} mA",
+                        c.max_power_ma
+                    ),
+                );
+            } else if (kb || mouse) && !disk && !net && c.max_power_ma > 100 {
+                add(
+                    3,
+                    format!(
+                        "A keyboard or mouse that asks for {} mA (most need 100 mA or less)",
+                        c.max_power_ma
+                    ),
+                );
+            }
+            // A "mouse" whose report descriptor makes it a keyboard.
+            for i in c
+                .interfaces
+                .iter()
+                .filter(|i| i.class == 0x03 && i.protocol == 2)
+            {
+                if i.report_descriptor.as_deref().is_some_and(hid_keyboard) {
+                    add(
+                        20,
+                        format!(
+                            "Interface {} says it is a mouse, but its report descriptor makes it a keyboard",
+                            i.number
+                        ),
+                    );
+                }
+            }
+        }
+        if u.device.num_configs > 1 {
+            add(
+                10,
+                format!(
+                    "Has {} configurations: it can switch what it is without being unplugged",
+                    u.device.num_configs
+                ),
+            );
+        }
+        // Platform capabilities in its BOS descriptor.
+        const WEBUSB: [u8; 16] = [
+            0x38, 0xB6, 0x08, 0x34, 0xA9, 0x09, 0xA0, 0x47, 0x8B, 0xFD, 0xA0, 0x76, 0x88, 0x15,
+            0xB6, 0x65,
+        ];
+        const MSOS20: [u8; 16] = [
+            0xDF, 0x60, 0xDD, 0xD8, 0x89, 0x45, 0xC7, 0x4C, 0x9C, 0xD2, 0x65, 0x9D, 0x9E, 0x64,
+            0x8A, 0x9F,
+        ];
+        let has_uuid = |id: &[u8; 16]| u.bos.iter().any(|b| b.raw.windows(16).any(|w| w == id));
+        if has_uuid(&WEBUSB) {
+            add(
+                10,
+                "Advertises a WebUSB landing page: Chrome and Edge offer to open a website for it"
+                    .into(),
+            );
+        }
+        if has_uuid(&MSOS20)
+            || u.strings
+                .iter()
+                .any(|(i, s)| *i == 0xEE && s.starts_with("MSFT"))
+        {
+            add(5, "Carries Microsoft OS descriptors: asks Windows to choose its driver and set registry values for it".into());
+        }
+        if let Some(sn) = &u.serial {
+            if default_serial(sn) {
+                add(
+                    5,
+                    format!("Its serial number \"{sn}\" is a default that many units share"),
+                );
+            }
+        }
+    }
+    // What its ID is registered as against what it presents (keyboards have their own rule).
+    if let Some(name) = r
+        .vid
+        .zip(r.pid)
+        .and_then(|(v, p)| super::ids::registered_product(v, p))
+    {
+        let named = super::kind::kinds_named(name);
+        let multi = [
+            "receiver",
+            "combo",
+            "composite",
+            "dock",
+            "hub",
+            "kvm",
+            "multi",
+            "hid",
+        ]
+        .iter()
+        .any(|w| name.to_lowercase().contains(w));
+        if !named.is_empty() && !multi {
+            let presented: Vec<&str> = [
+                (disk, K::Storage, "storage"),
+                (net, K::Ethernet, "a network adapter"),
+                (serial, K::Serial, "a serial port"),
+            ]
+            .iter()
+            .filter(|(on, k, _)| {
+                *on && !named.contains(k) && !(*k == K::Ethernet && named.contains(&K::WiFi))
+            })
+            .map(|(.., l)| *l)
+            .collect();
+            if !presented.is_empty() {
+                add(
+                    15,
+                    format!(
+                        "Its ID is registered as \"{name}\", but it presents {}",
+                        presented.join(" and ")
+                    ),
+                );
+            }
+        }
     }
 
     // Who it claims to be.
@@ -465,6 +783,11 @@ pub fn assess(r: &DeviceReport, b: &Behaviour) -> Risk {
         "Mass storage only. No keyboard, mouse, network or serial interface: it cannot type. Files on it can still be malicious.".into()
     } else if kb && (disk || net || serial || r.attack_match.is_some()) {
         "Behaves like a keystroke-injection tool. Keep it unplugged.".into()
+    } else if unexplained {
+        "Unidentified: nothing it gives says what it does. Keep it held until you know what it is."
+            .into()
+    } else if is(K::Cellular) {
+        "A mobile broadband modem: it can give this PC a route around your network. Unplug unless you expected one.".into()
     } else if wifi {
         "A Wi-Fi adapter: it can connect this PC to networks you don't control. Unplug unless you expected one.".into()
     } else if net {
@@ -473,7 +796,7 @@ pub fn assess(r: &DeviceReport, b: &Behaviour) -> Risk {
         "A mouse with programmable keys, or an implant imitating one. It can type. Trust it only if you know where it came from.".into()
     } else if kb {
         "A keyboard. Make sure it is one you just plugged in on purpose.".into()
-    } else if level == Level::Clean {
+    } else if level == Level::Clean && !clues.iter().any(|c| c.kind.acts()) {
         "Nothing that can type, click or reroute traffic.".into()
     } else {
         "Review the reasons below before trusting it.".into()
@@ -488,7 +811,7 @@ pub fn assess(r: &DeviceReport, b: &Behaviour) -> Risk {
 
 /// What a finding means, for the rows that open up (matched on how each finding begins).
 pub fn more_about(text: &str) -> Option<&'static str> {
-    const MORE: [(&str, &str); 26] = [
+    const MORE: &[(&str, &str)] = &[
         (
             "Claims to be made by",
             "The manufacturer string is just text the device sends; the vendor ID is registered to a company. They disagree: either a chip maker's ID on a rebranded product, or a device pretending to be a brand you trust.",
@@ -593,6 +916,118 @@ pub fn more_about(text: &str) -> Option<&'static str> {
             "It tried to take over",
             "Routes, WPAD or router adverts from a USB device redirect this PC's traffic through it.",
         ),
+        (
+            "Came back as a different device",
+            "Devices that unplug themselves and return with another ID (a keyboard after a storage stick, say) are switching roles under firmware control.",
+        ),
+        (
+            "Its serial number was just seen",
+            "A serial number is meant to be unique to one unit; the same one under another ID is the same hardware pretending to be something else.",
+        ),
+        (
+            "Fake capacity",
+            "Counterfeit drives report a bigger size than their flash holds; files written past the real size come back empty or corrupt.",
+        ),
+        (
+            "A partition claims more space",
+            "The partition table describes space the disk doesn't have: counterfeit firmware, or a table edited to hide data.",
+        ),
+        (
+            "Brands disagree",
+            "The USB chip and the disk inside are labelled by different brands: a relabelled or counterfeit drive.",
+        ),
+        (
+            "Unidentified",
+            "Only its own vendor's driver knows what it does. Wi-Fi, network and radio chips, debug probes and many attack tools look like this.",
+        ),
+        (
+            "Mobile broadband modem",
+            "A modem gives this PC an internet connection that skips your network, firewall and proxy.",
+        ),
+        (
+            "Bluetooth adapter",
+            "A new Bluetooth radio lets nearby devices pair with this PC, including keyboards that can type.",
+        ),
+        (
+            "Radio tool",
+            "Software-defined radios and RFID/sub-GHz tools capture and replay signals: car keys, badges, remotes.",
+        ),
+        (
+            "Debug probe",
+            "A debug probe can dump and rewrite the firmware of the hardware it is wired to.",
+        ),
+        (
+            "A phone in debug",
+            "In ADB, fastboot or download mode a phone accepts commands or new firmware from this PC, and the other way round.",
+        ),
+        (
+            "Its manufacturer string hides",
+            "Invisible characters make two different names look the same, or reorder what you see.",
+        ),
+        (
+            "Its product string hides",
+            "Invisible characters make two different names look the same, or reorder what you see.",
+        ),
+        (
+            "Its serial number string hides",
+            "Invisible characters make two different names look the same, or reorder what you see.",
+        ),
+        (
+            "Its interface name string hides",
+            "Invisible characters make two different names look the same, or reorder what you see.",
+        ),
+        (
+            "Its product \"",
+            "Letters from another alphabet that look Latin make a fake name read like a real brand.",
+        ),
+        (
+            "Its manufacturer \"",
+            "Letters from another alphabet that look Latin make a fake name read like a real brand.",
+        ),
+        (
+            "Says it is USB",
+            "A USB 3 device on any port runs at least at USB 2 high speed; dropping to USB 1 speeds points at different hardware than claimed.",
+        ),
+        (
+            "Its name says USB 3",
+            "Cheap or counterfeit hardware often claims USB 3 in its name.",
+        ),
+        (
+            "Low-speed device with bulk",
+            "Low-speed devices can't use bulk endpoints; hand-made firmware ignores rules like this.",
+        ),
+        (
+            "Asks for",
+            "No port supplies that much bus power: the descriptors are wrong, or made up.",
+        ),
+        (
+            "A keyboard or mouse that asks",
+            "Plain keyboards and mice need little power; a microcontroller board posing as one often asks for the default 500 mA.",
+        ),
+        (
+            "Interface",
+            "The interface protocol is just a label; the report descriptor decides what Windows creates. A mouse label over a keyboard is camouflage.",
+        ),
+        (
+            "Has ",
+            "Switching configurations lets a device change what it is (storage to keyboard, say) after you looked at it.",
+        ),
+        (
+            "Advertises a WebUSB",
+            "The browser shows a notification inviting you to open the device's website, which can then talk to it.",
+        ),
+        (
+            "Carries Microsoft OS",
+            "These descriptors let a device pick its own Windows driver (often WinUSB) without an installer.",
+        ),
+        (
+            "Its serial number \"",
+            "Default serials are left by cheap firmware and dev boards; Windows can't tell these units apart.",
+        ),
+        (
+            "Its ID is registered as",
+            "The ID belongs to a product of another kind: IDs get borrowed to look familiar.",
+        ),
     ];
     MORE.iter()
         .find(|(k, _)| text.starts_with(k))
@@ -617,6 +1052,16 @@ pub struct Seen {
     pub listing_incomplete: bool,
     pub net_hijack: bool,
     pub net_services: bool,
+    /// What left the same port seconds before it came, as something else.
+    pub replugged_from: Option<String>,
+    /// Another device (other ID) that had its serial number.
+    pub serial_twin: Option<String>,
+    /// "its name says 64 GB, the disk holds 7.75 GB".
+    pub fake_capacity: Option<String>,
+    /// A partition runs past the end of the disk.
+    pub past_end: bool,
+    /// "its USB strings say SanDisk, its disk says Kingston".
+    pub brand_mismatch: Option<String>,
 }
 
 /// `base` (from the descriptors) with what was seen laid over it; recomputed as it happens.
@@ -673,6 +1118,35 @@ pub fn with_seen(base: &Risk, s: &Seen) -> Risk {
     } else if s.odd_files {
         add(10, "Some of its files are flagged (see Files)".into());
     }
+    if let Some(p) = &s.replugged_from {
+        add(
+            30,
+            format!(
+                "Came back as a different device seconds after {p} left the same port: BadUSB tools switch identities this way"
+            ),
+        );
+    }
+    if let Some(t) = &s.serial_twin {
+        add(
+            15,
+            format!("Its serial number was just seen on {t}: one device changing its ID"),
+        );
+    }
+    if let Some(f) = &s.fake_capacity {
+        add(
+            20,
+            format!("Fake capacity: {f}; writes past the real size are lost"),
+        );
+    }
+    if s.past_end {
+        add(
+            15,
+            "A partition claims more space than the disk has (fake-capacity firmware or a tampered table)".into(),
+        );
+    }
+    if let Some(b) = &s.brand_mismatch {
+        add(15, format!("Brands disagree: {b}"));
+    }
     if s.listing_incomplete {
         add(5, "Its file listing is incomplete".into());
     }
@@ -719,6 +1193,33 @@ pub fn with_seen(base: &Risk, s: &Seen) -> Risk {
 mod tests {
     use super::*;
     use crate::device::usb::Config;
+
+    #[test]
+    fn strings_serials_and_report_descriptors_are_read() {
+        assert!(mixed_script("Logit\u{0435}ch"), "a Cyrillic e");
+        assert!(!mixed_script("Logitech Gaming"));
+        assert!(
+            !mixed_script(
+                "\u{041A}\u{043B}\u{0430}\u{0432}\u{0438}\u{0430}\u{0442}\u{0443}\u{0440}\u{0430}"
+            ),
+            "all Cyrillic is fine"
+        );
+        assert!(hides_chars("Kingston\u{200B}"));
+        assert!(hides_chars("abc\u{202E}gpj.exe"));
+        assert!(!hides_chars("SanDisk Ultra"));
+        assert!(default_serial("000000000001"));
+        assert!(default_serial("123456789"));
+        assert!(default_serial("AAAAAAAA"));
+        assert!(!default_serial("4C530001230918117531"));
+        // Boot keyboard: Usage Page (Generic Desktop), Usage (Keyboard), Collection (App).
+        assert!(hid_keyboard(&[0x05, 0x01, 0x09, 0x06, 0xA1, 0x01, 0xC0]));
+        // A mouse: Usage (Mouse).
+        assert!(!hid_keyboard(&[0x05, 0x01, 0x09, 0x02, 0xA1, 0x01, 0xC0]));
+        // Keys from the Keyboard page inside a vendor collection still type.
+        assert!(hid_keyboard(&[
+            0x06, 0x00, 0xFF, 0x09, 0x01, 0xA1, 0x01, 0x05, 0x07, 0x19, 0xE0, 0xC0
+        ]));
+    }
 
     #[test]
     fn what_was_seen_raises_the_verdict() {

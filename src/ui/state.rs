@@ -46,6 +46,12 @@ pub struct DeviceEntry {
     /// (in `report.risk`) right now.
     pub base_risk: Option<crate::device::risk::Risk>,
     pub seen_applied: Option<crate::device::risk::Seen>,
+    /// When it left (for a device that comes back on its port as something else).
+    pub gone_tick: Option<u64>,
+    /// What left its port just before it came, under another ID; another device with its
+    /// serial number.
+    pub replug_from: Option<String>,
+    pub serial_twin: Option<String>,
 }
 
 /// One USB transfer between our capture driver (WinUSB) and a quarantined device.
@@ -149,6 +155,113 @@ fn clean_name(s: &str) -> String {
 
 /// Free text from a device or the VM (notes, status, serial output): control, bidi and
 /// invisible characters become spaces, at most `max` characters.
+/// A size in a name: "64GB", "128 GB", "1TB", "2T" (decimal, as drives are sold).
+fn claimed_bytes(s: &str) -> Option<u64> {
+    let l = s.to_lowercase();
+    let b = l.as_bytes();
+    let mut best: Option<u64> = None;
+    let mut i = 0;
+    while i < b.len() {
+        if b[i].is_ascii_digit() && (i == 0 || !b[i - 1].is_ascii_alphanumeric()) {
+            let start = i;
+            while i < b.len() && b[i].is_ascii_digit() {
+                i += 1;
+            }
+            let n: u64 = l[start..i].parse().unwrap_or(0);
+            let mut j = i;
+            while j < b.len() && b[j] == b' ' {
+                j += 1;
+            }
+            let unit = match (b.get(j), b.get(j + 1)) {
+                (Some(b'g'), Some(b'b')) | (Some(b'g'), None) => Some(1_000_000_000u64),
+                (Some(b't'), Some(b'b')) | (Some(b't'), None) => Some(1_000_000_000_000u64),
+                (Some(b'g'), Some(c)) | (Some(b't'), Some(c)) if !c.is_ascii_alphanumeric() => {
+                    Some(if b[j] == b'g' {
+                        1_000_000_000
+                    } else {
+                        1_000_000_000_000
+                    })
+                }
+                _ => None,
+            };
+            if let Some(u) = unit.filter(|_| (1..=100_000).contains(&n)) {
+                best = best.max(Some(n.saturating_mul(u)));
+            }
+        } else {
+            i += 1;
+        }
+    }
+    best
+}
+
+/// Its name (USB product, SCSI product or a volume label) promises more than its disk holds.
+fn fake_capacity(r: &crate::device::report::DeviceReport, c: &CaptureView) -> Option<String> {
+    let real = c
+        .disks
+        .iter()
+        .map(|d| d.blocks.saturating_mul(d.block_size.max(1) as u64))
+        .max()
+        .filter(|b| *b >= 1 << 20)?;
+    let mut names: Vec<String> = Vec::new();
+    names.extend(r.usb.as_ref().and_then(|u| u.product.clone()));
+    names.extend(c.disks.iter().map(|d| d.product.clone()));
+    names.extend(c.volumes.iter().map(|v| v.label.clone()));
+    let (claim, name) = names
+        .iter()
+        .filter_map(|n| claimed_bytes(n).map(|b| (b, n)))
+        .max_by_key(|(b, _)| *b)?;
+    (claim as f64 > real as f64 * 1.15).then(|| {
+        format!(
+            "\"{name}\" promises {}, the disk holds {}",
+            crate::win::human_bytes(claim),
+            crate::win::human_bytes(real)
+        )
+    })
+}
+
+/// The USB strings and the disk's own (SCSI) strings name different brands.
+fn brand_mismatch(r: &crate::device::report::DeviceReport, c: &CaptureView) -> Option<String> {
+    const BRANDS: [&str; 22] = [
+        "sandisk",
+        "kingston",
+        "samsung",
+        "toshiba",
+        "kioxia",
+        "lexar",
+        "pny",
+        "transcend",
+        "verbatim",
+        "sony",
+        "corsair",
+        "adata",
+        "seagate",
+        "western digital",
+        "crucial",
+        "intenso",
+        "emtec",
+        "integral",
+        "patriot",
+        "silicon power",
+        "netac",
+        "lenovo",
+    ];
+    let brand = |s: &str| {
+        let l = s.to_lowercase();
+        BRANDS.iter().find(|b| l.contains(*b)).copied()
+    };
+    let u = r.usb.as_ref()?;
+    let usb = u
+        .manufacturer
+        .as_deref()
+        .and_then(brand)
+        .or_else(|| u.product.as_deref().and_then(brand))?;
+    let disk = c
+        .disks
+        .iter()
+        .find_map(|d| brand(&d.vendor).or_else(|| brand(&d.product)))?;
+    (usb != disk).then(|| format!("its USB strings say {usb}, its disk says {disk}"))
+}
+
 pub(crate) fn clean_text(s: &str, max: usize) -> String {
     let mut out = String::with_capacity(s.len().min(max));
     for (i, c) in s.chars().enumerate() {
@@ -512,6 +625,13 @@ impl CaptureView {
                 || has("default-route")
                 || has("dns-server")
                 || has("routes"),
+            // A partition that runs past the end of its disk.
+            past_end: self.volumes.iter().any(|v| {
+                self.disks.iter().any(|d| {
+                    d.unit == v.unit && d.blocks > 0 && v.start.saturating_add(v.sectors) > d.blocks
+                })
+            }),
+            ..Default::default()
         }
     }
 
@@ -1134,7 +1254,26 @@ impl DeviceEntry {
             capture: None,
             base_risk: None,
             seen_applied: None,
+            gone_tick: None,
+            replug_from: None,
+            serial_twin: None,
         }
+    }
+
+    /// Everything seen about it beyond its descriptors: the capture, and what the device list
+    /// knows (re-plugs, shared serials). None when there is nothing.
+    pub fn seen(&self) -> Option<crate::device::risk::Seen> {
+        let mut s = self.capture.as_ref().map(CaptureView::seen);
+        if self.replug_from.is_some() || self.serial_twin.is_some() {
+            let x = s.get_or_insert_with(Default::default);
+            x.replugged_from.clone_from(&self.replug_from);
+            x.serial_twin.clone_from(&self.serial_twin);
+        }
+        if let (Some(c), Some(r), Some(x)) = (&self.capture, &self.report, s.as_mut()) {
+            x.fake_capacity = fake_capacity(r, c);
+            x.brand_mismatch = brand_mismatch(r, c);
+        }
+        s
     }
 
     /// Lays what the capture saw over the descriptors' verdict, when that changed: the badge,
@@ -1143,11 +1282,21 @@ impl DeviceEntry {
         let Some(rep) = self.report.as_mut() else {
             return;
         };
-        let base = self.base_risk.get_or_insert_with(|| rep.risk.clone());
-        let seen = self.capture.as_ref().map(CaptureView::seen);
+        let base = self
+            .base_risk
+            .get_or_insert_with(|| rep.risk.clone())
+            .clone();
+        let seen = {
+            let me: &DeviceEntry = &*self;
+            me.seen()
+        };
         if seen == self.seen_applied {
             return;
         }
+        let Some(rep) = self.report.as_mut() else {
+            return;
+        };
+        let base = &base;
         let risk = match &seen {
             Some(s) => crate::device::risk::with_seen(base, s),
             None => base.clone(),
@@ -1470,6 +1619,46 @@ impl Model {
     }
 
     /// Re-inspect devices whose state settled; collect finished reports.
+    /// What other devices say about `id`: something else left its port seconds before it
+    /// came; another ID carried its serial number.
+    fn cross_check(&mut self, id: &str) {
+        let Some(me) = self.device(id).and_then(|d| d.report.clone()) else {
+            return;
+        };
+        let now = tick_ms();
+        let mine = me.vid.zip(me.pid);
+        let mut replug = None;
+        let mut twin = None;
+        for d in self.devices.iter().filter(|d| d.id != id) {
+            let Some(r) = &d.report else { continue };
+            let other = r.vid.zip(r.pid);
+            if other == mine {
+                continue;
+            }
+            let who = format!("{} ({})", r.title, r.vid_pid());
+            if !d.present
+                && d.gone_tick.is_some_and(|t| now.saturating_sub(t) < 20_000)
+                && r.location.is_some()
+                && r.location == me.location
+            {
+                replug = Some(who.clone());
+            }
+            if let (Some(a), Some(b)) = (&me.serial, &r.serial) {
+                if a.len() >= 6 && a == b {
+                    twin = Some(who);
+                }
+            }
+        }
+        if let Some(d) = self.device_mut(id) {
+            if replug.is_some() {
+                d.replug_from = replug;
+            }
+            if twin.is_some() {
+                d.serial_twin = twin;
+            }
+        }
+    }
+
     pub fn pump(&mut self) {
         while let Ok((id, r)) = self.res_rx.try_recv() {
             if let Some(d) = self.device_mut(&id) {
@@ -1478,6 +1667,7 @@ impl Model {
                 d.seen_applied = None;
                 d.report = Some(r);
             }
+            self.cross_check(&id);
         }
         for d in self.devices.iter_mut() {
             d.refresh_verdict();
@@ -1619,6 +1809,7 @@ impl Model {
                         if i.arrival {
                             d.present = true;
                             d.gone_at = None;
+                            d.gone_tick = None;
                             d.surfaces.insert(IfaceClassKey::of(i.class));
                             if i.class == IfaceClass::Keyboard && i.is_new {
                                 d.held_keyboard = true;
@@ -1629,6 +1820,7 @@ impl Model {
                             d.identity_changed = None;
                             d.held_keyboard = false;
                             d.gone_at = Some(clock);
+                            d.gone_tick = Some(tick_ms());
                         }
                     }
                     if unplugged {
@@ -1976,6 +2168,19 @@ impl Model {
             Event::CodeExhausted => {}
             Event::RunSelfTest | Event::ShowWindow | Event::Tray(_) | Event::Quit => {}
         }
+    }
+}
+
+#[cfg(test)]
+mod claim_tests {
+    #[test]
+    fn sizes_in_names_are_read() {
+        assert_eq!(super::claimed_bytes("Ultra 64GB"), Some(64_000_000_000));
+        assert_eq!(super::claimed_bytes("Disk 1 TB"), Some(1_000_000_000_000));
+        assert_eq!(super::claimed_bytes("2T Flash"), Some(2_000_000_000_000));
+        assert_eq!(super::claimed_bytes("Flash Disk"), None);
+        assert_eq!(super::claimed_bytes("USB3.0 128GB"), Some(128_000_000_000));
+        assert_eq!(super::claimed_bytes("GB64"), None);
     }
 }
 
