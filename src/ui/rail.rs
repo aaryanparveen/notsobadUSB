@@ -375,7 +375,7 @@ fn devices(app: &mut App, ctx: &Context, ui: &mut Ui, r: Rect) {
             let unique = app.model.devices[i].report.as_ref().is_some_and(|r| r.serial_is_unique);
             // A click can't release a threat (a BadUSB can be a mouse too).
             let locked = held || app.sh.release_locked;
-            let live = app.engine.is_some();
+            let live = app.engine.is_some() && !gone;
             if resp.clicked() {
                 app.model.selected = Some(id.clone());
             }

@@ -255,6 +255,10 @@ fn node(instance: &str, depth: usize, desc: &str, class: &str, service: Option<&
         vec![
             Prop { name: "Container ID".into(), value: "{d3m00000-0000-0000-0000-000000000000}".into(), known: true },
             Prop { name: "First install date".into(), value: "2026-12-15 13:02:11".into(), known: true },
+            Prop { name: "Hardware IDs".into(), value: format!("{}\nUSB\\VID_DEMO&PID_DEMO&REV_0100\nUSB\\VID_DEMO&PID_DEMO", instance), known: true },
+            Prop { name: "Additional software requested".into(), value: "false".into(), known: true },
+            Prop { name: "Physical device object name".into(), value: "\\Device\\USBPDO-7".into(), known: true },
+            Prop { name: "{83da6326-97a6-4088-9453-a1923f573b29} 3".into(), value: "{d3m00000-0000-0000-0000-000000000000}\\demo\\a-very-long-value-without-spaces-0123456789abcdef0123456789abcdef".into(), known: false },
         ]
     } else {
         Vec::new()

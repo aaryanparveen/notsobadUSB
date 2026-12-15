@@ -400,6 +400,10 @@ impl Model {
                 if let Some(root) = root {
                     let unplugged = !i.arrival && i.class == IfaceClass::UsbDevice && i.instance.eq_ignore_ascii_case(&root);
                     let up = root.to_uppercase();
+                    // Temporary trust ends at unplug, listed or not.
+                    if unplugged {
+                        self.trusted_session.remove(&up);
+                    }
                     if self.hidden.contains(&up) {
                         // Taken off the list by the user: back only after a real unplug.
                         if unplugged {

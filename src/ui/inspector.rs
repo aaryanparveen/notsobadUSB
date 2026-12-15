@@ -100,19 +100,23 @@ pub fn show(app: &mut App, ctx: &Context, ui: &mut Ui, r: Rect) {
         }
         x += w;
     }
-    // Actions
+    // Actions; icons only when the tabs need the room (narrow window).
     if let Some(rep) = report.clone() {
+        let tabs_end = x;
         let mut cx = Cx { ctx, gfx: &mut app.gfx };
-        let w2 = widgets::button_w(ctx, "Save report", true, true);
+        let full = widgets::button_w(ctx, "Save report", true, true) + widgets::button_w(ctx, "Copy report", true, true) + 4.0;
+        let compact = r.max.x - 16.0 - full < tabs_end + 8.0;
+        let (l2, l1) = if compact { ("", "") } else { ("Save report", "Copy report") };
+        let w2 = if compact { 28.0 } else { widgets::button_w(ctx, l2, true, true) };
         let r2 = Rect::from_min_size(pos2(r.max.x - 16.0 - w2, ty + 6.0), vec2(w2, 28.0));
-        if widgets::button(&mut cx, ui, &p, r2, "Save report", Some("arrowout"), Btn::Ghost, "save").clicked() {
+        if widgets::button(&mut cx, ui, &p, r2, l2, Some("arrowout"), Btn::Ghost, "save").on_hover_text("Save report").clicked() {
             if let Some(path) = save_report(&rep) {
                 super::open_folder(path.parent().unwrap_or(&path));
             }
         }
-        let w1 = widgets::button_w(ctx, "Copy report", true, true);
+        let w1 = if compact { 28.0 } else { widgets::button_w(ctx, l1, true, true) };
         let r1 = Rect::from_min_size(pos2(r2.min.x - 4.0 - w1, ty + 6.0), vec2(w1, 28.0));
-        if widgets::button(&mut cx, ui, &p, r1, "Copy report", Some("copy"), Btn::Ghost, "copyrep").clicked() {
+        if widgets::button(&mut cx, ui, &p, r1, l1, Some("copy"), Btn::Ghost, "copyrep").on_hover_text("Copy report").clicked() {
             widgets::copy(ctx, report_text(&rep));
         }
     }
@@ -326,11 +330,11 @@ fn reason_row(cx: &mut Cx, ui: &Ui, p: &Painter, c: &mut Col, icon: &str, color:
 /// A key/value row: label and value, nothing beside them (a fact worth keeping goes into the
 /// value). Click copies the value.
 fn kv(cx: &mut Cx, ui: &Ui, p: &Painter, c: &mut Col, k: &str, v: &str) {
-    let resp = widgets::kv(cx, ui, p, pos2(c.x, c.y), c.w, k, v, None, T1, ("kv", k, c.x as i32, c.y as i32));
+    let (resp, h) = widgets::kv(cx, ui, p, pos2(c.x, c.y), c.w, 132.0, k, v, T1, ("kv", k, c.x as i32, c.y as i32));
     if resp.clicked() {
         widgets::copy(cx.ctx, v.to_string());
     }
-    c.y += 24.0;
+    c.y += h;
 }
 
 fn sec(cx: &mut Cx, p: &Painter, c: &mut Col, t: &str, note: Option<&str>) {
@@ -828,15 +832,19 @@ fn storage_tab(cx: &mut Cx, ui: &Ui, p: &Painter, a: Rect, r: &DeviceReport) -> 
 
 fn properties(cx: &mut Cx, ui: &Ui, p: &Painter, a: Rect, r: &DeviceReport) -> f32 {
     let mut c = Col { x: a.min.x + 24.0, y: a.min.y + 20.0, w: a.width() - 48.0 };
-    for n in &r.nodes {
+    for n in r.nodes.iter().filter(|n| !n.props.is_empty()) {
         sec(cx, p, &mut c, "PROPERTIES", Some(&format!("{} · {}", n.description.chars().take(40).collect::<String>(), n.props.len())));
+        // Label column as wide as the longest name, up to 40 % of the row; longer names are
+        // cut with "…" and shown whole in the tooltip.
+        let longest = n.props.iter().map(|pr| widgets::text_w(cx.ctx, &pr.name, uif(12.0))).fold(0.0f32, f32::max);
+        let label_w = (longest + 16.0).clamp(132.0, (c.w * 0.4).max(132.0));
         for pr in &n.props {
             let v = pr.value.replace('\n', " | ");
-            let resp = widgets::kv(cx, ui, p, pos2(c.x, c.y), c.w, &pr.name, &v, None, if pr.known { T1 } else { T2 }, ("prop", &n.instance, &pr.name));
+            let (resp, h) = widgets::kv(cx, ui, p, pos2(c.x, c.y), c.w, label_w, &pr.name, &v, if pr.known { T1 } else { T2 }, ("prop", &n.instance, &pr.name));
             if resp.clicked() {
                 widgets::copy(cx.ctx, pr.value.clone());
             }
-            c.y += 24.0;
+            c.y += h;
         }
         c.y += 20.0;
     }

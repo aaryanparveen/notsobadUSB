@@ -204,6 +204,10 @@ impl App {
     /// waiting at the quarantine gate, approve it there for good as well.
     pub fn trust_device(&mut self, id: &str) {
         let Some(engine) = self.engine.clone() else { return };
+        // Only a device that is plugged in right now: trust is bound to what is there.
+        if !self.model.device(id).is_some_and(|d| d.present) {
+            return;
+        }
         let rep = self.model.device(id).filter(|d| d.present).and_then(|d| d.report.clone());
         let unique = rep.as_ref().is_some_and(|r| r.serial_is_unique);
         // Shield trust for the whole device (saved by `drain` via Event::KeyboardsTrusted only

@@ -218,7 +218,11 @@ pub fn button(cx: &mut Cx, ui: &Ui, p: &Painter, rect: Rect, label: &str, icon: 
     }
     let font = lbf(if rect.height() <= 28.0 { 12.0 } else { 13.0 });
     let tw = job_w(cx.ctx, job(label, font.clone(), fg, 0.02, None));
-    let iw = if icon.is_some() { 12.0 + 8.0 } else { 0.0 };
+    let iw = match icon {
+        Some(_) if label.is_empty() => 12.0,
+        Some(_) => 12.0 + 8.0,
+        None => 0.0,
+    };
     let x0 = rect.center().x - (tw + iw) / 2.0;
     if let Some(i) = icon {
         cx.gfx.icon(cx.ctx, p, pos2(x0, rect.center().y - 6.0), i, 1.0, fg, 2);
@@ -253,26 +257,32 @@ pub fn tab(ctx: &Context, ui: &Ui, p: &Painter, x: f32, y: f32, label: &str, cou
     (r, w)
 }
 
-/// Key/value row, 24 px, dotted bottom rule. Returns the row response (for copy on click).
-pub fn kv(cx: &mut Cx, ui: &Ui, p: &Painter, pos: Pos2, width: f32, k: &str, v: &str, aside: Option<&str>, vcolor: Color32, id: impl std::hash::Hash) -> Response {
-    let rect = Rect::from_min_size(pos, vec2(width, 24.0));
-    let r = ui.interact(rect, ui.id().with(id), Sense::click());
+/// Key/value row with a dotted bottom rule. The label gets `label_w` (clipped with "…", full
+/// name in the tooltip); the value starts after it and wraps under itself, so the two never
+/// overlap. Returns the row response (click = copy) and its height (24 or more).
+#[allow(clippy::too_many_arguments)]
+pub fn kv(cx: &mut Cx, ui: &Ui, p: &Painter, pos: Pos2, width: f32, label_w: f32, k: &str, v: &str, vcolor: Color32, id: impl std::hash::Hash) -> (Response, f32) {
+    let maxv = (width - label_w - 18.0).max(40.0);
+    let mut vj = job(v, monof(12.0), vcolor, 0.0, Some(16.0));
+    vj.wrap = egui::text::TextWrapping { max_width: maxv, max_rows: 8, break_anywhere: true, overflow_character: Some('…') };
+    let vg = cx.ctx.fonts(|f| f.layout_job(vj));
+    let h = (vg.size().y + 8.0).max(24.0).round();
+    let rect = Rect::from_min_size(pos, vec2(width, h));
+    let mut r = ui.interact(rect, ui.id().with(id), Sense::click());
+    let lmax = label_w - 8.0;
+    let cut = text_w(cx.ctx, k, uif(12.0)) > lmax;
+    if cut {
+        r = r.on_hover_text(k);
+    }
     if r.hovered() {
         p.rect_filled(rect.expand2(vec2(8.0, 0.0)), 0.0, RAISED);
         cx.gfx.icon(cx.ctx, p, pos2(rect.max.x - 14.0, rect.min.y + 6.0), "copy", 1.0, T3, 2);
         ui.ctx().set_cursor_icon(CursorIcon::Copy);
     }
-    p.text(pos2(pos.x, pos.y + 12.0), Align2::LEFT_CENTER, k, uif(12.0), T3);
-    let vx = pos.x + 132.0;
-    let maxv = width - 132.0 - 18.0;
-    let vr = clip(cx.ctx, p, pos2(vx, pos.y + 4.0), v, monof(12.0), vcolor, maxv);
-    if let Some(a) = aside {
-        if vr.max.x + 10.0 < rect.max.x - 20.0 {
-            clip(cx.ctx, p, pos2(vr.max.x + 10.0, pos.y + 4.0), a, uif(12.0), T2, rect.max.x - 20.0 - vr.max.x - 10.0);
-        }
-    }
-    cx.gfx.dotted_h(cx.ctx, p, pos.x, pos.x + width, pos.y + 23.0, RULE);
-    r
+    clip(cx.ctx, p, pos2(pos.x, pos.y + 4.0), k, uif(12.0), T3, lmax);
+    p.galley(pos2(pos.x + label_w, pos.y + 4.0), vg, vcolor);
+    cx.gfx.dotted_h(cx.ctx, p, pos.x, pos.x + width, pos.y + h - 1.0, RULE);
+    (r, h)
 }
 
 /// Chip: outlined, caps label + mono aside, optional 12px icon. Returns its rect.

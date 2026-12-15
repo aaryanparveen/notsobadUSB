@@ -94,7 +94,9 @@ fn timeline(app: &mut App, ctx: &Context, ui: &mut Ui, r: Rect, folded: bool) {
             p.text(rr.min + vec2(24.0, 14.0), Align2::LEFT_CENTER, &row.clock, monof(11.0), T3);
             app.gfx.icon(ctx, &p, rr.min + vec2(108.0, 8.0), row_icon(row.icon), 1.0, tone_color(row.tone), 2);
             widgets::clip(ctx, &p, rr.min + vec2(128.0, 6.0), &row.title, ui_f(12.0), T1, 176.0);
-            widgets::clip(ctx, &p, rr.min + vec2(316.0, 6.0), &row.detail, monof(11.0), T2, rr.width() - 316.0 - 16.0);
+            if rr.width() - 316.0 - 16.0 >= 80.0 {
+                widgets::clip(ctx, &p, rr.min + vec2(316.0, 6.0), &row.detail, monof(11.0), T2, rr.width() - 316.0 - 16.0);
+            }
             if resp.clicked() {
                 widgets::copy(ctx, format!("{} {} · {}", row.stamp, row.title, row.detail));
             }
