@@ -20,6 +20,7 @@ pub mod elevate;
 pub mod format;
 pub mod hidcap;
 pub mod iso9660;
+pub mod keyprobe;
 pub mod msc;
 pub mod netdecode;
 pub mod policy;
