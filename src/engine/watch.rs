@@ -172,7 +172,17 @@ fn on_interface(arrival: bool, class_guid: GUID, path: String) {
     // ports, so a trusted mouse stays trusted on any port.)
     let root_up = usb_root.as_deref().map(str::to_uppercase);
     // Functions of a device you allowed after a switch-off count as known until it is unplugged.
-    let is_new = !shared.is_known(&upper) && !root_up.as_deref().is_some_and(|r| shared.root_allowed(r) || shared.root_trusted(r));
+    // Trusted while switched off: the functions it brings back now are the ones trusted.
+    if arrival {
+        if let Some(r) = root_up.as_deref() {
+            if upper != r && shared.trust_pending_for(r) {
+                if let Some(save) = shared.trust_functions(r, std::slice::from_ref(&upper)) {
+                    let _ = ctx.tx.send(Event::KeyboardsTrusted(save));
+                }
+            }
+        }
+    }
+    let is_new = !shared.is_known(&upper) && !root_up.as_deref().is_some_and(|r| shared.root_allowed(r));
     let armed = shared.armed.load(Acquire);
 
     let _ = ctx.tx.send(Event::Iface(IfaceEvent {

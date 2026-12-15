@@ -15,7 +15,7 @@ pub mod hook;
 pub mod keymap;
 pub mod watch;
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::*};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex, RwLock};
@@ -264,6 +264,9 @@ pub struct Shared {
     /// USB roots you allowed after a switch-off: their keyboard/mouse functions are trusted
     /// until the device is unplugged.
     pub allowed_roots: RwLock<HashSet<String>>,
+    /// Roots you trusted while they were switched off: the functions that appear when they
+    /// come back on are trusted (saved only with a unique serial), and nothing after that.
+    pub trust_pending: Mutex<HashMap<String, u64>>,
     pub new_keyboards: Mutex<HashSet<String>>,
     /// Lock-free mirror of `new_keyboards.len()`. While non-zero the keyboard stays
     /// blocked regardless of deadlines: an attached unknown keyboard is never released
@@ -312,6 +315,7 @@ impl Shared {
             session_trusted: RwLock::new(HashSet::new()),
             switched_off: Mutex::new(HashSet::new()),
             allowed_roots: RwLock::new(HashSet::new()),
+            trust_pending: Mutex::new(HashMap::new()),
             new_keyboards: Mutex::new(HashSet::new()),
             held_keyboards: AtomicU32::new(0),
             unlock_code: AtomicU32::new(0),
@@ -552,10 +556,36 @@ impl Shared {
         }
     }
 
-    /// A whole device you trusted (its USB root is in the trusted set): every function it
-    /// has, now or later, is known to the shield.
-    pub fn root_trusted(&self, root_upper: &str) -> bool {
-        self.trusted.read().map(|t| t.contains(root_upper)).unwrap_or(false)
+    /// Trusts these exact function instance IDs of `root`. Saved (Event::KeyboardsTrusted)
+    /// only when the device has a unique serial; otherwise until it is unplugged (anything
+    /// copying a serial-less device's IDs on that port would inherit saved trust).
+    /// Returns the IDs to save when the trust is permanent (send them as KeyboardsTrusted).
+    pub fn trust_functions(&self, root_upper: &str, functions: &[String]) -> Option<Vec<String>> {
+        if functions.is_empty() {
+            return None;
+        }
+        let persist = crate::device::cfg::has_unique_serial(root_upper);
+        let ups: Vec<String> = functions.iter().map(|f| f.to_uppercase()).collect();
+        if let Ok(mut t) = self.trusted.write() {
+            t.extend(ups.iter().cloned());
+        }
+        if persist {
+            return Some(ups);
+        }
+        if let Ok(mut st) = self.session_trusted.write() {
+            st.extend(ups);
+        }
+        None
+    }
+
+    /// Whether functions arriving under `root_upper` right now complete a trust given while
+    /// it was switched off (valid for 10 s after it is switched back on).
+    pub fn trust_pending_for(&self, root_upper: &str) -> bool {
+        let now = tick_ms();
+        self.trust_pending.lock().map(|mut p| {
+            p.retain(|_, t| now.saturating_sub(*t) < 10_000);
+            p.contains_key(root_upper)
+        }).unwrap_or(false)
     }
 
     pub fn root_allowed(&self, root_upper: &str) -> bool {
@@ -584,6 +614,18 @@ impl Shared {
     pub fn is_known(&self, instance_upper: &str) -> bool {
         self.baseline.read().map(|b| b.contains(instance_upper)).unwrap_or(false)
             || self.trusted.read().map(|t| t.contains(instance_upper)).unwrap_or(false)
+    }
+}
+
+fn descendants(dn: u32, out: &mut Vec<String>) {
+    for c in crate::device::cfg::children(dn) {
+        if out.len() > 128 {
+            return;
+        }
+        if let Some(id) = crate::device::cfg::device_id(c) {
+            out.push(id);
+        }
+        descendants(c, out);
     }
 }
 
@@ -708,7 +750,7 @@ impl Engine {
             let Some(inst) = crate::device::cfg::interface_instance(&path) else { continue };
             let upper = inst.to_uppercase();
             let root = crate::device::cfg::usb_root(&inst);
-            let trusted = self.shared.trusted.read().map(|t| t.contains(&upper) || root.as_ref().is_some_and(|r| t.contains(&r.to_uppercase()))).unwrap_or(false);
+            let trusted = self.shared.trusted.read().map(|t| t.contains(&upper)).unwrap_or(false);
             if trusted || crate::device::cfg::is_internal(&inst) || root.is_none() {
                 continue;
             }
@@ -802,25 +844,24 @@ impl Engine {
     /// until it is unplugged.
     pub fn trust_root(&self, root: &str) {
         let up = root.to_uppercase();
-        // Only a unique serial number names this exact device. Without one the ID is just
-        // "this model on this port", so the trust lasts until it is unplugged and is never
-        // saved (anything copying its IDs on that port would inherit it).
-        let persist = crate::device::cfg::has_unique_serial(&up);
-        if let Ok(mut t) = self.shared.trusted.write() {
-            t.insert(up.clone());
+        // Trust covers the functions the device has now (exact instance IDs), never ones it
+        // grows later: a trusted stick that re-appears with a keyboard is still held.
+        let mut functions = Vec::new();
+        if let Some(dn) = crate::device::cfg::locate(&up, false) {
+            descendants(dn, &mut functions);
         }
-        if !persist {
-            if let Ok(mut st) = self.shared.session_trusted.write() {
-                st.insert(up.clone());
-            }
+        if let Some(save) = self.shared.trust_functions(&up, &functions) {
+            self.send(Event::KeyboardsTrusted(save));
         }
         if self.shared.is_switched_off(&up) {
+            // Its functions are gone while it is off: trust the ones that appear in the next
+            // 10 s, when it comes back on (the watcher completes it), then switch it on.
+            if let Ok(mut p) = self.shared.trust_pending.lock() {
+                p.insert(up.clone(), tick_ms());
+            }
             self.allow_switched_off(&up);
         }
         self.shared.release_keyboards_under(&up);
-        if persist {
-            self.send(Event::KeyboardsTrusted(vec![up]));
-        }
     }
 
     /// Lets a switched-off device work: its functions are trusted until it is unplugged, then

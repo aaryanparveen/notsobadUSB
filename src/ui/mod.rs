@@ -213,7 +213,12 @@ impl App {
         // Shield trust for the whole device (saved by `drain` via Event::KeyboardsTrusted only
         // with a unique serial), and a switched-off device is switched back on.
         engine.trust_root(id);
-        if !unique {
+        if unique {
+            // The engine saves the device's functions; the root is saved too so the list can
+            // show TRUSTED (a root in the trusted set exempts nothing by itself).
+            self.settings.trusted.insert(id.to_uppercase());
+            self.save_settings();
+        } else {
             self.model.trusted_session.insert(id.to_uppercase());
         }
         if let Some(rep) = rep.filter(|r| r.driverless && self.model.gate.enabled) {
