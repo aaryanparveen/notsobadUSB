@@ -100,196 +100,19 @@ fn packet(app: &App, no: u64) -> Option<&Packet> {
         .filter(|p| p.no == no)
 }
 
-/// Writes the shown packets to Downloads\notsobadusb-<time>.pcap and opens the folder.
-fn save_pcap(app: &App) -> String {
-    let shown: Vec<&Packet> = app
-        .packet_cache
-        .matched
-        .iter()
-        .filter_map(|n| packet(app, *n))
-        .collect();
+/// Writes these packets (by number) to `path` as a Wireshark file.
+pub(super) fn save_pcap(app: &App, nums: &[u64], path: &std::path::Path) -> String {
+    let shown: Vec<&Packet> = nums.iter().filter_map(|n| packet(app, *n)).collect();
     let now_epoch = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_micros() as i128)
         .unwrap_or(0);
     let offset = now_epoch - crate::gate::capture::qpc_us() as i128;
     let bytes = super::pcap::build(&shown, offset);
-    let dir = match downloads() {
-        Ok(d) => d,
-        Err(e) => return format!("could not save: {e}"),
-    };
-    let name = format!(
-        "notsobadusb-{}.pcap",
-        crate::win::local_timestamp().replace([':', '.'], "-")
-    );
-    match dir.create(&name, &bytes) {
-        Ok(()) => {
-            super::open_folder(&dir.path);
-            format!("saved {} packets to Downloads\\{name}", shown.len())
-        }
+    match std::fs::write(path, &bytes) {
+        Ok(()) => format!("saved {} packets to {}", shown.len(), path.display()),
         Err(e) => format!("could not save: {e}"),
     }
-}
-
-/// A folder the elevated app may write exports into: checked, and held open (without delete
-/// sharing, so it can't be renamed or replaced by a link) for as long as this lives.
-pub(super) struct SafeDir {
-    pub path: std::path::PathBuf,
-    _held: crate::win::Handle,
-}
-
-impl SafeDir {
-    /// Writes a new file `name` in the folder; an existing name (a file, or a link someone put
-    /// there) is refused, never followed or overwritten.
-    pub fn create(&self, name: &str, bytes: &[u8]) -> Result<(), String> {
-        if name.contains(['\\', '/', ':']) || name.starts_with('.') {
-            return Err(format!("{name}: not a plain file name"));
-        }
-        let mut f = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(self.path.join(name))
-            .map_err(|e| format!("{name}: {e}"))?;
-        std::io::Write::write_all(&mut f, bytes).map_err(|e| format!("{name}: {e}"))
-    }
-}
-
-/// Downloads, as the known-folder API resolves it, if it is safe to write into from this
-/// (elevated) process. HKCU's User Shell Folders, which the desktop user (or malware running as
-/// them) can point anywhere, decide that path: so it must be a real folder, not a junction or
-/// symbolic link and with none on the way to it, owned by the user this process runs as.
-pub(super) fn downloads() -> Result<SafeDir, String> {
-    let path = crate::win::known_folder(&windows_sys::Win32::UI::Shell::FOLDERID_Downloads)
-        .ok_or("Windows reports no Downloads folder")?;
-    safe_dir(&path).map_err(|e| format!("Downloads ({}): {e}; nothing saved", path.display()))
-}
-
-/// See [`downloads`]: `path` checked through a handle that stays open.
-pub(super) fn safe_dir(path: &std::path::Path) -> Result<SafeDir, String> {
-    use windows_sys::Win32::Foundation::{GetLastError, INVALID_HANDLE_VALUE, LocalFree};
-    use windows_sys::Win32::Security::Authorization::{GetSecurityInfo, SE_FILE_OBJECT};
-    use windows_sys::Win32::Security::{
-        EqualSid, OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID,
-    };
-    use windows_sys::Win32::Storage::FileSystem::{
-        BY_HANDLE_FILE_INFORMATION, CreateFileW, FILE_ATTRIBUTE_DIRECTORY,
-        FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
-        FILE_READ_ATTRIBUTES, FILE_SHARE_READ, FILE_SHARE_WRITE, GetFileInformationByHandle,
-        GetFinalPathNameByHandleW, OPEN_EXISTING, READ_CONTROL,
-    };
-    let w = crate::win::wide(&path.to_string_lossy());
-    // The folder itself (a link is opened as the link, not followed), held without delete
-    // sharing while the export is written.
-    let h = unsafe {
-        CreateFileW(
-            w.as_ptr(),
-            FILE_READ_ATTRIBUTES | READ_CONTROL,
-            FILE_SHARE_READ | FILE_SHARE_WRITE,
-            std::ptr::null(),
-            OPEN_EXISTING,
-            FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
-            std::ptr::null_mut(),
-        )
-    };
-    if h.is_null() || h == INVALID_HANDLE_VALUE {
-        return Err(format!("could not open it (error {})", unsafe {
-            GetLastError()
-        }));
-    }
-    let held = crate::win::Handle(h);
-    let mut info: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
-    if unsafe { GetFileInformationByHandle(held.0, &mut info) } == 0 {
-        return Err("could not read its attributes".into());
-    }
-    if info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
-        return Err("it is a junction or symbolic link".into());
-    }
-    if info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY == 0 {
-        return Err("it is not a folder".into());
-    }
-    // Where the handle really is: a link anywhere on the way shows up as another path.
-    let mut buf = vec![0u16; 1024];
-    let n = unsafe { GetFinalPathNameByHandleW(held.0, buf.as_mut_ptr(), buf.len() as u32, 0) }
-        as usize;
-    if n == 0 || n >= buf.len() {
-        return Err("could not tell where it really is".into());
-    }
-    let real = String::from_utf16_lossy(&buf[..n]);
-    if !same_path(&real, &path.to_string_lossy()) {
-        return Err(format!("it leads to {real} (a link on the way)"));
-    }
-    // Owned by the user this process runs as.
-    let me = current_user_sid().ok_or("could not read this process's user")?;
-    let mut owner: PSID = std::ptr::null_mut();
-    let mut sd: PSECURITY_DESCRIPTOR = std::ptr::null_mut();
-    let rc = unsafe {
-        GetSecurityInfo(
-            held.0,
-            SE_FILE_OBJECT,
-            OWNER_SECURITY_INFORMATION,
-            &mut owner,
-            std::ptr::null_mut(),
-            std::ptr::null_mut(),
-            std::ptr::null_mut(),
-            &mut sd,
-        )
-    };
-    let mine = rc == 0 && !owner.is_null() && unsafe { EqualSid(owner, me.as_ptr() as PSID) } != 0;
-    if !sd.is_null() {
-        unsafe { LocalFree(sd as _) };
-    }
-    if !mine {
-        return Err("it is not owned by the user running the app".into());
-    }
-    Ok(SafeDir {
-        path: path.to_path_buf(),
-        _held: held,
-    })
-}
-
-/// `real` (from GetFinalPathNameByHandleW, `\\?\` form) names the same place as `asked`.
-fn same_path(real: &str, asked: &str) -> bool {
-    let real = match real.strip_prefix(r"\\?\UNC\") {
-        Some(rest) => format!(r"\\{rest}"),
-        None => real.strip_prefix(r"\\?\").unwrap_or(real).to_string(),
-    };
-    let trim = |s: &str| s.trim_end_matches('\\').to_lowercase();
-    trim(&real) == trim(asked)
-}
-
-/// The SID of the user this process's token belongs to (a copy, as bytes).
-fn current_user_sid() -> Option<Vec<u8>> {
-    use windows_sys::Win32::Foundation::HANDLE;
-    use windows_sys::Win32::Security::{
-        GetLengthSid, GetTokenInformation, TOKEN_QUERY, TOKEN_USER, TokenUser,
-    };
-    use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
-    let mut tok: HANDLE = std::ptr::null_mut();
-    if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut tok) } == 0 {
-        return None;
-    }
-    let tok = crate::win::Handle(tok);
-    let mut len = 0u32;
-    unsafe { GetTokenInformation(tok.0, TokenUser, std::ptr::null_mut(), 0, &mut len) };
-    if len == 0 || len > 4096 {
-        return None;
-    }
-    // u64 storage keeps TOKEN_USER aligned.
-    let mut buf = vec![0u64; (len as usize).div_ceil(8)];
-    if unsafe { GetTokenInformation(tok.0, TokenUser, buf.as_mut_ptr().cast(), len, &mut len) } == 0
-    {
-        return None;
-    }
-    let tu = unsafe { &*(buf.as_ptr() as *const TOKEN_USER) };
-    let sid = tu.User.Sid;
-    if sid.is_null() {
-        return None;
-    }
-    let n = unsafe { GetLengthSid(sid) } as usize;
-    if n == 0 || n > 68 {
-        return None;
-    }
-    Some(unsafe { std::slice::from_raw_parts(sid as *const u8, n) }.to_vec())
 }
 
 pub fn show(app: &mut App, ctx: &Context, ui: &mut Ui, r: Rect) {
@@ -424,12 +247,13 @@ pub fn show(app: &mut App, ctx: &Context, ui: &mut Ui, r: Rect) {
             "pcap-save",
         )
         .on_hover_text(
-            "Saves the packets shown here as a Wireshark file (USBPcap format) in Downloads",
+            "Saves the packets shown here as a Wireshark file (USBPcap format) where you choose",
         )
         .clicked()
             && n > 0
         {
-            app.packet_note = Some(save_pcap(app));
+            let nums = app.packet_cache.matched.clone();
+            app.ask_save(super::SaveFor::Pcap(nums.into_iter().collect()));
         }
         x = sr.max.x + 16.0;
     }
@@ -711,76 +535,4 @@ pub fn show(app: &mut App, ctx: &Context, ui: &mut Ui, r: Rect) {
                 });
             }
         });
-}
-
-#[cfg(test)]
-mod safe_dir_tests {
-    use super::*;
-
-    #[test]
-    fn final_paths_compare_without_their_prefix() {
-        assert!(same_path(
-            r"\\?\C:\Users\me\Downloads",
-            r"C:\Users\me\Downloads"
-        ));
-        assert!(same_path(
-            r"\\?\C:\Users\me\Downloads",
-            r"c:\users\ME\downloads\"
-        ));
-        assert!(same_path(r"\\?\UNC\srv\share\d", r"\\srv\share\d"));
-        assert!(!same_path(
-            r"\\?\C:\Windows\System32",
-            r"C:\Users\me\Downloads"
-        ));
-    }
-
-    /// On a normal profile the user's own Downloads passes (run with --ignored; machines with
-    /// a redirected or re-owned Downloads legitimately fail it).
-    #[test]
-    #[ignore]
-    fn the_users_downloads_is_accepted() {
-        if let Err(e) = downloads() {
-            panic!("{e}");
-        }
-    }
-
-    #[test]
-    fn links_and_files_are_refused() {
-        let base = std::env::temp_dir().join(format!("nsbu-safedir-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&base);
-        let real = base.join("real");
-        std::fs::create_dir_all(real.join("sub")).unwrap();
-        // A folder this (not elevated) user made: accepted, and a name is never reused.
-        if !crate::gate::is_elevated() {
-            let d = safe_dir(&real).unwrap();
-            d.create("a.json", b"{}").unwrap();
-            assert!(d.create("a.json", b"x").is_err());
-            assert!(d.create(r"..\escape.txt", b"x").is_err());
-            assert_eq!(std::fs::read(real.join("a.json")).unwrap(), b"{}");
-        }
-        // A junction (no admin rights needed to make one), and a path through it.
-        let link = base.join("link");
-        let made = std::process::Command::new(crate::win::system32().join("cmd.exe"))
-            .args(["/c", "mklink", "/J"])
-            .arg(&link)
-            .arg(&real)
-            .output()
-            .map(|o| o.status.success())
-            .unwrap_or(false);
-        if made {
-            let e = safe_dir(&link).err().unwrap();
-            assert!(e.contains("junction"), "{e}");
-            let e = safe_dir(&link.join("sub")).err().unwrap();
-            assert!(e.contains("leads to"), "{e}");
-        }
-        // A file, and nothing at all.
-        std::fs::write(base.join("file"), b"x").unwrap();
-        assert!(safe_dir(&base.join("file")).is_err());
-        assert!(safe_dir(&base.join("missing")).is_err());
-        // Owned by someone else (System32 belongs to TrustedInstaller).
-        assert!(safe_dir(&crate::win::system32()).is_err());
-        let _ = std::fs::remove_dir(&link);
-        let _ = std::fs::remove_dir_all(&base);
-        assert!(made, "mklink /J failed: the junction case was not tested");
-    }
 }

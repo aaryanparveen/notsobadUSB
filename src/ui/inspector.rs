@@ -775,7 +775,7 @@ pub fn show(app: &mut App, ctx: &Context, ui: &mut Ui, r: Rect) {
         };
         let w = widgets::button_w(ctx, label, false, true);
         let br = Rect::from_min_size(pos2(bar.max.x - 16.0 - w, bar.min.y + 6.0), vec2(w, 28.0));
-        // Export: the verdict, what it did, its packets and what it typed, into Downloads.
+        // Export: the verdict, what it did, its packets and what it typed, where you choose.
         let ew = widgets::button_w(ctx, "Export", false, true);
         let er = Rect::from_min_size(pos2(br.min.x - 8.0 - ew, bar.min.y + 6.0), vec2(ew, 28.0));
         let mut cx = Cx {
@@ -783,14 +783,11 @@ pub fn show(app: &mut App, ctx: &Context, ui: &mut Ui, r: Rect) {
             gfx: &mut app.gfx,
         };
         if widgets::button(&mut cx, ui, &p, er, "Export", None, Btn::Ghost, "cap-export")
-            .on_hover_text("Saves a report (JSON), its packets (.pcap) and what it typed (.txt) to Downloads. Nothing else keeps them.")
+            .on_hover_text("Saves a report (JSON), its packets (.pcap) and what it typed (.txt) where you choose. Nothing else keeps them.")
             .clicked()
         {
             if let Some(id) = app.model.selected.clone() {
-                let msg = super::export::export(app, &id).unwrap_or_else(|e| format!("export failed: {e}"));
-                if let Some(c) = app.model.device_mut(&id).and_then(|d| d.capture.as_mut()) {
-                    c.status = msg;
-                }
+                app.ask_save(super::SaveFor::Report(id));
             }
         }
         let mut cx = Cx {
@@ -993,6 +990,36 @@ pub fn show(app: &mut App, ctx: &Context, ui: &mut Ui, r: Rect) {
                 ctx.request_repaint();
             }
         });
+    // The Files tab's right-click Export or Scan: the folders become their files, then Save
+    // As (or a folder picker) or the helper's Defender pass.
+    if let Some(act) = app.files_view.want.take() {
+        let id = rep.instance.clone();
+        let vol = app.files_view.volume;
+        let here = app.files_view.dir.clone();
+        let (paths, export) = match act {
+            super::files::FileAction::Export(p) => (p, true),
+            super::files::FileAction::Scan(p) => (p, false),
+        };
+        let picked = vol.and_then(|vol| {
+            let cap = app.model.device(&id).and_then(|d| d.capture.as_ref())?;
+            Some(super::files::expand(cap, vol, &here, &paths))
+        });
+        if let Some((items, skipped)) = picked {
+            if items.is_empty() {
+                if let Some(c) = app.model.device_mut(&id).and_then(|d| d.capture.as_mut()) {
+                    c.status = if skipped > 0 {
+                        "nothing to read: deleted entries are not read".into()
+                    } else {
+                        "nothing to read: no files there".into()
+                    };
+                }
+            } else if export {
+                app.ask_save(super::SaveFor::Files { device: id, items });
+            } else {
+                app.send_scan(&id, &items);
+            }
+        }
+    }
     // The Files tab asked for a file's first bytes: sent down the capture helper's pipe.
     if let Some((unit, vol, path)) = app.files_view.want_read.take() {
         let id = rep.instance.clone();

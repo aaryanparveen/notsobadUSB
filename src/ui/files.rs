@@ -38,7 +38,23 @@ pub struct FilesView {
     pub want_read: Option<(u16, usize, String)>,
     /// Content shown as hex (else as text); None: chosen from what the bytes look like.
     pub hex: Option<bool>,
+    /// Entries picked with Ctrl or Shift (paths in the folder shown), and where Shift starts.
+    pub sel: std::collections::BTreeSet<String>,
+    anchor: Option<String>,
+    /// The folder (and volume and search) the selection was made in.
+    sel_scope: (Option<(u16, usize)>, String, String),
+    /// Export or scan asked for from the menu: done by the inspector, which can reach the helper.
+    pub want: Option<FileAction>,
 }
+
+/// What the right-click menu (or the selection bar) asked for, on these listed paths.
+pub enum FileAction {
+    Export(Vec<String>),
+    Scan(Vec<String>),
+}
+
+/// At most this much of a file is shown in its detail view (the export has no limit).
+pub const PREVIEW_MAX: usize = 64 * 1024;
 
 impl FilesView {
     /// A view with one file already open (the demo's screenshot).
@@ -307,6 +323,7 @@ pub fn tab(
     let Some(vol) = v.volume else {
         return y - a.min.y;
     };
+    progress(cx, p, x0, w, &mut y, cap, id);
 
     // ---- index for this volume
     let files: &[CapFile] = &cap.files;
@@ -323,6 +340,12 @@ pub fn tab(
             return detail(cx, ui, p, a, y, cap, v, vol, i);
         }
         v.open = None;
+    }
+    let scope = (v.volume, v.dir.clone(), v.query.clone());
+    if v.sel_scope != scope {
+        v.sel.clear();
+        v.anchor = None;
+        v.sel_scope = scope;
     }
     let idx = v.index.as_ref().expect("built above");
 
@@ -470,8 +493,74 @@ pub fn tab(
             if v.descending { o.reverse() } else { o }
         })
     });
-    let total = rows.len();
-    rows.truncate(2000);
+    let path_of = |r: &Row| match r {
+        Row::Implied(d) => d.clone(),
+        Row::File(i) => files[*i].path.clone(),
+    };
+    let typing = cx.ctx.wants_keyboard_input();
+    if !typing {
+        let (all, esc) = cx.ctx.input(|i| {
+            (
+                i.modifiers.command && i.key_pressed(egui::Key::A),
+                i.key_pressed(egui::Key::Escape),
+            )
+        });
+        if all {
+            v.sel = rows.iter().map(path_of).collect();
+        }
+        if esc {
+            v.sel.clear();
+        }
+    }
+    let can_read = cap.live && !cap.sandbox;
+    let mut action: Option<FileAction> = None;
+    if !v.sel.is_empty() {
+        let r = Rect::from_min_size(pos2(x0, y - 2.0), vec2(w, 26.0));
+        p.rect_filled(r, 0.0, RAISED);
+        p.rect_filled(Rect::from_min_size(r.min, vec2(2.0, r.height())), 0.0, MINT);
+        let mut bx = x0 + 12.0;
+        let t = format!("{} selected", v.sel.len());
+        p.text(
+            pos2(bx, r.center().y),
+            Align2::LEFT_CENTER,
+            &t,
+            uif(12.5),
+            T1,
+        );
+        bx += widgets::text_w(cx.ctx, &t, uif(12.5)) + 22.0;
+        let picked: Vec<String> = v.sel.iter().cloned().collect();
+        for (label, what) in [
+            ("Export…", 0u8),
+            ("Scan with Defender", 1u8),
+            ("Clear", 2u8),
+        ] {
+            let col = if what < 2 && !can_read { T3 } else { T2 };
+            let (c, lw) = link(ui, p, pos2(bx, r.min.y + 4.0), label, col, ("selbar", what));
+            if c {
+                match what {
+                    0 if can_read => action = Some(FileAction::Export(picked.clone())),
+                    1 if can_read => action = Some(FileAction::Scan(picked.clone())),
+                    2 => v.sel.clear(),
+                    _ => {}
+                }
+            }
+            bx += lw + 18.0;
+        }
+        if !can_read {
+            p.text(
+                pos2(x0 + w - 8.0, r.center().y),
+                Align2::RIGHT_CENTER,
+                if cap.sandbox {
+                    "not in sandbox runs"
+                } else {
+                    "capture again to read files"
+                },
+                uif(11.5),
+                T3,
+            );
+        }
+        y += 30.0;
+    }
 
     // Column header (click to sort).
     let (cw_size, cw_mod, cw_attr) = (84.0, 124.0, 56.0);
@@ -552,18 +641,33 @@ pub fn tab(
     }
     let mut enter: Option<String> = None;
     let mut select: Option<String> = None;
+    let mut toggle: Option<String> = None;
+    let mut range_to: Option<usize> = None;
+    let mut menu_on: Option<String> = None;
+    let clip = ui.clip_rect();
     for (n, row) in rows.iter().enumerate() {
         let r = Rect::from_min_size(pos2(x0, y), vec2(w, 22.0));
+        // Every entry is listed; only the ones in view are drawn.
+        if !clip.intersects(r) {
+            y += 22.0;
+            continue;
+        }
         let resp = ui.interact(r, ui.id().with(("row", n, &v.dir)), Sense::click());
         let (path, dir) = match row {
             Row::Implied(d) => (d.clone(), true),
             Row::File(i) => (files[*i].path.clone(), files[*i].dir),
         };
-        let sel = v.selected.as_deref() == Some(path.as_str());
+        let picked = v.sel.contains(&path);
+        let sel = picked || v.selected.as_deref() == Some(path.as_str());
         if sel {
             p.rect_filled(r, 0.0, RAISED);
         } else if resp.hovered() {
             p.rect_filled(r, 0.0, PANEL);
+        } else if n % 2 == 1 {
+            p.rect_filled(r, 0.0, egui::Color32::from_white_alpha(4));
+        }
+        if picked {
+            p.rect_filled(Rect::from_min_size(r.min, vec2(2.0, r.height())), 0.0, MINT);
         }
         if resp.hovered() {
             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
@@ -645,30 +749,95 @@ pub fn tab(
                 T3,
             );
         }
+        let mods = ui.input(|i| i.modifiers);
         if resp.clicked() {
-            if dir {
+            if mods.command {
+                toggle = Some(path.clone());
+            } else if mods.shift {
+                range_to = Some(n);
+            } else if dir {
                 enter = Some(path.clone());
             } else {
                 select = Some(path.clone());
             }
         }
-        if resp.double_clicked() && dir {
-            enter = Some(path);
+        if resp.secondary_clicked() && !v.sel.contains(&path) {
+            menu_on = Some(path.clone());
         }
+        let deleted = f.is_some_and(|f| f.deleted);
+        let in_sel = v.sel.contains(&path);
+        let n_sel = if in_sel { v.sel.len() } else { 1 };
+        let targets: Vec<String> = if in_sel {
+            v.sel.iter().cloned().collect()
+        } else {
+            vec![path.clone()]
+        };
+        resp.context_menu(|ui| {
+            ui.set_min_width(190.0);
+            if n_sel == 1 && ui.button(if dir { "Open folder" } else { "Open" }).clicked() {
+                if dir {
+                    enter = Some(path.clone());
+                } else {
+                    select = Some(path.clone());
+                }
+                ui.close();
+            }
+            let ok = can_read && !(n_sel == 1 && deleted);
+            let why = if cap.sandbox {
+                "Not in sandbox runs."
+            } else if !cap.live {
+                "The capture has stopped: capture the device again."
+            } else {
+                "Deleted: only listed files are read."
+            };
+            let label = if n_sel > 1 {
+                format!("Export {n_sel} items…")
+            } else {
+                "Export…".into()
+            };
+            let b = ui
+                .add_enabled(ok, egui::Button::new(label))
+                .on_hover_text("Copies it off the stick, whole, to where you choose. Nothing on it is opened or run.")
+                .on_disabled_hover_text(why);
+            if b.clicked() {
+                action = Some(FileAction::Export(targets.clone()));
+                ui.close();
+            }
+            let b = ui
+                .add_enabled(ok, egui::Button::new("Scan with Defender"))
+                .on_hover_text("Defender scans it whole, in a throwaway folder that is deleted after.")
+                .on_disabled_hover_text(why);
+            if b.clicked() {
+                action = Some(FileAction::Scan(targets.clone()));
+                ui.close();
+            }
+        });
         y += 22.0;
     }
-    if total > rows.len() {
-        p.text(
-            pos2(x0 + 22.0, y + 11.0),
-            Align2::LEFT_CENTER,
-            format!(
-                "{} more not shown; narrow it down with Find",
-                total - rows.len()
-            ),
-            uif(12.0),
-            T3,
-        );
-        y += 24.0;
+    if let Some(p0) = menu_on {
+        v.sel.clear();
+        v.sel.insert(p0);
+    }
+    if let Some(t) = toggle {
+        if !v.sel.remove(&t) {
+            v.sel.insert(t.clone());
+        }
+        v.anchor = Some(t);
+    }
+    if let Some(to) = range_to {
+        let from = v
+            .anchor
+            .as_ref()
+            .and_then(|a| rows.iter().position(|r| path_of(r) == *a))
+            .unwrap_or(to);
+        let (lo, hi) = (from.min(to), from.max(to));
+        v.sel = rows[lo..=hi].iter().map(path_of).collect();
+        if v.anchor.is_none() {
+            v.anchor = Some(path_of(&rows[to]));
+        }
+    }
+    if action.is_some() {
+        v.want = action;
     }
     if let Some(d) = enter {
         v.dir = d;
@@ -695,6 +864,127 @@ pub fn tab(
 enum Row {
     Implied(String),
     File(usize),
+}
+
+/// One line on how exports and hand-picked Defender scans of this device stand.
+fn progress(cx: &mut Cx, p: &Painter, x0: f32, w: f32, y: &mut f32, cap: &CaptureView, id: &str) {
+    let mut parts: Vec<(String, egui::Color32)> = Vec::new();
+    if let Some(s) = super::fileexport::summary(id) {
+        let bytes = crate::win::human_bytes(s.bytes);
+        if s.running {
+            parts.push((
+                format!("exporting: {} of {} done, {bytes} written", s.done, s.total),
+                T2,
+            ));
+        } else if s.failed == 0 {
+            let at = s
+                .last
+                .as_ref()
+                .map(|p| p.display().to_string())
+                .unwrap_or_default();
+            parts.push((
+                if s.total == 1 {
+                    format!("exported to {at}")
+                } else {
+                    format!("exported {} files ({bytes})", s.done)
+                },
+                MINT,
+            ));
+        }
+        if let Some((part, why)) = &s.error {
+            parts.push((
+                format!(
+                    "{} not exported: {why} (what arrived: {})",
+                    s.failed,
+                    part.display()
+                ),
+                VERM,
+            ));
+        }
+    }
+    if !cap.av_pending.is_empty() {
+        parts.push((
+            format!("Defender: scanning {} file(s)…", cap.av_pending.len()),
+            T2,
+        ));
+    } else if let Some((_, (n, hits, ran))) = cap.av_sel.iter().next_back() {
+        parts.push(if !ran {
+            ("Defender did not run".into(), AMBER)
+        } else if *hits > 0 {
+            (format!("Defender: {hits} found in {n} file(s)"), VERM)
+        } else {
+            (
+                format!("Defender: {n} file(s) scanned, nothing found"),
+                MINT,
+            )
+        });
+    }
+    for (t, c) in parts {
+        widgets::clip(
+            cx.ctx,
+            p,
+            pos2(x0, *y - 4.0),
+            &show_line(&t),
+            uif(12.0),
+            c,
+            w,
+        );
+        *y += 20.0;
+    }
+}
+
+/// The listed files behind what was picked: a folder stands for every file under it. Deleted
+/// entries are left out (only listed files are read) and counted.
+pub fn expand(
+    cap: &CaptureView,
+    vol: (u16, usize),
+    here: &str,
+    picked: &[String],
+) -> (Vec<super::ExportItem>, usize) {
+    let mut out: std::collections::BTreeMap<String, super::ExportItem> = Default::default();
+    let mut skipped = 0;
+    let on_vol = || cap.files.iter().filter(move |f| (f.unit, f.volume) == vol);
+    let rel = |path: &str| -> String {
+        let r = if here.is_empty() {
+            path
+        } else {
+            path.strip_prefix(here).unwrap_or(path)
+        };
+        r.trim_start_matches('\\').to_string()
+    };
+    for pk in picked {
+        let entry = on_vol().find(|f| f.path == *pk);
+        let is_dir = entry.is_none_or(|f| f.dir);
+        if is_dir {
+            let pre = format!("{pk}\\");
+            for f in on_vol().filter(|f| f.path.starts_with(&pre) && !f.dir) {
+                if f.deleted {
+                    skipped += 1;
+                    continue;
+                }
+                out.entry(f.path.clone()).or_insert(super::ExportItem {
+                    unit: vol.0,
+                    volume: vol.1,
+                    path: f.path.clone(),
+                    rel: rel(&f.path),
+                    in_folder: true,
+                });
+            }
+        } else if let Some(f) = entry {
+            if f.deleted {
+                skipped += 1;
+                continue;
+            }
+            out.entry(f.path.clone()).or_insert(super::ExportItem {
+                unit: vol.0,
+                volume: vol.1,
+                path: f.path.clone(),
+                rel: leaf(&f.path).to_string(),
+                in_folder: false,
+            });
+        }
+    }
+    (out.into_values().collect(), skipped)
 }
 
 fn size_of(files: &[CapFile], r: &Row) -> u64 {
@@ -921,6 +1211,31 @@ fn detail(
     let name = leaf(&f.path);
     let shown = super::inspector::shown_path(&format!("\\{name}"));
     let bad = risky(f);
+    // Export and scan, at the right of the header.
+    if !f.dir {
+        let can = cap.live && !cap.sandbox && !f.deleted;
+        let mut ax = x0 + w;
+        for (label, what) in [("Scan with Defender", 1u8), ("Export…", 0u8)] {
+            let tw = widgets::text_w(cx.ctx, label, monof(12.0));
+            ax -= tw;
+            let (c, _) = link(
+                ui,
+                p,
+                pos2(ax, top),
+                label,
+                if can { T2 } else { T3 },
+                ("dact", what),
+            );
+            if c && can {
+                v.want = Some(if what == 0 {
+                    FileAction::Export(vec![f.path.clone()])
+                } else {
+                    FileAction::Scan(vec![f.path.clone()])
+                });
+            }
+            ax -= 22.0;
+        }
+    }
     widgets::clip(
         cx.ctx,
         p,
@@ -969,7 +1284,7 @@ fn detail(
     if let Some(k) = kind {
         kv("Content", k, T1);
         if let Some(d) = disguise(name, k) {
-            kv("Disguised", &d, VERM);
+            kv("Disguised", &show_line(&d), VERM);
         }
     }
     for (k, t) in [
@@ -1012,7 +1327,7 @@ fn detail(
             "Stream",
             &format!(
                 "{}  {}",
-                &st.path[prefix.len()..],
+                show_line(&st.path[prefix.len()..]),
                 crate::win::human_bytes(st.size)
             ),
             if risky(st) { VERM } else { T2 },
@@ -1027,10 +1342,13 @@ fn detail(
     for t in &hits {
         kv("Defender", t, VERM);
     }
-    if hits.is_empty() && cap.av_done.contains_key(&vol.0) && !f.dir {
-        if cap.av_ok.contains(&(vol.0, vol.1, f.path.clone())) {
+    let key = (vol.0, vol.1, f.path.clone());
+    if hits.is_empty() && !f.dir {
+        if cap.av_pending.contains(&key) {
+            kv("Defender", "scanning…", T2);
+        } else if cap.av_ok.contains(&key) {
             kv("Defender", "nothing found", T2);
-        } else {
+        } else if cap.av_done.contains_key(&vol.0) || cap.av_sel.contains_key(&vol.0) {
             kv("Defender", "not scanned", AMBER);
         }
     }

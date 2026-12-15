@@ -145,7 +145,7 @@ fn clean_name(s: &str) -> String {
 
 /// Free text from a device or the VM (notes, status, serial output): control, bidi and
 /// invisible characters become spaces, at most `max` characters.
-fn clean_text(s: &str, max: usize) -> String {
+pub(crate) fn clean_text(s: &str, max: usize) -> String {
     let mut out = String::with_capacity(s.len().min(max));
     for (i, c) in s.chars().enumerate() {
         if i >= max {
@@ -284,11 +284,17 @@ pub struct CaptureView {
     pub format_results: std::collections::BTreeMap<u16, FormatResult>,
     /// The Files tab's content preview of one file (read through the capture, nothing mounted).
     pub preview: Option<Preview>,
+    /// Files sent to Defender by hand, not answered yet.
+    pub av_pending: std::collections::BTreeSet<(u16, usize, String)>,
+    /// Hand-picked scans done, per unit: (files scanned, detections, Defender ran).
+    pub av_sel: std::collections::BTreeMap<u16, (usize, usize, bool)>,
 }
 
 /// The first bytes of one file, as the helper read them.
 #[derive(Clone, Debug, Default)]
 pub struct Preview {
+    /// The request's id: only its own content lines fill it.
+    pub id: String,
     pub unit: u16,
     pub volume: usize,
     pub path: String,
@@ -603,8 +609,11 @@ impl CaptureView {
                         } else {
                             self.av_dropped += 1;
                         }
-                        if self.av.len() < MAX_AV {
-                            self.av.push((u, v, p.to_string(), clean_name(t)));
+                        let hit = (u, v, p.to_string(), clean_name(t));
+                        if self.av.contains(&hit) {
+                            // Scanned again by hand: already known.
+                        } else if self.av.len() < MAX_AV {
+                            self.av.push(hit);
                         } else {
                             self.av_dropped += 1;
                         }
@@ -636,15 +645,16 @@ impl CaptureView {
                 }
             }
             "CONTENT" => {
-                let f: Vec<&str> = text.splitn(4, '\t').collect();
-                if let (Some(p), Some(u), Some(v), Some(hex)) = (
+                // id, offset, hex: only the preview asked for last, in order.
+                let f: Vec<&str> = text.splitn(3, '\t').collect();
+                if let (Some(p), Some(id), Some(off), Some(hex)) = (
                     self.preview.as_mut(),
-                    f.first().and_then(|x| x.parse::<u16>().ok()),
+                    f.first(),
                     f.get(1).and_then(|x| x.parse::<usize>().ok()),
-                    f.get(3),
+                    f.get(2),
                 ) {
-                    if (p.unit, p.volume) == (u, v) && !p.done && hex.len() % 2 == 0 {
-                        let room = 64 * 1024usize.saturating_sub(0) - p.bytes.len().min(64 * 1024);
+                    if p.id == *id && !p.done && off == p.bytes.len() && hex.len() % 2 == 0 {
+                        let room = super::files::PREVIEW_MAX.saturating_sub(p.bytes.len());
                         let bytes: Vec<u8> = (0..hex.len())
                             .step_by(2)
                             .filter_map(|i| u8::from_str_radix(hex.get(i..i + 2)?, 16).ok())
@@ -655,17 +665,24 @@ impl CaptureView {
                 }
             }
             "CONTENTEND" => {
-                let f: Vec<&str> = text.splitn(5, '\t').collect();
-                if let (Some(p), Some(u), Some(v)) = (
-                    self.preview.as_mut(),
-                    f.first().and_then(|x| x.parse::<u16>().ok()),
-                    f.get(1).and_then(|x| x.parse::<usize>().ok()),
-                ) {
-                    if (p.unit, p.volume) == (u, v) {
-                        p.size = f.get(2).and_then(|x| x.parse().ok()).unwrap_or(0);
-                        p.status = clean_text(f.get(4).copied().unwrap_or(""), 200);
+                let f: Vec<&str> = text.splitn(4, '\t').collect();
+                if let (Some(p), Some(id)) = (self.preview.as_mut(), f.first()) {
+                    if p.id == *id {
+                        p.size = f.get(1).and_then(|x| x.parse().ok()).unwrap_or(0);
+                        p.status = clean_text(f.get(3).copied().unwrap_or(""), 200);
                         p.done = true;
                     }
+                }
+            }
+            "AVSEL" => {
+                let f: Vec<&str> = text.split('\t').collect();
+                if let Some(u) = f.first().and_then(|x| x.parse::<u16>().ok()) {
+                    let n = |i: usize| f.get(i).and_then(|x| x.parse::<usize>().ok()).unwrap_or(0);
+                    if self.av_sel.len() < MAX_AV_UNITS || self.av_sel.contains_key(&u) {
+                        self.av_sel
+                            .insert(u, (n(1), n(2), f.get(3) == Some(&"true")));
+                    }
+                    self.av_pending.retain(|x| x.0 != u);
                 }
             }
             "FORMATREADY" => {
@@ -710,6 +727,7 @@ impl CaptureView {
                 self.av_requested = true;
                 let mut f = text.splitn(2, '\t');
                 if let Some(u) = f.next().and_then(|x| x.parse::<u16>().ok()) {
+                    self.av_pending.retain(|x| x.0 != u);
                     if self.av_skip.len() < MAX_AV_UNITS || self.av_skip.contains_key(&u) {
                         let why = clean_text(f.next().unwrap_or(""), MAX_STATUS_CHARS);
                         self.av_skip.insert(u, why);
@@ -857,7 +875,11 @@ impl CaptureView {
                 self.status = clean_text(text, MAX_STATUS_CHARS);
                 self.notes.push(self.status.clone());
             }
-            "END" => self.live = false, // the helper exited
+            "END" => {
+                // The helper exited.
+                self.live = false;
+                self.av_pending.clear();
+            }
             _ => {}
         }
         if self.notes.len() > MAX_ACTIVITY {

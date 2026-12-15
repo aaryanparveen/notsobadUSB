@@ -3,8 +3,10 @@
 
 pub mod art;
 pub mod demo;
+pub mod dialogs;
 pub mod dock;
 pub mod export;
+pub mod fileexport;
 pub mod files;
 pub mod gfx;
 pub mod inspector;
@@ -43,6 +45,32 @@ pub struct FormatDialog {
     pub typed: String,
     pub confirmed: bool,
     pub error: Option<String>,
+}
+
+/// What a Save As answer is for.
+pub enum SaveFor {
+    /// One device's report (JSON, with .pcap and .txt beside it).
+    Report(String),
+    /// These packets (by number), as a Wireshark file.
+    Pcap(Vec<u64>),
+    /// Files off a stick.
+    Files {
+        device: String,
+        items: Vec<ExportItem>,
+    },
+}
+
+/// One listed file to export or scan.
+#[derive(Clone, Debug)]
+pub struct ExportItem {
+    pub unit: u16,
+    pub volume: usize,
+    /// As listed: "\\dir\\name".
+    pub path: String,
+    /// Where it goes under the folder you chose: its path from the folder you were in.
+    pub rel: String,
+    /// It came from a folder you picked (so it goes into a folder even if it is alone).
+    pub in_folder: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -134,6 +162,11 @@ pub struct App {
     pub files_view: files::FilesView,
     /// The Format confirmation, while it is open.
     pub format_dialog: Option<FormatDialog>,
+    /// A Save As or folder picker that is open, and what its answer is for.
+    pub pending_save: Option<(
+        SaveFor,
+        std::sync::mpsc::Receiver<Option<std::path::PathBuf>>,
+    )>,
     pub new_only: bool,
     pub show_settings: bool,
     quitting: bool,
@@ -175,7 +208,8 @@ const MAX_CAPTURE_LINES_PER_FRAME: usize = 20_000;
 /// few hundred bytes, a packet at most about 8 KiB).
 const MAX_HELPER_LINE: usize = 64 * 1024;
 /// The helper line kinds the app takes.
-const HELPER_KINDS: [&str; 26] = [
+const HELPER_KINDS: [&str; 27] = [
+    "AVSEL",
     "STATUS",
     "KEY",
     "MOUSE",
@@ -295,6 +329,10 @@ fn pump_helper(out: impl std::io::Read, root: &str, q: &crate::engine::CaptureTx
         if !HELPER_KINDS.contains(&k) {
             continue;
         }
+        // An export's content goes to its file from here, whole, whatever the queue holds.
+        if (k == "CONTENT" || k == "CONTENTEND") && fileexport::take(root, k, t) {
+            continue;
+        }
         if k == "PKT" {
             match q.try_send(root, k, t) {
                 Ok(()) => report(&mut pkts, &mut lines, false),
@@ -309,6 +347,7 @@ fn pump_helper(out: impl std::io::Read, root: &str, q: &crate::engine::CaptureTx
         }
     }
     report(&mut pkts, &mut lines, true);
+    fileexport::helper_ended(root);
     q.send(root, "END", "");
 }
 
@@ -354,6 +393,7 @@ impl App {
             dump_query: String::new(),
             dump_focus: false,
             files_view: Default::default(),
+            pending_save: None,
             format_dialog: None,
             new_only: false,
             show_settings: false,
@@ -412,6 +452,7 @@ impl App {
             tab: dev.tab,
             dump_query: dev.find.clone(),
             dump_focus: false,
+            pending_save: None,
             files_view: if dev.view == shot::View::File {
                 files::FilesView::opened(demo::STICK_ID, (0, 0), "", "\\invoice_2026.pdf.exe")
             } else {
@@ -552,12 +593,14 @@ impl App {
             .get_mut(id)
             .ok_or("the capture is no longer running")?;
         let stdin = child.stdin.as_mut().ok_or("no channel to the helper")?;
+        let rid = fileexport::new_id();
         stdin
-            .write_all(format!("READ {unit} {volume} {hex}\n").as_bytes())
+            .write_all(format!("READ {rid} {unit} {volume} {hex}\n").as_bytes())
             .and_then(|_| stdin.flush())
             .map_err(|e| format!("the helper did not take it: {e}"))?;
         if let Some(c) = self.model.device_mut(id).and_then(|d| d.capture.as_mut()) {
-            c.preview = Some(super::ui::state::Preview {
+            c.preview = Some(state::Preview {
+                id: rid,
                 unit,
                 volume,
                 path: path.to_string(),
@@ -565,6 +608,145 @@ impl App {
             });
         }
         Ok(())
+    }
+
+    fn helper_line(&mut self, id: &str, line: &str) -> Result<(), String> {
+        use std::io::Write;
+        let child = self
+            .capture_procs
+            .get_mut(id)
+            .ok_or("the capture is no longer running")?;
+        let stdin = child.stdin.as_mut().ok_or("no channel to the helper")?;
+        stdin
+            .write_all(line.as_bytes())
+            .and_then(|_| stdin.flush())
+            .map_err(|e| format!("the helper did not take it: {e}"))
+    }
+
+    /// Asks Windows where to save (a file or a folder) on its own thread; [`poll_save`] acts on
+    /// the answer. One at a time.
+    pub fn ask_save(&mut self, what: SaveFor) {
+        if self.pending_save.is_some() {
+            return;
+        }
+        let ask = match &what {
+            SaveFor::Report(id) => dialogs::Ask::File(export::default_name(self, id)),
+            SaveFor::Pcap(_) => dialogs::Ask::File(format!(
+                "notsobadusb-{}.pcap",
+                crate::win::local_timestamp().replace([':', '.', ' '], "-")
+            )),
+            SaveFor::Files { items, .. } if items.len() == 1 && !items[0].in_folder => {
+                dialogs::Ask::File(dialogs::safe_file_name(&items[0].rel))
+            }
+            SaveFor::Files { .. } => dialogs::Ask::Folder,
+        };
+        self.pending_save = Some((what, dialogs::ask(ask)));
+    }
+
+    /// The Save As answer, once there is one: the export starts (or nothing, if cancelled).
+    fn poll_save(&mut self, ctx: &Context) {
+        let Some((_, rx)) = &self.pending_save else {
+            return;
+        };
+        let answer = match rx.try_recv() {
+            Ok(a) => a,
+            Err(std::sync::mpsc::TryRecvError::Empty) => {
+                ctx.request_repaint_after(std::time::Duration::from_millis(150));
+                return;
+            }
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => None,
+        };
+        let Some((what, _)) = self.pending_save.take() else {
+            return;
+        };
+        let Some(path) = answer else {
+            return;
+        };
+        match what {
+            SaveFor::Report(id) => {
+                let msg = export::export(self, &id, &path)
+                    .unwrap_or_else(|e| format!("export failed: {e}"));
+                if let Some(c) = self.model.device_mut(&id).and_then(|d| d.capture.as_mut()) {
+                    c.status = msg;
+                }
+            }
+            SaveFor::Pcap(nums) => self.packet_note = Some(packets::save_pcap(self, &nums, &path)),
+            SaveFor::Files { device, items } => self.send_export(&device, &items, &path),
+        }
+    }
+
+    /// Each file streamed from the stick into `dest` (one file: that path; several: that folder,
+    /// keeping their folders). Nothing is limited in size or number.
+    fn send_export(&mut self, device: &str, items: &[ExportItem], dest: &std::path::Path) {
+        let one = items.len() == 1 && !items[0].in_folder;
+        for it in items {
+            let target = if one {
+                dest.to_path_buf()
+            } else {
+                let mut t = dest.to_path_buf();
+                for part in it.rel.split('\\').filter(|p| !p.is_empty()) {
+                    t.push(dialogs::safe_file_name(part));
+                }
+                // Never over a file that is already there: a numbered name instead.
+                let mut n = 2;
+                let base = t.clone();
+                while t.exists() {
+                    let stem = base.file_stem().unwrap_or_default().to_string_lossy();
+                    let ext = base
+                        .extension()
+                        .map(|e| format!(".{}", e.to_string_lossy()))
+                        .unwrap_or_default();
+                    t = base.with_file_name(format!("{stem} ({n}){ext}"));
+                    n += 1;
+                }
+                t
+            };
+            let rid = fileexport::new_id();
+            let hex: String = it.path.bytes().map(|b| format!("{b:02x}")).collect();
+            let r = fileexport::start(&rid, device, target).and_then(|_| {
+                self.helper_line(
+                    device,
+                    &format!("EXPORT {rid} {} {} {hex}\n", it.unit, it.volume),
+                )
+                .inspect_err(|e| fileexport::abandon(&rid, e))
+            });
+            if let Err(e) = r {
+                if let Some(c) = self
+                    .model
+                    .device_mut(device)
+                    .and_then(|d| d.capture.as_mut())
+                {
+                    c.status = format!("export failed: {e}");
+                }
+                break;
+            }
+        }
+    }
+
+    /// Defender scans these files whole (no size limit), in the helper's own throwaway folder.
+    pub fn send_scan(&mut self, device: &str, items: &[ExportItem]) {
+        for it in items {
+            let hex: String = it.path.bytes().map(|b| format!("{b:02x}")).collect();
+            if let Err(e) =
+                self.helper_line(device, &format!("SCAN {} {} {hex}\n", it.unit, it.volume))
+            {
+                if let Some(c) = self
+                    .model
+                    .device_mut(device)
+                    .and_then(|d| d.capture.as_mut())
+                {
+                    c.status = format!("scan not started: {e}");
+                }
+                return;
+            }
+            if let Some(c) = self
+                .model
+                .device_mut(device)
+                .and_then(|d| d.capture.as_mut())
+            {
+                c.av_pending.insert((it.unit, it.volume, it.path.clone()));
+            }
+        }
     }
 
     /// Sends a confirmed FORMAT to the capture helper of `id` (its stdin pipe, which only this
@@ -1138,6 +1320,16 @@ impl eframe::App for App {
         }
         self.drain(ctx);
         self.model.pump();
+        self.poll_save(ctx);
+        if self
+            .model
+            .selected
+            .as_deref()
+            .and_then(fileexport::summary)
+            .is_some_and(|s| s.running)
+        {
+            ctx.request_repaint_after(std::time::Duration::from_millis(250));
+        }
 
         // Tray icon follows the shield state.
         let tone = self.tone();

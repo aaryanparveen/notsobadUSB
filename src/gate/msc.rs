@@ -1289,12 +1289,27 @@ pub struct FormatRequest {
 }
 
 static OFFERS: std::sync::Mutex<Vec<Offer>> = std::sync::Mutex::new(Vec::new());
-/// The one pending content read (a newer request replaces an older one).
-static READS: std::sync::Mutex<Option<ReadRequest>> = std::sync::Mutex::new(None);
+/// Content reads waiting for their interface's thread. A newer preview replaces an older one;
+/// exports and scans queue.
+static READS: std::sync::Mutex<Vec<ReadRequest>> = std::sync::Mutex::new(Vec::new());
 
-/// "READ <unit> <volume> <path hex>": the first bytes of one listed file, for the Files tab's
-/// preview. Read-only, bounded, capture runs only.
+/// What the app asked for, on one listed file.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ReadKind {
+    /// The first PREVIEW_BYTES, for the Files tab.
+    Preview,
+    /// The whole file, streamed to where you chose to save it (no size limit).
+    Export,
+    /// Defender scans it (no size limit; files of one unit are scanned together).
+    Scan,
+}
+
+/// "READ|EXPORT <id> <unit> <volume> <path hex>" or "SCAN <unit> <volume> <path hex>".
 pub struct ReadRequest {
+    pub kind: ReadKind,
+    /// 16 hex digits from the app: the content lines carry it, so they can't be taken for
+    /// another request's.
+    id: String,
     unit: u16,
     volume: usize,
     path: String,
@@ -1303,11 +1318,7 @@ pub struct ReadRequest {
 /// At most this much of a file is read for a preview.
 pub const PREVIEW_BYTES: usize = 64 * 1024;
 
-pub fn parse_read(line: &str) -> Option<ReadRequest> {
-    let f: Vec<&str> = line.split(' ').collect();
-    let ["READ", unit, volume, hex] = f.as_slice() else {
-        return None;
-    };
+fn unhex_path(hex: &str) -> Option<String> {
     if hex.is_empty() || hex.len() > 16_384 || hex.len() % 2 != 0 {
         return None;
     }
@@ -1315,41 +1326,62 @@ pub fn parse_read(line: &str) -> Option<ReadRequest> {
         .step_by(2)
         .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).ok())
         .collect();
+    String::from_utf8(bytes?).ok()
+}
+
+pub fn parse_read(line: &str) -> Option<ReadRequest> {
+    let f: Vec<&str> = line.split(' ').collect();
+    let (kind, id, unit, volume, hex) = match f.as_slice() {
+        ["READ", id, u, v, h] => (ReadKind::Preview, *id, *u, *v, *h),
+        ["EXPORT", id, u, v, h] => (ReadKind::Export, *id, *u, *v, *h),
+        ["SCAN", u, v, h] => (ReadKind::Scan, "0000000000000000", *u, *v, *h),
+        _ => return None,
+    };
+    if id.len() != 16 || !id.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
     let volume: usize = volume.parse().ok()?;
     if volume > 1024 {
         return None;
     }
     Some(ReadRequest {
+        kind,
+        id: id.to_ascii_lowercase(),
         unit: unit.parse().ok()?,
         volume,
-        path: String::from_utf8(bytes?).ok()?,
+        path: unhex_path(hex)?,
     })
 }
 
 pub fn submit_read(req: ReadRequest) {
     if let Ok(mut r) = READS.lock() {
-        *r = Some(req);
+        if req.kind == ReadKind::Preview {
+            r.retain(|x| x.kind != ReadKind::Preview);
+        }
+        if r.len() < 65_536 {
+            r.push(req);
+        }
     }
 }
 
-/// Streams the first PREVIEW_BYTES of one file: CONTENT <unit> <volume> <offset> <hex> (16 KiB
-/// per line), then CONTENTEND <unit> <volume> <file size> <bytes sent> <status>.
-fn run_read(m: Msc, req: ReadRequest, out: &Out, stop: &AtomicBool) {
+/// Streams one file as it is read: CONTENT <id> <offset> <hex> (16 KiB per line), then
+/// CONTENTEND <id> <file size> <bytes sent> <status>. A preview stops at PREVIEW_BYTES; an
+/// export sends all of it. Nothing is held beyond one chunk.
+fn run_read(m: Msc, req: &ReadRequest, out: &Out, stop: &AtomicBool) {
     use super::diskfs::{Entry, Found, Limits};
-    let (unit, vol) = (req.unit, req.volume);
-    let end = |size: u64, sent: usize, status: &str| {
+    let id = req.id.clone();
+    let end = |size: u64, sent: u64, status: &str| {
         out.fields(
             "CONTENTEND",
             &[
-                unit.to_string(),
-                vol.to_string(),
+                id.clone(),
                 size.to_string(),
                 sent.to_string(),
                 status.into(),
             ],
         )
     };
-    let lun = (unit & 0xFF) as u8;
+    let lun = (req.unit & 0xFF) as u8;
     let mut d = Disk::new(m, lun, out, stop);
     if let Err(e) = d.open() {
         return end(0, 0, &format!("could not read the unit: {e}"));
@@ -1357,46 +1389,58 @@ fn run_read(m: Msc, req: ReadRequest, out: &Out, stop: &AtomicBool) {
     if !is_disk_type(d.unit.device_type) {
         return end(0, 0, "contents of this kind of unit are not read");
     }
-    let mut buf: Vec<u8> = Vec::new();
+    let cap = match req.kind {
+        ReadKind::Preview => PREVIEW_BYTES as u64,
+        _ => u64::MAX,
+    };
+    let (vol, path) = (req.volume, req.path.clone());
+    let mut sent = 0u64;
     let mut size = 0u64;
     let mut found = false;
-    let limits = Limits::default();
-    let x = super::diskfs::ExtractLimits {
-        max_file_bytes: PREVIEW_BYTES as u64,
-        max_files: 1,
-        ..Default::default()
+    let mut cut = false;
+    let limits = Limits {
+        max_read_bytes: u64::MAX / 4,
+        ..Limits::default()
     };
-    let path = req.path.clone();
-    let mut want = |e: &Entry| e.volume == vol && e.path == path && !e.deleted;
+    let x = super::diskfs::ExtractLimits {
+        max_file_bytes: cap,
+        max_total_bytes: u64::MAX,
+        max_files: 1,
+        max_read_bytes: u64::MAX / 4,
+    };
+    let mut want = |e: &Entry| e.volume == vol && e.path == path && !e.deleted && !e.dir;
     let mut sink = |e: &Entry, chunk: &[u8], _last: bool| {
         found = true;
         size = e.size;
-        let room = PREVIEW_BYTES.saturating_sub(buf.len());
-        buf.extend_from_slice(&chunk[..chunk.len().min(room)]);
+        let room = cap.saturating_sub(sent).min(chunk.len() as u64) as usize;
+        for piece in chunk[..room].chunks(16 * 1024) {
+            let hex: String = piece.iter().map(|b| format!("{b:02x}")).collect();
+            out.fields("CONTENT", &[id.clone(), sent.to_string(), hex]);
+            sent += piece.len() as u64;
+        }
     };
-    let mut emit = |_: Found| {};
+    let mut emit = |f: Found| {
+        if matches!(f, Found::Incomplete(_)) {
+            cut = true;
+        }
+    };
     let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         super::diskfs::extract(&mut d, &limits, &x, &mut want, &mut sink, &mut emit)
     }));
     if r.is_err() {
-        return end(0, 0, "the file system could not be read");
+        return end(size, sent, "the file system could not be read");
     }
     if !found {
         return end(0, 0, "not found (deleted, a folder, or not readable)");
     }
-    for (i, chunk) in buf.chunks(16 * 1024).enumerate() {
-        let hex: String = chunk.iter().map(|b| format!("{b:02x}")).collect();
-        out.fields(
-            "CONTENT",
-            &[
-                unit.to_string(),
-                vol.to_string(),
-                (i * 16 * 1024).to_string(),
-                hex,
-            ],
-        );
+    if stop.load(Ordering::Acquire) {
+        return end(size, sent, "stopped before the end");
     }
-    end(size, buf.len(), "ok");
+    if req.kind == ReadKind::Export && sent < size {
+        let _ = cut;
+        return end(size, sent, "not all of it could be read");
+    }
+    end(size, sent, "ok");
 }
 static REQUESTS: std::sync::Mutex<Vec<FormatRequest>> = std::sync::Mutex::new(Vec::new());
 static FORMAT_USED: AtomicBool = AtomicBool::new(false);
@@ -1497,12 +1541,39 @@ pub fn submit(req: FormatRequest) {
 fn serve_formats(m: Msc, out: &Out, stop: &AtomicBool, defender: bool) {
     let _ = defender; // a freshly formatted unit is listed without a Defender pass
     while !stop.load(Ordering::Acquire) {
-        let read = READS
-            .lock()
-            .ok()
-            .and_then(|mut r| r.take_if(|q| (q.unit >> 8) as u8 == m.iface));
-        if let Some(read) = read {
-            run_read(m, read, out, stop);
+        // Previews and exports one at a time; scans of one unit together.
+        let next = READS.lock().ok().and_then(|mut r| {
+            let i = r.iter().position(|q| (q.unit >> 8) as u8 == m.iface)?;
+            let first = r.remove(i);
+            let (kind, unit) = (first.kind, first.unit);
+            let mut batch = vec![first];
+            if kind == ReadKind::Scan {
+                let (scans, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut *r)
+                    .into_iter()
+                    .partition(|q| q.kind == ReadKind::Scan && q.unit == unit);
+                *r = rest;
+                batch.extend(scans);
+            }
+            Some(batch)
+        });
+        if let Some(batch) = next {
+            if batch[0].kind == ReadKind::Scan {
+                let unit = batch[0].unit;
+                let only: std::collections::HashSet<(usize, String)> =
+                    batch.iter().map(|q| (q.volume, q.path.clone())).collect();
+                let mut d = Disk::new(m, (unit & 0xFF) as u8, out, stop);
+                if d.open().is_ok() {
+                    super::defender::scan_files(&mut d, unit, out, stop, Some(&only));
+                } else {
+                    out.fields(
+                        "AVSKIP",
+                        &[unit.to_string(), "could not read the unit".into()],
+                    );
+                }
+            } else {
+                run_read(m, &batch[0], out, stop);
+            }
+            continue;
         }
         let req = REQUESTS.lock().ok().and_then(|mut q| {
             let i = q.iter().position(|r| (r.unit >> 8) as u8 == m.iface)?;
@@ -1663,12 +1734,28 @@ mod format_request_tests {
 
     #[test]
     fn reads_parse_strictly() {
-        let r = parse_read("READ 256 1 5c612e747874").unwrap();
-        assert_eq!((r.unit, r.volume, r.path.as_str()), (256, 1, "\\a.txt"));
-        assert!(parse_read("READ 0 0 5c6").is_none(), "odd hex");
-        assert!(parse_read("READ 0 9999 5c61").is_none(), "volume too big");
-        assert!(parse_read("READ 0 0 5c61 extra").is_none());
-        assert!(parse_read("read 0 0 5c61").is_none());
+        let id = "00112233aabbccdd";
+        let r = parse_read(&format!("READ {id} 256 1 5c612e747874")).unwrap();
+        assert_eq!(
+            (r.kind, r.unit, r.volume, r.path.as_str()),
+            (ReadKind::Preview, 256, 1, "\\a.txt")
+        );
+        assert_eq!(
+            parse_read(&format!("EXPORT {id} 0 0 5c61")).unwrap().kind,
+            ReadKind::Export
+        );
+        assert_eq!(parse_read("SCAN 0 0 5c61").unwrap().kind, ReadKind::Scan);
+        assert!(
+            parse_read(&format!("READ {id} 0 0 5c6")).is_none(),
+            "odd hex"
+        );
+        assert!(
+            parse_read(&format!("READ {id} 0 9999 5c61")).is_none(),
+            "volume too big"
+        );
+        assert!(parse_read(&format!("READ {id} 0 0 5c61 extra")).is_none());
+        assert!(parse_read("READ short 0 0 5c61").is_none(), "bad id");
+        assert!(parse_read(&format!("read {id} 0 0 5c61")).is_none());
     }
 
     #[test]

@@ -56,6 +56,11 @@ pub fn set_main_window(hwnd: HWND) {
     MAIN.store(hwnd, Release);
 }
 
+/// The app's window (null before it exists): owner of its dialogs.
+pub fn main_window() -> HWND {
+    MAIN.load(Acquire)
+}
+
 pub fn show_main() {
     let h = MAIN.load(Acquire);
     if h.is_null() {

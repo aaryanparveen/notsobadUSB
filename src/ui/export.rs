@@ -1,23 +1,34 @@
 //! Report export: one device's verdict, what a capture or the sandbox saw, its packets as a
-//! Wireshark file and what it typed, saved together in Downloads. Only what you export stays.
+//! Wireshark file and what it typed, saved together where you choose. Only what you export
+//! stays.
 
 use super::App;
 use super::state::Packet;
 use crate::win::json_str as j;
 
-/// Writes `<base>.json`, `<base>.pcap` and `<base>.txt` into Downloads and opens the folder.
-/// Returns what was written, or why not.
-pub fn export(app: &App, id: &str) -> Result<String, String> {
-    let dev = app.model.device(id).ok_or("no such device")?;
-    let rep = dev.report.as_deref();
-    let vidpid = rep
+/// The name Save As starts with.
+pub fn default_name(app: &App, id: &str) -> String {
+    let vidpid = app
+        .model
+        .device(id)
+        .and_then(|d| d.report.as_deref())
         .and_then(|r| r.vid.zip(r.pid))
         .map(|(v, p)| format!("{v:04x}-{p:04x}"))
         .unwrap_or_else(|| "device".into());
     let stamp = crate::win::local_timestamp().replace([':', '.', ' '], "-");
-    let base = format!("notsobadusb-{vidpid}-{stamp}");
-    // Checked (a real folder the user owns, no link on the way) and held open while writing.
-    let dir = super::packets::downloads()?;
+    format!("notsobadusb-{vidpid}-{stamp}.json")
+}
+
+/// Writes the report to `path` (as .json), with `.pcap` and `.txt` of the same name beside
+/// it. Returns what was written, or why not.
+pub fn export(app: &App, id: &str, path: &std::path::Path) -> Result<String, String> {
+    let dev = app.model.device(id).ok_or("no such device")?;
+    let rep = dev.report.as_deref();
+    let json = path.with_extension("json");
+    let base = json
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "report".into());
 
     let mut o = String::from("{\n");
     let mut kv = |k: &str, v: String| o.push_str(&format!("  {}: {v},\n", j(k)));
@@ -204,18 +215,20 @@ pub fn export(app: &App, id: &str) -> Result<String, String> {
         .map(|d| d.as_micros() as i128)
         .unwrap_or(0);
     let offset = now_epoch - crate::gate::capture::qpc_us() as i128;
-    let write = |name: String, bytes: &[u8]| dir.create(&name, bytes);
-    write(format!("{base}.json"), o.as_bytes())?;
+    let write = |p: std::path::PathBuf, bytes: &[u8]| {
+        std::fs::write(&p, bytes).map_err(|e| format!("{}: {e}", p.display()))
+    };
+    write(json.clone(), o.as_bytes())?;
     write(
-        format!("{base}.pcap"),
+        json.with_extension("pcap"),
         &super::pcap::build(&packets, offset),
     )?;
     if !typed.is_empty() {
-        write(format!("{base}.txt"), typed.as_bytes())?;
+        write(json.with_extension("txt"), typed.as_bytes())?;
     }
-    super::open_folder(&dir.path);
     Ok(format!(
-        "saved {base}.json, .pcap{} to Downloads",
+        "saved {}, .pcap{}",
+        json.display(),
         if typed.is_empty() { "" } else { ", .txt" }
     ))
 }

@@ -552,6 +552,7 @@ fn stick_capture(mut m: Model) -> (Model, Shield) {
         b.extend_from_slice(b"PE\x00\x00\x64\x86\x06\x00");
         b.resize(1024, 0);
         c.preview = Some(super::state::Preview {
+            id: "demo".into(),
             unit: 0,
             volume: 0,
             path: "\\invoice_2026.pdf.exe".into(),

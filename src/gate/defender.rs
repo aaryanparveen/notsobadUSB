@@ -258,6 +258,18 @@ impl Done {
 /// the stick's path), AVOK (each file scanned whole with nothing found, only when the scan ran),
 /// AVDONE (see [`Done::fields`]), NOTE; AVSKIP (unit, why) instead when nothing was attempted.
 pub fn scan_unit(d: &mut dyn Blocks, unit: u16, out: &Out, stop: &AtomicBool) {
+    scan_files(d, unit, out, stop, None)
+}
+
+/// The same for the files you selected only: `only` holds (volume, path) pairs. Their results
+/// arrive as AV/AVOK lines; the unit's own AVDONE is left as it was (AVSEL says it's done).
+pub fn scan_files(
+    d: &mut dyn Blocks,
+    unit: u16,
+    out: &Out,
+    stop: &AtomicBool,
+    only: Option<&std::collections::HashSet<(usize, String)>>,
+) {
     let name = unit_name(unit);
     let skip = |why: &str| out.fields("AVSKIP", &[unit.to_string(), why.to_string()]);
     if stop.load(Ordering::Acquire) {
@@ -309,12 +321,26 @@ pub fn scan_unit(d: &mut dyn Blocks, unit: u16, out: &Out, stop: &AtomicBool) {
     let stop_seen = std::cell::Cell::new(false);
     {
         let limits = Limits::default();
-        let x = ExtractLimits {
-            max_total_bytes: 256 << 20,
-            ..ExtractLimits::default()
+        // The automatic scan of a whole stick keeps its limits (it never copies a 2 TB disk by
+        // itself); files you chose are scanned whole, however big.
+        let x = if only.is_some() {
+            ExtractLimits {
+                max_file_bytes: u64::MAX,
+                max_total_bytes: u64::MAX,
+                max_files: usize::MAX,
+                max_read_bytes: u64::MAX / 4,
+            }
+        } else {
+            ExtractLimits {
+                max_total_bytes: 256 << 20,
+                ..ExtractLimits::default()
+            }
         };
         let mut want = |e: &Entry| {
             if e.dir {
+                return false;
+            }
+            if only.is_some_and(|o| !o.contains(&(e.volume, e.path.clone()))) {
                 return false;
             }
             if stop.load(Ordering::Acquire) {
@@ -365,7 +391,13 @@ pub fn scan_unit(d: &mut dyn Blocks, unit: u16, out: &Out, stop: &AtomicBool) {
         };
         let mut emit = |f: Found| match f {
             Found::Incomplete(r) => notes.push(r),
-            Found::Entry(e) if !e.dir && !e.deleted => listed += 1,
+            Found::Entry(e)
+                if !e.dir
+                    && !e.deleted
+                    && only.is_none_or(|o| o.contains(&(e.volume, e.path.clone()))) =>
+            {
+                listed += 1
+            }
             _ => {}
         };
         let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -515,7 +547,19 @@ pub fn scan_unit(d: &mut dyn Blocks, unit: u16, out: &Out, stop: &AtomicBool) {
         not_copied,
         why,
     };
-    out.fields("AVDONE", &done.fields(unit));
+    if only.is_some() {
+        out.fields(
+            "AVSEL",
+            &[
+                unit.to_string(),
+                done.listed.to_string(),
+                done.hits.to_string(),
+                done.ran.to_string(),
+            ],
+        );
+    } else {
+        out.fields("AVDONE", &done.fields(unit));
+    }
     // Whatever happened, the copies go. Defender may still hold a file for a moment.
     for _ in 0..10 {
         if std::fs::remove_dir_all(&dir).is_ok() || !dir.exists() {
