@@ -1486,6 +1486,62 @@ pub fn more_about(text: &str) -> Option<&'static str> {
             "The ID belongs to a product of another kind: IDs get borrowed to look familiar.",
         ),
         (
+            "Its descriptors changed",
+            "Real firmware serves the same descriptors every time; a device that changes them is reacting to who asks (Read It Twice, WOOT 2012).",
+        ),
+        (
+            "A string its descriptors never mention",
+            "Firmware frameworks leave unused strings behind; spoofed identities usually change only the three that are shown.",
+        ),
+        (
+            "Holds ",
+            "Strings no descriptor points to are leftovers of the firmware it really runs.",
+        ),
+        (
+            "Its names change with the language",
+            "A device that names itself differently per language can show each host a different identity.",
+        ),
+        (
+            "It reacted to the lock-key lights",
+            "Payloads wait for Caps Lock to change (DuckyScript WAIT_FOR_CAPS) or use the lights to detect the OS and smuggle data out; a real keyboard never types because a light changed.",
+        ),
+        (
+            "Probed the lock keys",
+            "Toggling Caps or Num Lock right after plugging in is how injection payloads learn which OS they are on.",
+        ),
+        (
+            "Its disk served different data",
+            "A stick that answers a scanner with clean data and something else later defeats any scan (TOCTOU).",
+        ),
+        (
+            "Answered name lookups",
+            "Answering LLMNR or NetBIOS for names that don't exist is Responder-style poisoning, used to steal password hashes.",
+        ),
+        (
+            "Its DNS answers for any name",
+            "A DNS server that resolves every name sends all traffic to itself (PoisonTap).",
+        ),
+        (
+            "A computer behind its network adapter",
+            "A USB network adapter is a dumb bridge; open SSH or web ports mean a small Linux computer (LAN Turtle, Bash Bunny, WiFi Pineapple on 1471).",
+        ),
+        (
+            "It scanned this PC",
+            "Probing SMB, RPC or RDP ports, or sweeping addresses, is reconnaissance.",
+        ),
+        (
+            "Typed with a machine's rhythm",
+            "People hold keys for different times and pause unevenly; injectors release on the next report and keep a constant pace, even when slowed down.",
+        ),
+        (
+            "Pressed Shift in the same instant",
+            "A person presses Shift tens of milliseconds before the key; injection libraries send both in one report.",
+        ),
+        (
+            "Started typing",
+            "Nobody types before a keyboard has finished connecting; injectors start within milliseconds.",
+        ),
+        (
             "Typed a payload",
             "What it typed matches the families of public keystroke-injection payloads (hidden PowerShell, download-and-run, Defender tampering, credential theft, exfiltration, covering tracks).",
         ),
@@ -1581,6 +1637,21 @@ pub struct Seen {
     pub implant_net: Option<String>,
     /// Its disk answers as Linux's file-storage gadget.
     pub gadget_disk: bool,
+    /// Active probes during the capture (each holds what was found).
+    pub desc_changed: Option<String>,
+    pub hidden_strings: Vec<String>,
+    pub langs: Option<String>,
+    pub led_reacted: Option<String>,
+    pub locks_probed: Option<String>,
+    pub read_twice: Option<String>,
+    pub name_poisoning: Option<String>,
+    pub wildcard_dns: Option<String>,
+    pub open_ports: Option<String>,
+    pub host_scan: Option<String>,
+    /// From its keystroke timing: "every key held 8 ms", "flight times vary by 3%".
+    pub machine_rhythm: Option<String>,
+    pub shift_together: Option<u32>,
+    pub first_key_ms: Option<u32>,
 }
 
 /// `base` (from the descriptors) with what was seen laid over it; recomputed as it happens.
@@ -1672,6 +1743,106 @@ pub fn with_seen(base: &Risk, s: &Seen) -> Risk {
     if let Some(n) = &s.implant_net {
         add(35, format!("Handed out {n}"));
     }
+    if let Some(d) = &s.desc_changed {
+        add(
+            35,
+            format!("Its descriptors changed between two reads: {d}"),
+        );
+    }
+    const TOOL_WORDS: [&str; 13] = [
+        "hak5",
+        "bunny",
+        "ducky",
+        "o.mg",
+        "omg",
+        "mame82",
+        "p4wnp1",
+        "payload",
+        "inject",
+        "badusb",
+        "flipper",
+        "circuitpython",
+        "tinyusb",
+    ];
+    if let Some(h) = s.hidden_strings.iter().find(|h| {
+        let l = h.to_lowercase();
+        TOOL_WORDS.iter().any(|w| l.contains(w)) || (l.contains("linux ") && l.contains(" with "))
+    }) {
+        add(
+            30,
+            format!("A string its descriptors never mention gives it away: {h}"),
+        );
+    } else if !s.hidden_strings.is_empty() {
+        add(
+            5,
+            format!(
+                "Holds {} string(s) its descriptors never mention",
+                s.hidden_strings.len()
+            ),
+        );
+    }
+    if let Some(l) = &s.langs {
+        add(
+            15,
+            format!("Its names change with the language asked for: {l}"),
+        );
+    }
+    if let Some(l) = &s.led_reacted {
+        add(30, format!("It reacted to the lock-key lights: {l}"));
+    }
+    if let Some(l) = &s.locks_probed {
+        add(20, format!("Probed the lock keys: {l}"));
+    }
+    if let Some(t) = &s.read_twice {
+        add(
+            40,
+            format!("Its disk served different data the second time: {t}"),
+        );
+    }
+    if let Some(n) = &s.name_poisoning {
+        add(
+            40,
+            format!("Answered name lookups for a name that doesn't exist: {n}"),
+        );
+    }
+    if let Some(d) = &s.wildcard_dns {
+        add(25, format!("Its DNS answers for any name: {d}"));
+    }
+    if let Some(p) = &s.open_ports {
+        add(
+            if p.contains("1471") { 35 } else { 15 },
+            format!("A computer behind its network adapter: open ports {p}"),
+        );
+    }
+    if let Some(sc) = &s.host_scan {
+        add(30, format!("It scanned this PC: {sc}"));
+    }
+    if let Some(r) = &s.machine_rhythm {
+        add(25, format!("Typed with a machine's rhythm: {r}"));
+    }
+    if let Some(p) = s.shift_together.filter(|p| *p >= 90) {
+        add(
+            15,
+            format!("Pressed Shift in the same instant as the key {p}% of the time"),
+        );
+    }
+    if let Some(ms) = s.first_key_ms {
+        let w = if ms < 100 {
+            25
+        } else if ms < 500 {
+            15
+        } else if ms < 2000 {
+            5
+        } else {
+            0
+        };
+        if w > 0 {
+            add(
+                w,
+                format!("Started typing {ms} ms after the capture connected it"),
+            );
+        }
+    }
     if s.gadget_disk {
         add(
             25,
@@ -1700,7 +1871,11 @@ pub fn with_seen(base: &Risk, s: &Seen) -> Risk {
     };
     let level = base.level.max(from_score);
     reasons.sort_by(|a, b| b.weight.cmp(&a.weight));
-    let summary = if !s.payload.is_empty() {
+    let summary = if s.led_reacted.is_some() || s.read_twice.is_some() || s.desc_changed.is_some() {
+        "It changes what it does depending on who is looking. Keep it unplugged.".into()
+    } else if s.name_poisoning.is_some() || s.host_scan.is_some() {
+        "It attacks over its network adapter. Keep it unplugged.".into()
+    } else if !s.payload.is_empty() {
         "It typed an attack payload while captured. Keep it unplugged.".into()
     } else if s.keys > 0 && (s.alt_codes > 0 || !s.launchers.is_empty()) {
         "It typed commands while captured: a keystroke-injection tool. Keep it unplugged.".into()

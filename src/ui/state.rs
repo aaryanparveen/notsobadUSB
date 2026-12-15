@@ -262,6 +262,62 @@ fn brand_mismatch(r: &crate::device::report::DeviceReport, c: &CaptureView) -> O
     (usb != disk).then(|| format!("its USB strings say {usb}, its disk says {disk}"))
 }
 
+/// The helper's keystroke timing summary (KEYSTATS line).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct KeyStats {
+    pub keys: u32,
+    pub hold_median_us: Option<u64>,
+    pub hold_iqr_us: Option<u64>,
+    pub flight_mean_us: Option<u64>,
+    pub flight_cv_milli: Option<u32>,
+    pub shift_together: Option<u32>,
+    pub first_key_ms: Option<u32>,
+}
+
+impl KeyStats {
+    fn parse(t: &str) -> Option<KeyStats> {
+        let f: Vec<&str> = t.split('\t').collect();
+        let n = |i: usize| f.get(i).and_then(|x| x.trim().parse::<u64>().ok());
+        Some(KeyStats {
+            keys: n(0)? as u32,
+            hold_median_us: n(1),
+            hold_iqr_us: n(2),
+            flight_mean_us: n(3),
+            flight_cv_milli: n(4).map(|x| x.min(u64::from(u32::MAX)) as u32),
+            shift_together: n(5).map(|x| x.min(100) as u32),
+            first_key_ms: n(6).map(|x| x.min(u64::from(u32::MAX)) as u32),
+        })
+    }
+
+    /// Machine-regular typing: every key held the same short time, or keys a constant pace
+    /// apart (even when slowed down).
+    fn machine(&self) -> Option<String> {
+        if self.keys < 10 {
+            return None;
+        }
+        let held = match (self.hold_median_us, self.hold_iqr_us) {
+            (Some(m), Some(iqr)) if m < 20_000 && iqr < 2_000 => Some(format!(
+                "every key held about {} ms (spread {} ms)",
+                m / 1000,
+                iqr / 1000
+            )),
+            _ => None,
+        };
+        let paced = match self.flight_cv_milli {
+            Some(cv) if cv < 100 => Some(format!(
+                "keys a steady {} ms apart (varying by {}%)",
+                self.flight_mean_us.unwrap_or(0) / 1000,
+                cv / 10
+            )),
+            _ => None,
+        };
+        match (held, paced) {
+            (Some(a), Some(b)) => Some(format!("{a}; {b}")),
+            (a, b) => a.or(b),
+        }
+    }
+}
+
 /// Families of keystroke-injection payloads a typed line belongs to.
 pub fn payload_signs(line: &str) -> Vec<&'static str> {
     let l = line.to_lowercase();
@@ -553,6 +609,10 @@ pub struct CaptureView {
     pub payload: BTreeSet<&'static str>,
     /// A known implant's DHCP network it handed out.
     pub implant_net: Option<&'static str>,
+    /// What the helper's active probes found: (topic, result, detail), bounded.
+    pub probes: Vec<(String, String, String)>,
+    /// The latest keystroke timing summary.
+    pub keystats: Option<KeyStats>,
     /// Units whose whole-stick Defender scan was asked for and has not answered yet.
     pub av_units_pending: std::collections::BTreeSet<u16>,
     /// Files sent to Defender by hand, not answered yet.
@@ -743,6 +803,29 @@ impl CaptureView {
         self.incomplete_units.remove(&unit);
     }
 
+    /// The first probe line of this topic and result, as its detail.
+    fn probe(&self, topic: &str, result: &str) -> Option<String> {
+        self.probes
+            .iter()
+            .find(|(t, r, _)| t == topic && r == result)
+            .map(|(.., d)| d.clone())
+    }
+
+    /// What it typed is a YubiKey one-time code or barcode scans: machine-made typing by design.
+    fn typed_is_scanner(&self) -> bool {
+        let lines: Vec<&str> = self.typed.lines().filter(|l| !l.is_empty()).collect();
+        !lines.is_empty()
+            && lines.iter().all(|l| {
+                let l = l.trim_end_matches("[ENTER]").trim_end_matches("[TAB]");
+                let otp = (32..=48).contains(&l.len())
+                    && l.chars().all(|c| "cbdefghijklnrtuv".contains(c));
+                let code = (4..=48).contains(&l.len())
+                    && l.chars()
+                        .all(|c| c.is_ascii_digit() || c.is_ascii_uppercase() || c == '-');
+                otp || code
+            })
+    }
+
     /// What it was seen doing, for the verdict.
     pub fn seen(&self) -> crate::device::risk::Seen {
         let mut payload: BTreeSet<&'static str> = self.payload.clone();
@@ -773,6 +856,38 @@ impl CaptureView {
                 })
             }),
             payload: payload.into_iter().map(str::to_string).collect(),
+            desc_changed: self.probe("desc", "changed"),
+            hidden_strings: self
+                .probes
+                .iter()
+                .filter(|(t, r, _)| t == "strings" && r == "hidden")
+                .map(|(.., d)| d.clone())
+                .collect(),
+            langs: self.probe("langs", "differ"),
+            led_reacted: self.probe("led", "reacted"),
+            locks_probed: self.probe("locks", "probed"),
+            read_twice: self.probe("twice", "changed"),
+            name_poisoning: self
+                .probe("net", "llmnr-answer")
+                .or_else(|| self.probe("net", "nbns-answer")),
+            wildcard_dns: self.probe("net", "wildcard-dns"),
+            open_ports: self.probe("net", "open-ports"),
+            host_scan: self.probe("net", "scan"),
+            machine_rhythm: self
+                .keystats
+                .as_ref()
+                .filter(|_| !self.typed_is_scanner())
+                .and_then(KeyStats::machine),
+            shift_together: self
+                .keystats
+                .as_ref()
+                .filter(|k| k.keys >= 20 && !self.typed_is_scanner())
+                .and_then(|k| k.shift_together),
+            first_key_ms: self
+                .keystats
+                .as_ref()
+                .filter(|_| !self.typed_is_scanner())
+                .and_then(|k| k.first_key_ms),
             implant_net: self.implant_net.map(str::to_string),
             gadget_disk: self.disks.iter().any(|d| {
                 d.vendor.trim().eq_ignore_ascii_case("linux")
@@ -1015,6 +1130,22 @@ impl CaptureView {
                         p.status = clean_text(f.get(3).copied().unwrap_or(""), 200);
                         p.done = true;
                     }
+                }
+            }
+            "PROBE" => {
+                let mut f = text.splitn(3, '\t');
+                let (topic, result, detail) = (
+                    clean_name(f.next().unwrap_or("")),
+                    clean_name(f.next().unwrap_or("")),
+                    clean_text(f.next().unwrap_or(""), MAX_NOTE_CHARS),
+                );
+                if self.probes.len() < 256 {
+                    self.probes.push((topic, result, detail));
+                }
+            }
+            "KEYSTATS" => {
+                if let Some(k) = KeyStats::parse(text) {
+                    self.keystats = Some(k);
                 }
             }
             "AVSEL" => {
@@ -2339,6 +2470,71 @@ impl Model {
             Event::CodeExhausted => {}
             Event::RunSelfTest | Event::ShowWindow | Event::Tray(_) | Event::Quit => {}
         }
+    }
+}
+
+#[cfg(test)]
+mod probe_tests {
+    use super::*;
+
+    #[test]
+    fn probes_and_typing_rhythm_reach_the_verdict() {
+        let mut c = CaptureView::default();
+        c.apply_line(
+            "PROBE",
+            "desc\tchanged\tdevice descriptor bytes 8-11 differ between reads",
+        );
+        c.apply_line(
+            "PROBE",
+            "strings\thidden\tindex 0x23 (LANGID 0409): \"Hak5 Bash Bunny\"",
+        );
+        c.apply_line(
+            "PROBE",
+            "led\treacted\tstarted typing 420 ms after Caps Lock turned on",
+        );
+        c.apply_line(
+            "PROBE",
+            "net\topen-ports\t22 (SSH), 1471 (WiFi Pineapple UI)",
+        );
+        c.apply_line(
+            "PROBE",
+            "twice\tsame\tunit 0: 12 ranges read twice, identical",
+        );
+        // An injector: keys held 8 ms, 20 ms apart with almost no variation.
+        c.apply_line("KEYSTATS", "40\t8000\t500\t20000\t30\t100\t60");
+        for _ in 0..40 {
+            c.apply_line("KEY", "a");
+        }
+        let s = c.seen();
+        assert!(s.desc_changed.is_some() && s.led_reacted.is_some() && s.open_ports.is_some());
+        assert_eq!(s.hidden_strings.len(), 1);
+        assert!(s.read_twice.is_none(), "same is not changed");
+        assert!(
+            s.machine_rhythm.is_some()
+                && s.shift_together == Some(100)
+                && s.first_key_ms == Some(60)
+        );
+        let base = crate::device::risk::Risk::default();
+        let r = crate::device::risk::with_seen(&base, &s);
+        assert_eq!(r.level, crate::device::risk::Level::Danger);
+        assert!(r.reasons.iter().any(|x| x.text.contains("Hak5")));
+
+        // A person: holds vary, pace varies.
+        let mut h = CaptureView::default();
+        h.apply_line("KEYSTATS", "40\t95000\t40000\t180000\t450\t5\t9000");
+        assert!(h.seen().machine_rhythm.is_none());
+        // A YubiKey's one-time code is machine-made on purpose.
+        let mut y = CaptureView::default();
+        y.apply_line("KEYSTATS", "45\t8000\t300\t9000\t20\t0\t40");
+        for ch in "ccccccbdefghijklnrtuvcbdefghijklnrtuvcbdefghi".chars() {
+            y.apply_line("KEY", &ch.to_string());
+        }
+        y.apply_line("KEY", "ENTER");
+        let ys = y.seen();
+        assert!(
+            ys.machine_rhythm.is_none() && ys.first_key_ms.is_none(),
+            "{ys:?}"
+        );
     }
 }
 
