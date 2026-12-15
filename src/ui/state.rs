@@ -282,6 +282,22 @@ pub struct CaptureView {
     pub format_offers: std::collections::BTreeMap<u16, (String, u64, u32)>,
     /// How a format ended, per unit.
     pub format_results: std::collections::BTreeMap<u16, FormatResult>,
+    /// The Files tab's content preview of one file (read through the capture, nothing mounted).
+    pub preview: Option<Preview>,
+}
+
+/// The first bytes of one file, as the helper read them.
+#[derive(Clone, Debug, Default)]
+pub struct Preview {
+    pub unit: u16,
+    pub volume: usize,
+    pub path: String,
+    pub bytes: Vec<u8>,
+    /// The file's size as listed.
+    pub size: u64,
+    pub done: bool,
+    /// "ok" or why there is nothing to show.
+    pub status: String,
 }
 
 /// A FORMATDONE line.
@@ -616,6 +632,39 @@ impl CaptureView {
                 if let Some((u, d)) = AvDone::parse(text) {
                     if self.av_done.len() < MAX_AV_UNITS || self.av_done.contains_key(&u) {
                         self.av_done.insert(u, d);
+                    }
+                }
+            }
+            "CONTENT" => {
+                let f: Vec<&str> = text.splitn(4, '\t').collect();
+                if let (Some(p), Some(u), Some(v), Some(hex)) = (
+                    self.preview.as_mut(),
+                    f.first().and_then(|x| x.parse::<u16>().ok()),
+                    f.get(1).and_then(|x| x.parse::<usize>().ok()),
+                    f.get(3),
+                ) {
+                    if (p.unit, p.volume) == (u, v) && !p.done && hex.len() % 2 == 0 {
+                        let room = 64 * 1024usize.saturating_sub(0) - p.bytes.len().min(64 * 1024);
+                        let bytes: Vec<u8> = (0..hex.len())
+                            .step_by(2)
+                            .filter_map(|i| u8::from_str_radix(hex.get(i..i + 2)?, 16).ok())
+                            .take(room)
+                            .collect();
+                        p.bytes.extend(bytes);
+                    }
+                }
+            }
+            "CONTENTEND" => {
+                let f: Vec<&str> = text.splitn(5, '\t').collect();
+                if let (Some(p), Some(u), Some(v)) = (
+                    self.preview.as_mut(),
+                    f.first().and_then(|x| x.parse::<u16>().ok()),
+                    f.get(1).and_then(|x| x.parse::<usize>().ok()),
+                ) {
+                    if (p.unit, p.volume) == (u, v) {
+                        p.size = f.get(2).and_then(|x| x.parse().ok()).unwrap_or(0);
+                        p.status = clean_text(f.get(4).copied().unwrap_or(""), 200);
+                        p.done = true;
                     }
                 }
             }

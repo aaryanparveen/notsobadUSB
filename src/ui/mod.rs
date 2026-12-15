@@ -175,7 +175,7 @@ const MAX_CAPTURE_LINES_PER_FRAME: usize = 20_000;
 /// few hundred bytes, a packet at most about 8 KiB).
 const MAX_HELPER_LINE: usize = 64 * 1024;
 /// The helper line kinds the app takes.
-const HELPER_KINDS: [&str; 24] = [
+const HELPER_KINDS: [&str; 26] = [
     "STATUS",
     "KEY",
     "MOUSE",
@@ -200,6 +200,8 @@ const HELPER_KINDS: [&str; 24] = [
     "GAP",
     "FORMATREADY",
     "FORMATDONE",
+    "CONTENT",
+    "CONTENTEND",
 ];
 
 fn capture_queue(ctx: &Context) -> (crate::engine::CaptureTx, Receiver<crate::engine::Stamped>) {
@@ -410,7 +412,11 @@ impl App {
             tab: dev.tab,
             dump_query: dev.find.clone(),
             dump_focus: false,
-            files_view: Default::default(),
+            files_view: if dev.view == shot::View::File {
+                files::FilesView::opened(demo::STICK_ID, (0, 0), "", "\\invoice_2026.pdf.exe")
+            } else {
+                Default::default()
+            },
             format_dialog: (dev.view == shot::View::Format).then(|| FormatDialog {
                 device: demo::STICK_ID.to_string(),
                 unit: 0,
@@ -459,6 +465,38 @@ impl App {
         }
     }
 
+    /// Right-click "Untrust": the shield stops trusting it (and its functions), its pin goes,
+    /// and the saved settings forget it. An unplugged device is matched by its VID and PID.
+    pub fn untrust_device(&mut self, id: &str) {
+        let up = id.to_uppercase();
+        let mut ids = match &self.engine {
+            Some(e) => e.untrust_root(id),
+            None => vec![up.clone()],
+        };
+        // Unplugged: its saved functions can't be walked; they carry its VID and PID.
+        if !self.model.device(id).is_some_and(|d| d.present) {
+            if let Some(vp) = up.split('\\').nth(1).filter(|s| s.starts_with("VID_")) {
+                let vp = vp.split("&MI_").next().unwrap_or(vp).to_string();
+                ids.extend(
+                    self.settings
+                        .trusted
+                        .iter()
+                        .filter(|t| t.contains(&vp))
+                        .cloned(),
+                );
+            }
+        }
+        for i in &ids {
+            self.settings.trusted.remove(i);
+            self.model.trusted_session.remove(i);
+        }
+        self.settings.pins.remove(&up);
+        if let Some(e) = &self.engine {
+            e.set_trusted(self.settings.trusted.iter().cloned());
+        }
+        self.save_settings();
+    }
+
     /// Right-click "Trust": exempt the whole device from the shield for good, and if it is
     /// waiting at the quarantine gate, approve it there for good as well.
     pub fn trust_device(&mut self, id: &str) {
@@ -495,6 +533,40 @@ impl App {
     /// Starts a live capture of a device the gate is holding: the installed helper binds
     /// WinUSB in place of its real driver and streams what it sends back over a pipe. Needs the
     /// app to run elevated (the helper is started without a prompt).
+    /// Asks the capture helper of `id` for the first bytes of one listed file (read-only; the
+    /// helper caps it at 64 KiB). The answer arrives as CONTENT lines into the preview.
+    pub fn send_read(
+        &mut self,
+        id: &str,
+        unit: u16,
+        volume: usize,
+        path: &str,
+    ) -> Result<(), String> {
+        use std::io::Write;
+        let hex: String = path.bytes().map(|b| format!("{b:02x}")).collect();
+        if hex.len() > 16_384 {
+            return Err("the path is too long to ask for".into());
+        }
+        let child = self
+            .capture_procs
+            .get_mut(id)
+            .ok_or("the capture is no longer running")?;
+        let stdin = child.stdin.as_mut().ok_or("no channel to the helper")?;
+        stdin
+            .write_all(format!("READ {unit} {volume} {hex}\n").as_bytes())
+            .and_then(|_| stdin.flush())
+            .map_err(|e| format!("the helper did not take it: {e}"))?;
+        if let Some(c) = self.model.device_mut(id).and_then(|d| d.capture.as_mut()) {
+            c.preview = Some(super::ui::state::Preview {
+                unit,
+                volume,
+                path: path.to_string(),
+                ..Default::default()
+            });
+        }
+        Ok(())
+    }
+
     /// Sends a confirmed FORMAT to the capture helper of `id` (its stdin pipe, which only this
     /// elevated app holds). The helper checks the code, the size and the unit again.
     pub fn send_format(

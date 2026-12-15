@@ -640,6 +640,8 @@ pub fn cli(args: &[String]) -> u32 {
                         if let Some(req) = super::msc::parse_request(line) {
                             log_line("capture: a confirmed format was requested");
                             super::msc::submit(req);
+                        } else if let Some(req) = super::msc::parse_read(line) {
+                            super::msc::submit_read(req);
                         }
                     });
                     stop.store(true, std::sync::atomic::Ordering::Release);

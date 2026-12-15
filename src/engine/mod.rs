@@ -1268,6 +1268,38 @@ impl Engine {
         });
     }
 
+    /// Right-click "Untrust": the device and the functions it has now lose the shield's trust
+    /// and its descriptor pin; the next arrival is treated as new. Returns the IDs removed (for
+    /// the saved settings).
+    pub fn untrust_root(&self, root: &str) -> Vec<String> {
+        let up = root.to_uppercase();
+        let mut ids = vec![up.clone()];
+        if let Some(dn) = crate::device::cfg::locate(&up, false) {
+            let mut f = Vec::new();
+            descendants(dn, &mut f);
+            ids.extend(f.into_iter().map(|s| s.to_uppercase()));
+        }
+        if let Ok(mut t) = self.shared.trusted.write() {
+            for i in &ids {
+                t.remove(i);
+            }
+        }
+        for i in &ids {
+            self.shared.drop_session_trust(i);
+        }
+        if let Ok(mut p) = self.shared.pins.write() {
+            p.remove(&up);
+        }
+        if let Ok(mut a) = self.shared.allowed_roots.write() {
+            a.remove(&up);
+        }
+        if let Ok(mut p) = self.shared.trust_pending.lock() {
+            p.remove(&up);
+        }
+        self.shared.set_pin_check(&up, None);
+        ids
+    }
+
     pub fn set_trusted(&self, ids: impl IntoIterator<Item = String>) {
         if let Ok(mut t) = self.shared.trusted.write() {
             *t = ids.into_iter().map(|s| s.to_uppercase()).collect();

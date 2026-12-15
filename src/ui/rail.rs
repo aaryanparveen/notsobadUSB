@@ -557,6 +557,7 @@ fn devices(app: &mut App, ctx: &Context, ui: &mut Ui, r: Rect) {
     );
     let mut remove: Option<String> = None;
     let mut trust: Option<String> = None;
+    let mut untrust: Option<String> = None;
     egui::ScrollArea::vertical()
         .id_salt("devlist")
         .auto_shrink([false, false])
@@ -745,24 +746,38 @@ fn devices(app: &mut App, ctx: &Context, ui: &mut Ui, r: Rect) {
                 }
                 resp.context_menu(|ui| {
                     ui.set_min_width(170.0);
-                    let t = ui.add_enabled(
-                        !trusted && !locked && live,
-                        egui::Button::new(if trusted { "Trusted" } else { "Trust" }),
-                    );
-                    let t = if locked {
-                        t.on_disabled_hover_text(
-                            "Not while a keyboard is blocked. Type its code or unplug it.",
-                        )
-                    } else {
-                        t.on_hover_text(if unique {
-                            "The shield leaves it alone from now on."
+                    // Trusted: the menu offers to take it back (always allowed: it only ever
+                    // makes the shield stricter).
+                    if trusted {
+                        if ui
+                            .button("Untrust")
+                            .on_hover_text("The shield treats it as new again; its saved trust and identity pin are removed.")
+                            .clicked()
+                        {
+                            untrust = Some(id.clone());
+                            ui.close();
+                        }
+                    }
+                    if !trusted {
+                        let t = ui.add_enabled(
+                            !locked && live,
+                            egui::Button::new("Trust"),
+                        );
+                        let t = if locked {
+                            t.on_disabled_hover_text(
+                                "Not while a keyboard is blocked. Type its code or unplug it.",
+                            )
                         } else {
-                            "No serial number: trusted until you unplug it."
-                        })
-                    };
-                    if t.clicked() {
-                        trust = Some(id.clone());
-                        ui.close();
+                            t.on_hover_text(if unique {
+                                "The shield leaves it alone from now on."
+                            } else {
+                                "No serial number: trusted until you unplug it."
+                            })
+                        };
+                        if t.clicked() {
+                            trust = Some(id.clone());
+                            ui.close();
+                        }
                     }
                     let b = ui.add_enabled(!held, egui::Button::new("Remove from list"));
                     let b = if held {
@@ -786,6 +801,9 @@ fn devices(app: &mut App, ctx: &Context, ui: &mut Ui, r: Rect) {
     }
     if let Some(id) = trust {
         app.trust_device(&id);
+    }
+    if let Some(id) = untrust {
+        app.untrust_device(&id);
     }
 }
 

@@ -508,11 +508,8 @@ pub fn show(app: &mut App, ctx: &Context, ui: &mut Ui, r: Rect) {
             content_top += 40.0;
         } else {
             let level = rep.risk.level;
-            let (field, accent) = match level {
-                crate::device::risk::Level::Danger => (VERM_FIELD, VERM),
-                crate::device::risk::Level::Clean => (AMBER_FIELD, AMBER),
-                _ => (AMBER_FIELD, AMBER),
-            };
+            // Calm: the device is held and safe while it waits. The lock is green.
+            let (field, accent) = (PANEL, MINT);
             // One line: what it is waiting for, then the choices. Everything else about the
             // device (functions, IDs, names, verdict) is shown once, elsewhere on this page.
             const CARD_H: f32 = 48.0;
@@ -535,7 +532,7 @@ pub fn show(app: &mut App, ctx: &Context, ui: &mut Ui, r: Rect) {
             let head = p.text(
                 pos2(bar.min.x + 44.0, bar.center().y),
                 Align2::LEFT_CENTER,
-                "Waiting for your OK",
+                "Waiting",
                 ui_strong(14.0),
                 T1,
             );
@@ -721,8 +718,25 @@ pub fn show(app: &mut App, ctx: &Context, ui: &mut Ui, r: Rect) {
             0.0,
             accent,
         );
+        // The arrow folds the panel to its header and opens it again.
+        let ar = Rect::from_center_size(pos2(bar.min.x + 16.0, bar.min.y + 20.0), vec2(20.0, 24.0));
+        let aresp = widgets::hit(ui, ar, "cap-fold").on_hover_text(if collapsed {
+            "Show it"
+        } else {
+            "Fold it"
+        });
+        p.text(
+            ar.center(),
+            Align2::CENTER_CENTER,
+            if collapsed { "▸" } else { "▾" },
+            monof(13.0),
+            if aresp.hovered() { T1 } else { T2 },
+        );
+        if aresp.clicked() {
+            app.cap_h = if collapsed { 168.0 } else { 40.0 };
+        }
         let head = p.text(
-            pos2(bar.min.x + 24.0, bar.min.y + 20.0),
+            pos2(bar.min.x + 30.0, bar.min.y + 20.0),
             Align2::LEFT_CENTER,
             match (c.sandbox, c.live) {
                 (true, true) => "In the sandbox",
@@ -979,6 +993,22 @@ pub fn show(app: &mut App, ctx: &Context, ui: &mut Ui, r: Rect) {
                 ctx.request_repaint();
             }
         });
+    // The Files tab asked for a file's first bytes: sent down the capture helper's pipe.
+    if let Some((unit, vol, path)) = app.files_view.want_read.take() {
+        let id = rep.instance.clone();
+        if let Err(e) = app.send_read(&id, unit, vol, &path) {
+            if let Some(c) = app.model.device_mut(&id).and_then(|d| d.capture.as_mut()) {
+                c.preview = Some(super::state::Preview {
+                    unit,
+                    volume: vol,
+                    path,
+                    done: true,
+                    status: e,
+                    ..Default::default()
+                });
+            }
+        }
+    }
     // The Format card: closed by Cancel; a confirmed one goes to the helper (which checks the
     // code, size and unit again); an error stays on the card.
     if let Some(d) = app.format_dialog.clone() {

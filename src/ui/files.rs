@@ -3,7 +3,7 @@
 //! along the top, a breadcrumb, the folder's entries with their size, time, attributes and
 //! flags, and everything known about the selected entry below.
 
-use super::state::{AvVerdict, CapFile, CaptureView};
+use super::state::{CapFile, CaptureView};
 use super::theme::*;
 use super::widgets::{self, Cx};
 use eframe::egui::{self, Align2, Painter, Rect, Sense, Ui, pos2, vec2};
@@ -32,6 +32,25 @@ pub struct FilesView {
     pub sort: SortBy,
     pub descending: bool,
     index: Option<Index>,
+    /// The file opened in the detail view (its properties left, its content right).
+    pub open: Option<String>,
+    /// A content read to send to the helper: (unit, volume, path). Sent by the inspector.
+    pub want_read: Option<(u16, usize, String)>,
+    /// Content shown as hex (else as text); None: chosen from what the bytes look like.
+    pub hex: Option<bool>,
+}
+
+impl FilesView {
+    /// A view with one file already open (the demo's screenshot).
+    pub fn opened(device: &str, volume: (u16, usize), dir: &str, path: &str) -> FilesView {
+        FilesView {
+            device: device.to_string(),
+            volume: Some(volume),
+            dir: dir.to_string(),
+            open: Some(path.to_string()),
+            ..Default::default()
+        }
+    }
 }
 
 /// Folder -> its entries (indices into the file list), plus folders that only exist as
@@ -294,6 +313,16 @@ pub fn tab(
     let key = (files.as_ptr() as usize, files.len(), vol);
     if v.index.as_ref().is_none_or(|i| i.key != key) {
         v.index = Some(build(files, vol));
+    }
+    // ---- a file opened: its detail view takes the rest of the tab, below the volumes
+    if let Some(open) = v.open.clone() {
+        if let Some(i) = files
+            .iter()
+            .position(|f| (f.unit, f.volume) == vol && f.path == open)
+        {
+            return detail(cx, ui, p, a, y, cap, v, vol, i);
+        }
+        v.open = None;
     }
     let idx = v.index.as_ref().expect("built above");
 
@@ -617,7 +646,7 @@ pub fn tab(
             );
         }
         if resp.clicked() {
-            if dir && q.is_empty() {
+            if dir {
                 enter = Some(path.clone());
             } else {
                 select = Some(path.clone());
@@ -647,131 +676,19 @@ pub fn tab(
         v.selected = None;
     }
     if let Some(s) = select {
-        v.selected = if v.selected.as_deref() == Some(s.as_str()) {
-            None
-        } else {
-            Some(s)
-        };
+        // Open it: properties left, content right (asked from the stick through the capture).
+        let readable = files
+            .iter()
+            .find(|f| (f.unit, f.volume) == vol && f.path == s)
+            .is_some_and(|f| !f.deleted && !f.dir);
+        if readable && cap.live && !cap.sandbox {
+            v.want_read = Some((vol.0, vol.1, s.clone()));
+        }
+        v.selected = Some(s.clone());
+        v.open = Some(s);
+        v.hex = None;
     }
 
-    // ---- the selected entry
-    if let Some(sel) = v.selected.clone() {
-        if let Some(f) = files
-            .iter()
-            .find(|f| (f.unit, f.volume) == vol && f.path == sel)
-        {
-            y += 14.0;
-            p.rect_filled(Rect::from_min_size(pos2(x0, y), vec2(w, 1.0)), 0.0, RULE);
-            y += 10.0;
-            let mut kv = |k: &str, val: &str, color: egui::Color32| {
-                p.text(pos2(x0, y + 9.0), Align2::LEFT_CENTER, k, uif(12.0), T3);
-                let mut j = job(val, monof(12.0), color, 0.0, Some(17.0));
-                j.wrap.max_width = w - 140.0;
-                let g = cx.ctx.fonts(|fo| fo.layout_job(j));
-                let h = g.size().y.max(18.0);
-                p.galley(pos2(x0 + 140.0, y), g, color);
-                y += h + 2.0;
-            };
-            kv(
-                "Name",
-                &format!(
-                    "\"{}\"",
-                    super::inspector::shown_path(&format!("\\{}", leaf(&f.path)))
-                        .trim_start_matches('\\')
-                ),
-                T1,
-            );
-            kv("Path", &super::inspector::shown_path(&f.path), T2);
-            if !f.dir {
-                kv(
-                    "Size",
-                    &format!("{} ({} bytes)", crate::win::human_bytes(f.size), f.size),
-                    T2,
-                );
-            }
-            for (k, t) in [
-                ("Created", &f.created),
-                ("Modified", &f.modified),
-                ("Accessed", &f.accessed),
-            ] {
-                if !t.is_empty() {
-                    kv(k, t, T2);
-                }
-            }
-            if !f.attrs.is_empty() {
-                kv(
-                    "Attributes",
-                    &format!("{}  ({})", f.attrs, attrs_words(&f.attrs)),
-                    T2,
-                );
-            }
-            if f.deleted {
-                kv(
-                    "Deleted",
-                    "yes: its entry is still on the stick; its data may be partly overwritten",
-                    AMBER,
-                );
-            }
-            for fl in &f.flags {
-                let e = explain(fl);
-                kv(
-                    fl,
-                    if e.is_empty() { "-" } else { e },
-                    if INFO.contains(&fl.as_str()) {
-                        T2
-                    } else {
-                        VERM
-                    },
-                );
-            }
-            // Its alternate data streams, listed as "<path>:<stream>".
-            let prefix = format!("{}:", f.path);
-            for s in files
-                .iter()
-                .filter(|g| (g.unit, g.volume) == vol && g.path.starts_with(&prefix))
-            {
-                kv(
-                    "Stream",
-                    &format!(
-                        "{}  {}",
-                        super::inspector::shown_path(&s.path[prefix.len()..]),
-                        crate::win::human_bytes(s.size)
-                    ),
-                    if risky(s) { VERM } else { T2 },
-                );
-            }
-            let mut hit = false;
-            for (_, _, _, threat) in cap
-                .av
-                .iter()
-                .filter(|(l, v, pth, _)| (*l, *v) == vol && *pth == f.path)
-            {
-                hit = true;
-                kv("Defender", threat, VERM);
-            }
-            if !hit && cap.av_asked() && !f.dir {
-                match cap.av_verdict(vol.0) {
-                    // The scan ran: this file is clean only if it was scanned whole.
-                    AvVerdict::Clean(_) | AvVerdict::Partly { .. } | AvVerdict::Found(_) => {
-                        if cap.av_ok.contains(&(vol.0, vol.1, f.path.clone())) {
-                            kv("Defender", "scanned whole, nothing found", T2);
-                        } else if cap.av_done.get(&vol.0).is_some_and(|d| d.ran) {
-                            kv(
-                                "Defender",
-                                "not scanned (deleted, an alternate stream, cut at the size limit, or skipped)",
-                                AMBER,
-                            );
-                        } else {
-                            kv("Defender", "not scanned: the scan did not run", AMBER);
-                        }
-                    }
-                    AvVerdict::NotScanned(why) => {
-                        kv("Defender", &format!("not scanned: {why}"), AMBER);
-                    }
-                }
-            }
-        }
-    }
     y + 12.0 - a.min.y
 }
 
@@ -835,5 +752,410 @@ mod tests {
         assert_eq!(parent(r"\a"), "");
         assert_eq!(leaf(r"\a\x.txt"), "x.txt");
         assert_eq!(attrs_words("RHS"), "read-only, hidden, system");
+    }
+}
+
+/// What a file's first bytes say it is (its name can say anything).
+pub fn sniff(b: &[u8]) -> Option<&'static str> {
+    let starts = |m: &[u8]| b.starts_with(m);
+    Some(if starts(b"MZ") {
+        "a Windows program (PE)"
+    } else if starts(&[0x4C, 0, 0, 0, 0x01, 0x14, 0x02, 0]) {
+        "a Windows shortcut (LNK)"
+    } else if starts(b"\x7FELF") {
+        "a Linux program (ELF)"
+    } else if starts(&[0xCF, 0xFA, 0xED, 0xFE]) || starts(&[0xCA, 0xFE, 0xBA, 0xBE]) {
+        "a macOS program"
+    } else if starts(&[0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1]) {
+        "an OLE file (old Office document or MSI installer)"
+    } else if starts(b"PK\x03\x04") {
+        "a ZIP archive (or an Office document)"
+    } else if starts(b"Rar!") {
+        "a RAR archive"
+    } else if starts(&[0x37, 0x7A, 0xBC, 0xAF, 0x27, 0x1C]) {
+        "a 7-Zip archive"
+    } else if starts(b"%PDF") {
+        "a PDF document"
+    } else if starts(b"{\\rtf") {
+        "an RTF document"
+    } else if starts(&[0x89, b'P', b'N', b'G']) {
+        "a PNG image"
+    } else if starts(&[0xFF, 0xD8, 0xFF]) {
+        "a JPEG image"
+    } else if starts(b"GIF8") {
+        "a GIF image"
+    } else if starts(b"#!") {
+        "a script (#!)"
+    } else if b.is_empty() {
+        return None;
+    } else if looks_text(b) {
+        "text"
+    } else {
+        "binary data"
+    })
+}
+
+fn looks_text(b: &[u8]) -> bool {
+    let s = &b[..b.len().min(4096)];
+    if s.starts_with(&[0xFF, 0xFE])
+        || s.starts_with(&[0xFE, 0xFF])
+        || s.starts_with(&[0xEF, 0xBB, 0xBF])
+    {
+        return true;
+    }
+    let printable = s
+        .iter()
+        .filter(|&&c| {
+            c == b'\n' || c == b'\r' || c == b'\t' || (0x20..0x7F).contains(&c) || c >= 0x80
+        })
+        .count();
+    printable * 100 >= s.len() * 95
+}
+
+/// A name whose content contradicts it: a "document" that is a program, a shortcut or a script.
+fn disguise(name: &str, kind: &str) -> Option<String> {
+    let ext = name
+        .rsplit_once('.')
+        .map(|(_, e)| e.to_ascii_lowercase())
+        .unwrap_or_default();
+    let runs = [
+        "exe", "scr", "com", "pif", "dll", "cpl", "msi", "sys", "efi", "lnk",
+    ];
+    let dangerous = kind.contains("program") || kind.contains("shortcut");
+    (dangerous && !runs.contains(&ext.as_str())).then(|| {
+        if ext.is_empty() {
+            format!("its name has no extension, but its content is {kind}")
+        } else {
+            format!("named .{ext}, but its content is {kind}")
+        }
+    })
+}
+
+/// Text to show for one line of content: nothing that steers the layout (controls as ·,
+/// bidi marks as ⁞).
+fn show_line(s: &str) -> String {
+    s.chars()
+        .map(|c| match c {
+            '\t' => ' ',
+            '\u{200E}'
+            | '\u{200F}'
+            | '\u{061C}'
+            | '\u{202A}'..='\u{202E}'
+            | '\u{2066}'..='\u{2069}' => '⁞',
+            c if c.is_control() => '·',
+            c => c,
+        })
+        .collect()
+}
+
+fn text_of(b: &[u8]) -> String {
+    if b.starts_with(&[0xFF, 0xFE]) {
+        let u: Vec<u16> = b[2..]
+            .chunks_exact(2)
+            .map(|c| u16::from_le_bytes([c[0], c[1]]))
+            .collect();
+        String::from_utf16_lossy(&u)
+    } else if b.starts_with(&[0xFE, 0xFF]) {
+        let u: Vec<u16> = b[2..]
+            .chunks_exact(2)
+            .map(|c| u16::from_be_bytes([c[0], c[1]]))
+            .collect();
+        String::from_utf16_lossy(&u)
+    } else {
+        String::from_utf8_lossy(b.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(b)).into_owned()
+    }
+}
+
+fn hex_line(b: &[u8], off: usize) -> String {
+    let mut s = format!("{off:08x}  ");
+    for i in 0..16 {
+        match b.get(i) {
+            Some(x) => s.push_str(&format!("{x:02x} ")),
+            None => s.push_str("   "),
+        }
+        if i == 7 {
+            s.push(' ');
+        }
+    }
+    s.push(' ');
+    for &x in b {
+        s.push(if (0x20..0x7F).contains(&x) {
+            x as char
+        } else {
+            '.'
+        });
+    }
+    s
+}
+
+/// One file: its properties on the left, its content on the right (as text or hex, only the
+/// lines that fit). Esc or Back returns to the folder.
+#[allow(clippy::too_many_arguments)]
+fn detail(
+    cx: &mut Cx,
+    ui: &mut Ui,
+    p: &Painter,
+    a: Rect,
+    top: f32,
+    cap: &CaptureView,
+    v: &mut FilesView,
+    vol: (u16, usize),
+    i: usize,
+) -> f32 {
+    let files: &[CapFile] = &cap.files;
+    let f = &files[i];
+    let x0 = a.min.x + 24.0;
+    let w = (a.width() - 48.0).max(300.0);
+    // Back.
+    let (back, bw) = link(ui, p, pos2(x0, top), "◂ back", T2, "file-back");
+    let typing = cx.ctx.wants_keyboard_input();
+    if back
+        || (!typing
+            && cx
+                .ctx
+                .input(|i| i.key_pressed(egui::Key::Escape) || i.key_pressed(egui::Key::Backspace)))
+    {
+        v.open = None;
+        return 40.0;
+    }
+    let name = leaf(&f.path);
+    let shown = super::inspector::shown_path(&format!("\\{name}"));
+    let bad = risky(f);
+    widgets::clip(
+        cx.ctx,
+        p,
+        pos2(x0 + bw + 18.0, top - 1.0),
+        shown.trim_start_matches('\\'),
+        ui_strong(15.0),
+        if bad { VERM } else { T1 },
+        w - bw - 40.0,
+    );
+    let mut y = top + 30.0;
+    p.rect_filled(Rect::from_min_size(pos2(x0, y), vec2(w, 1.0)), 0.0, RULE);
+    y += 12.0;
+
+    // Columns: properties | content.
+    let lw = (w * 0.38).clamp(280.0, 420.0);
+    let rx = x0 + lw + 24.0;
+    let rw = (x0 + w - rx).max(200.0);
+    let bottom = a.max.y.max(y + 300.0) - 16.0;
+
+    // ---- left: properties
+    let pv = cap
+        .preview
+        .as_ref()
+        .filter(|pv| (pv.unit, pv.volume) == vol && pv.path == f.path);
+    let kind = pv
+        .filter(|pv| !pv.bytes.is_empty())
+        .and_then(|pv| sniff(&pv.bytes));
+    let mut ly = y;
+    let mut kv = |k: &str, val: &str, color: egui::Color32| {
+        p.text(pos2(x0, ly + 9.0), Align2::LEFT_CENTER, k, uif(12.0), T3);
+        let mut j = job(val, monof(12.0), color, 0.0, Some(17.0));
+        j.wrap.max_width = lw - 112.0;
+        let g = cx.ctx.fonts(|fo| fo.layout_job(j));
+        let h = g.size().y.max(18.0);
+        p.galley(pos2(x0 + 112.0, ly), g, color);
+        ly += h + 3.0;
+    };
+    kv("Path", &super::inspector::shown_path(&f.path), T2);
+    if !f.dir {
+        kv(
+            "Size",
+            &format!("{} ({} bytes)", crate::win::human_bytes(f.size), f.size),
+            T2,
+        );
+    }
+    if let Some(k) = kind {
+        kv("Content", k, T1);
+        if let Some(d) = disguise(name, k) {
+            kv("Disguised", &d, VERM);
+        }
+    }
+    for (k, t) in [
+        ("Created", &f.created),
+        ("Modified", &f.modified),
+        ("Accessed", &f.accessed),
+    ] {
+        if !t.is_empty() {
+            kv(k, t, T2);
+        }
+    }
+    if !f.attrs.is_empty() {
+        kv(
+            "Attributes",
+            &format!("{}  ({})", f.attrs, attrs_words(&f.attrs)),
+            T2,
+        );
+    }
+    if f.deleted {
+        kv("Deleted", "yes", AMBER);
+    }
+    for fl in &f.flags {
+        let e = explain(fl);
+        kv(
+            fl,
+            if e.is_empty() { "-" } else { e },
+            if INFO.contains(&fl.as_str()) {
+                T2
+            } else {
+                VERM
+            },
+        );
+    }
+    let prefix = format!("{}:", f.path);
+    for st in files
+        .iter()
+        .filter(|g| (g.unit, g.volume) == vol && g.path.starts_with(&prefix))
+    {
+        kv(
+            "Stream",
+            &format!(
+                "{}  {}",
+                &st.path[prefix.len()..],
+                crate::win::human_bytes(st.size)
+            ),
+            if risky(st) { VERM } else { T2 },
+        );
+    }
+    let hits: Vec<&String> = cap
+        .av
+        .iter()
+        .filter(|(l, vv, pth, _)| (*l, *vv) == vol && *pth == f.path)
+        .map(|x| &x.3)
+        .collect();
+    for t in &hits {
+        kv("Defender", t, VERM);
+    }
+    if hits.is_empty() && cap.av_done.contains_key(&vol.0) && !f.dir {
+        if cap.av_ok.contains(&(vol.0, vol.1, f.path.clone())) {
+            kv("Defender", "nothing found", T2);
+        } else {
+            kv("Defender", "not scanned", AMBER);
+        }
+    }
+
+    // ---- right: content, only what fits
+    p.text(
+        pos2(rx, y + 9.0),
+        Align2::LEFT_CENTER,
+        "CONTENT",
+        lbf(10.5),
+        T3,
+    );
+    let hex = v
+        .hex
+        .unwrap_or_else(|| pv.is_some_and(|pv| !looks_text(&pv.bytes)));
+    for (n, (label, on)) in [("text", !hex), ("hex", hex)].into_iter().enumerate() {
+        let tw = widgets::text_w(cx.ctx, label, monof(11.5));
+        let r = Rect::from_min_size(
+            pos2(rx + rw - 90.0 + n as f32 * 46.0, y),
+            vec2(tw + 8.0, 18.0),
+        );
+        let resp = ui.interact(r, ui.id().with(("view", label)), Sense::click());
+        p.text(
+            r.left_center(),
+            Align2::LEFT_CENTER,
+            label,
+            monof(11.5),
+            if on {
+                T1
+            } else if resp.hovered() {
+                T2
+            } else {
+                T3
+            },
+        );
+        if resp.clicked() {
+            v.hex = Some(label == "hex");
+        }
+    }
+    let box_r = Rect::from_min_max(pos2(rx, y + 22.0), pos2(rx + rw, bottom));
+    p.rect_filled(box_r, 0.0, GROUND);
+    let line_h = 16.0;
+    let fit = (((box_r.height() - 28.0) / line_h).floor().max(1.0)) as usize;
+    let note: String;
+    let mut lines: Vec<String> = Vec::new();
+    match pv {
+        None if f.dir => note = "a folder".into(),
+        None if f.deleted => note = "deleted: its content is not read".into(),
+        None if cap.sandbox => note = "content is not read in sandbox runs".into(),
+        None if !cap.live => {
+            note = "the capture has stopped; capture the device again to read its content".into()
+        }
+        None => note = "reading its first 64 KiB…".into(),
+        Some(pv) if !pv.done => {
+            note = format!(
+                "reading… {} so far",
+                crate::win::human_bytes(pv.bytes.len() as u64)
+            )
+        }
+        Some(pv) if pv.status != "ok" => note = pv.status.clone(),
+        Some(pv) => {
+            if hex {
+                for (n, chunk) in pv.bytes.chunks(16).take(fit).enumerate() {
+                    lines.push(hex_line(chunk, n * 16));
+                }
+            } else {
+                for l in text_of(&pv.bytes).lines().take(fit) {
+                    lines.push(show_line(l));
+                }
+            }
+            note = format!(
+                "first {} of {}{}",
+                crate::win::human_bytes(pv.bytes.len() as u64),
+                crate::win::human_bytes(pv.size),
+                if pv.bytes.len() as u64 >= pv.size {
+                    " (all of it)"
+                } else {
+                    ""
+                }
+            );
+        }
+    }
+    let clip = p.with_clip_rect(box_r.shrink(1.0));
+    for (n, l) in lines.iter().enumerate() {
+        widgets::clip(
+            cx.ctx,
+            &clip,
+            pos2(box_r.min.x + 10.0, box_r.min.y + 8.0 + n as f32 * line_h),
+            l,
+            monof(12.0),
+            T1,
+            box_r.width() - 20.0,
+        );
+    }
+    p.text(
+        pos2(box_r.min.x + 10.0, box_r.max.y - 12.0),
+        Align2::LEFT_CENTER,
+        &note,
+        uif(11.5),
+        T3,
+    );
+    (bottom - a.min.y + 16.0).max(ly - a.min.y + 16.0)
+}
+
+#[cfg(test)]
+mod content_tests {
+    use super::*;
+
+    #[test]
+    fn content_is_sniffed_and_disguises_are_named() {
+        assert_eq!(sniff(b"MZ\x90\x00"), Some("a Windows program (PE)"));
+        assert_eq!(
+            sniff(&[0x4C, 0, 0, 0, 1, 0x14, 2, 0, 0]),
+            Some("a Windows shortcut (LNK)")
+        );
+        assert_eq!(sniff(b"hello\nworld\n"), Some("text"));
+        assert_eq!(sniff(&[0u8; 64]), Some("binary data"));
+        assert!(
+            disguise("invoice.pdf", "a Windows program (PE)")
+                .unwrap()
+                .contains(".pdf")
+        );
+        assert!(disguise("setup.exe", "a Windows program (PE)").is_none());
+        assert!(disguise("notes.txt", "text").is_none());
+        assert_eq!(show_line("a\u{202E}b\u{1}c"), "a⁞b·c");
+        assert!(hex_line(b"MZ", 0).starts_with("00000000  4d 5a"));
     }
 }

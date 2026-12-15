@@ -45,7 +45,7 @@ pub fn build(ctx: Context, view: View) -> (Model, Shield) {
     if view == View::Capture {
         return capture(m);
     }
-    if view == View::Stick || view == View::Format {
+    if matches!(view, View::Stick | View::Format | View::File) {
         return stick_capture(m);
     }
     let held = matches!(view, View::Held | View::RailHeld);
@@ -540,6 +540,25 @@ fn stick_capture(mut m: Model) -> (Model, Shield) {
                 kind: kind.into(),
                 text,
             },
+        });
+    }
+    // The first bytes of the "invoice", as a preview would bring them.
+    if let Some(c) = m.device_mut(STICK).and_then(|d| d.capture.as_mut()) {
+        let mut b = b"MZ\x90\x00\x03\x00\x00\x00\x04\x00\x00\x00\xff\xff\x00\x00".to_vec();
+        b.resize(64, 0);
+        b[60] = 0x80;
+        b.extend_from_slice(b"\x0e\x1f\xba\x0e\x00\xb4\x09\xcd\x21\xb8\x01\x4c\xcd\x21This program cannot be run in DOS mode.\r\r\n$\x00\x00\x00\x00\x00\x00\x00");
+        b.resize(128, 0);
+        b.extend_from_slice(b"PE\x00\x00\x64\x86\x06\x00");
+        b.resize(1024, 0);
+        c.preview = Some(super::state::Preview {
+            unit: 0,
+            volume: 0,
+            path: "\\invoice_2026.pdf.exe".into(),
+            bytes: b,
+            size: 284_160,
+            done: true,
+            status: "ok".into(),
         });
     }
     let sh = Shield {

@@ -34,6 +34,8 @@ pub enum View {
     Stick,
     /// The same, with the Format confirmation open.
     Format,
+    /// The same, with one file open in the Files tab.
+    File,
 }
 
 pub struct Dev {
@@ -103,6 +105,7 @@ pub fn parse(args: &[String]) -> Option<Result<Dev, String>> {
                         "capture" => Some(d.view = View::Capture),
                         "stick" => Some(d.view = View::Stick),
                         "format" => Some(d.view = View::Format),
+                        "file" => Some(d.view = View::File),
                         _ => None,
                     },
                     "--tab" => match v.as_str() {
