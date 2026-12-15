@@ -82,8 +82,14 @@ pub fn assess(r: &DeviceReport, b: &Behaviour) -> Risk {
     let declared = |pred: &dyn Fn(u8, u8, u8) -> bool| {
         r.driverless && r.usb.as_ref().and_then(|u| u.config.as_ref()).is_some_and(|c| c.interfaces.iter().any(|i| i.alt == 0 && pred(i.class, i.subclass, i.protocol)))
     };
-    let kb = r.has(IfaceClass::Keyboard) || declared(&|c, _, p| c == 0x03 && p == 1) || (r.driverless && r.hid.iter().any(|h| h.is_keyboard()));
+    // Any HID function can type (boot protocol or not) unless its report descriptor was read
+    // and shows no keyboard; the device chooses its subclass/protocol bytes.
+    let hid_read = !r.hid.is_empty();
+    let kb = r.has(IfaceClass::Keyboard) || (declared(&|c, _, _| c == 0x03) && (!hid_read || r.hid.iter().any(|h| h.is_keyboard())));
     let mouse = r.has(IfaceClass::Mouse) || declared(&|c, _, p| c == 0x03 && p == 2);
+    if declared(&|c, _, _| c == 0xFF) {
+        add(10, "Vendor-specific function: its purpose can't be read from the descriptors".into());
+    }
     let disk = r.has(IfaceClass::Disk) || declared(&|c, _, _| c == 0x08);
     let net = r.has(IfaceClass::Network) || declared(&|c, s, p| (c == 0x02 && matches!(s, 0x06 | 0x0D)) || (c == 0x02 && s == 0x02 && p == 0xFF) || (c == 0xE0 && s == 0x01 && p == 0x03) || (c == 0xEF && s == 0x04));
     let serial = r.has(IfaceClass::SerialPort) || declared(&|c, s, p| c == 0x02 && s == 0x02 && p != 0xFF);

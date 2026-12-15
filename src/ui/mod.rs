@@ -238,10 +238,14 @@ impl App {
         if !self.model.gate_busy {
             self.model.gate_inflight = Some(id.to_string());
             self.model.gate_outcome = None;
-            // Allowing a keyboard at the gate is your decision: the shield does not hold it
-            // again (no lockout); its typing-speed rules still watch it. Set before the
-            // driver loads, undone if the approval fails.
-            engine.shared.allow_root(id);
+            // Allowing a device's keyboard/mouse at the gate is your decision: the shield does
+            // not hold it again (no lockout); its typing-speed rules still watch it. Only for
+            // modes that allow HID and devices that have it; set before the driver loads
+            // (the gate gives it none until the helper allows it), undone if it fails.
+            let hid = self.model.device(id).and_then(|d| d.report.as_ref()).is_some_and(|r| crate::gate::has_hid(r));
+            if hid && mode != crate::gate::Mode::StorageReadOnly {
+                engine.shared.allow_root(id);
+            }
         }
         self.gate_run("approve", args);
     }
