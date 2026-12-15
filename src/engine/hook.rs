@@ -27,6 +27,8 @@ use crate::win::tick_ms;
 const WM_REINSTALL: u32 = WM_APP + 1;
 /// Asks the hook thread to report keys that passed in the last few seconds.
 const WM_SLIPPED: u32 = WM_APP + 2;
+/// A typing rule fired: report what got through before it.
+const WM_SLIPPED_RULE: u32 = WM_APP + 3;
 
 /// The last keys that were allowed through, kept only so that when a threat is detected the
 /// user can see what slipped past before the block. Memory only, a few seconds deep.
@@ -43,20 +45,31 @@ impl Recent {
         self.keys[self.head] = Some(k);
         self.head = (self.head + 1) % self.keys.len();
     }
-    /// Drains the ring, oldest first.
-    fn drain(&mut self) -> Vec<KeyEvent> {
+    /// The ring's contents, oldest first (not cleared).
+    fn all(&self) -> Vec<KeyEvent> {
         let n = self.keys.len();
-        (0..n).filter_map(|i| self.keys[(self.head + i) % n].take()).collect()
+        (0..n).filter_map(|i| self.keys[(self.head + i) % n]).collect()
     }
-    /// Keys at or after `tick` (a device cannot have typed before it existed).
+    /// Removes the given events from the ring (only what was reported).
+    fn forget(&mut self, from_tick: u64) {
+        for k in self.keys.iter_mut() {
+            if k.map(|e| e.tick >= from_tick).unwrap_or(false) {
+                *k = None;
+            }
+        }
+    }
+    /// Keys at or after `tick` (a device cannot have typed before it existed). Time-bounded,
+    /// not gap-based, so an attacker cannot hide earlier keys behind a pause.
     fn take_after(&mut self, tick: u64) -> Vec<KeyEvent> {
-        self.drain().into_iter().filter(|k| k.tick >= tick).collect()
+        let out: Vec<KeyEvent> = self.all().into_iter().filter(|k| k.tick >= tick).collect();
+        self.forget(tick);
+        out
     }
-    /// Only the unbroken machine-speed run that ends now: walking back from the newest key,
-    /// stop at the first key-down gap a person could make (> 60 ms). The user's own typing
-    /// before the burst is never shown.
+    /// No recent USB arrival (e.g. a trusted keyboard tripped a rule): show only the
+    /// machine-speed run that ends now, so the user's own earlier typing is not displayed.
+    /// Nothing else is discarded.
     fn take_burst(&mut self) -> Vec<KeyEvent> {
-        let all = self.drain();
+        let all = self.all();
         let mut start = all.len();
         let mut last_down: Option<u64> = None;
         for (i, k) in all.iter().enumerate().rev() {
@@ -70,7 +83,11 @@ impl Recent {
             }
             start = i;
         }
-        all[start..].to_vec()
+        let out = all[start..].to_vec();
+        if let Some(first) = out.first() {
+            self.forget(first.tick);
+        }
+        out
     }
 }
 
@@ -309,10 +326,11 @@ unsafe extern "system" fn hook_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -
         });
         if let Some((rule, ms)) = hit {
             DET.with(|d| d.borrow_mut().reset_timing());
-            // What got through before the rule could fire (the first few machine keys).
-            let slipped = RECENT.with(|r| r.borrow_mut().take_burst());
-            if !slipped.is_empty() {
-                send(Event::Slipped(slipped));
+            // What got through before the rule fired is collected outside this callback (the
+            // message loop may take a lock; the hook callback must not).
+            let tid = HOOK_TID.load(Relaxed);
+            if tid != 0 {
+                unsafe { PostThreadMessageW(tid, WM_SLIPPED_RULE, 0, 0) };
             }
             let lock = shared.cfg.lock_ms.load(Relaxed) as u64;
             if let Some(started) = shared.block_for(lock, BlockReason::TypingBurst) {
@@ -390,6 +408,21 @@ pub fn spawn_thread() -> Option<u32> {
                 let r = unsafe { GetMessageW(&mut msg, null_mut(), 0, 0) };
                 if r == 0 || r == -1 {
                     break;
+                }
+                if msg.hwnd.is_null() && msg.message == WM_SLIPPED_RULE {
+                    // After a USB arrival in the last minute: everything since the EARLIEST such
+                    // arrival (time-bounded, cannot be hidden by pauses or by plugging in a
+                    // second device). Otherwise only the machine-speed run, which keeps the
+                    // user's own earlier typing off the screen.
+                    let since = super::watch::earliest_arrival_within(60_000);
+                    let slipped = RECENT.with(|r| match since {
+                        Some(t) => r.borrow_mut().take_after(t),
+                        None => r.borrow_mut().take_burst(),
+                    });
+                    if !slipped.is_empty() {
+                        send(Event::Slipped(slipped));
+                    }
+                    continue;
                 }
                 if msg.hwnd.is_null() && msg.message == WM_SLIPPED {
                     let slipped = RECENT.with(|r| r.borrow_mut().take_after(msg.wParam as u64));

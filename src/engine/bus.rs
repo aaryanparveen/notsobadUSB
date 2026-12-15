@@ -246,7 +246,8 @@ pub fn spawn(engine: Engine, rx: Receiver<Event>, ui: Sender<Stamped>, wake: Box
             // An unknown keyboard is still attached at the cap: never release silently.
             // Lock the workstation (Windows' own lock screen is out of a BadUSB's reach
             // without the password) and start another hold period.
-            if in_block && shared.keyboard_held() && shared.deadline(super::BlockReason::NewKeyboard) <= tick_ms() {
+            let kb_deadline = shared.deadline(super::BlockReason::NewKeyboard);
+            if in_block && shared.keyboard_held() && kb_deadline != 0 && kb_deadline <= tick_ms() {
                 let lock = shared.cfg.lock_ms.load(Relaxed) as u64;
                 shared.block_for(lock, super::BlockReason::NewKeyboard);
                 if lock_ws(&mut last_lock) {

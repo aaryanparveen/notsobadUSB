@@ -46,6 +46,18 @@ struct Ctx {
 }
 
 static CTX: OnceLock<Ctx> = OnceLock::new();
+/// First enumeration tick per USB device instance (upper-case).
+static ARRIVALS: Mutex<Option<HashMap<String, u64>>> = Mutex::new(None);
+
+/// Earliest USB enumeration within the last `window_ms`, if any.
+pub fn earliest_arrival_within(window_ms: u64) -> Option<u64> {
+    let now = crate::win::tick_ms();
+    ARRIVALS.lock().ok().and_then(|a| a.as_ref().and_then(|m| m.values().copied().filter(|t| now.saturating_sub(*t) <= window_ms).min()))
+}
+
+fn arrival_tick(usb_root: &str) -> Option<u64> {
+    ARRIVALS.lock().ok().and_then(|a| a.as_ref().and_then(|m| m.get(&usb_root.to_uppercase()).copied()))
+}
 static HWND_WATCH: std::sync::atomic::AtomicPtr<core::ffi::c_void> = std::sync::atomic::AtomicPtr::new(null_mut());
 
 pub fn hwnd() -> HWND {
@@ -148,12 +160,15 @@ fn on_interface(arrival: bool, class_guid: GUID, path: String) {
         }
         if class == IfaceClass::Keyboard {
             if is_new {
+                // Deadline first, then mark the keyboard held: the bus must never see a held
+                // keyboard without its deadline (it would read that as 'cap reached').
+                announce(BlockReason::NewKeyboard, cfg.lock_ms.load(Relaxed) as u64);
                 let code = shared.hold_keyboard(upper.clone());
                 // A keyboard can start typing before Windows announces its interface: show
-                // what got through since its USB device appeared (never anything older).
-                let since = shared.last_usb_arrival.load(Acquire).max(crate::win::tick_ms().saturating_sub(3_000));
+                // what got through since THIS device appeared (per-device, not a global tick
+                // another enumeration could move).
+                let since = usb_root.as_deref().and_then(arrival_tick).unwrap_or_else(|| crate::win::tick_ms().saturating_sub(3_000));
                 super::hook::request_slipped(since);
-                announce(BlockReason::NewKeyboard, cfg.lock_ms.load(Relaxed) as u64);
                 let _ = ctx.tx.send(Event::UnlockCode(code));
                 let _ = ctx.tx.send(Event::Alert { level: AlertLevel::Danger, class, instance: instance.clone() });
             } else if cfg.block_known_keyboards.load(Relaxed) {
@@ -196,6 +211,14 @@ unsafe extern "system" fn on_instance(
     let id = unsafe { from_wide_ptr((data as *const u8).add(8) as *const u16, max.min(400)) };
     if id.len() > 4 && id[..4].eq_ignore_ascii_case("USB\\") {
         shared.last_usb_arrival.store(crate::win::tick_ms(), Release);
+        if let Ok(mut a) = ARRIVALS.lock() {
+            let m = a.get_or_insert_with(HashMap::new);
+            if m.len() > 512 {
+                m.clear();
+            }
+            // Earliest sighting wins; never moved later by re-enumeration noise.
+            m.entry(id.to_uppercase()).or_insert_with(crate::win::tick_ms);
+        }
         let _ = ctx.tx.send(Event::Enumerated { usb_root: cfg::usb_root(&id), instance: id.clone() });
     }
     if !shared.armed.load(Acquire) {

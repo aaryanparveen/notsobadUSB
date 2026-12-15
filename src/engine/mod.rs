@@ -605,14 +605,15 @@ impl Engine {
         if held.is_empty() {
             return;
         }
-        let mut code = 0;
-        for (_, upper) in &held {
-            code = self.shared.hold_keyboard(upper.clone());
-        }
+        // Deadline before the held count (see watch.rs): no instant 'cap reached'.
         let lock = self.shared.cfg.lock_ms.load(Relaxed) as u64;
         if let Some(started) = self.shared.block_for(lock, BlockReason::NewKeyboard) {
             let until = self.shared.block_until.load(Acquire);
             self.send(if started { Event::BlockStart { reason: BlockReason::NewKeyboard, until } } else { Event::BlockExtended { reason: BlockReason::NewKeyboard, until } });
+        }
+        let mut code = 0;
+        for (_, upper) in &held {
+            code = self.shared.hold_keyboard(upper.clone());
         }
         self.send(Event::UnlockCode(code));
         for (inst, _) in held {
