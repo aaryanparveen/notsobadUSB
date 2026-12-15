@@ -151,7 +151,7 @@ pub struct App {
     /// Capture helpers' lines: their own bounded queue (see `engine::capture_queue`), filled by
     /// the helper-reader threads and drained a bounded amount per frame.
     cap_tx: crate::engine::CaptureTx,
-    cap_rx: Receiver<Stamped>,
+    cap_rx: crate::engine::CaptureRx,
     pub model: Model,
     pub gfx: Gfx,
     pub settings: Settings,
@@ -239,7 +239,7 @@ const HELPER_KINDS: [&str; 27] = [
     "CONTENTEND",
 ];
 
-fn capture_queue(ctx: &Context) -> (crate::engine::CaptureTx, Receiver<crate::engine::Stamped>) {
+fn capture_queue(ctx: &Context) -> (crate::engine::CaptureTx, crate::engine::CaptureRx) {
     let ctx = ctx.clone();
     crate::engine::capture_queue(
         crate::engine::CAPTURE_QUEUE,
@@ -1597,7 +1597,7 @@ mod helper_pump_tests {
     use super::*;
     use crate::engine::Event;
 
-    fn texts(rx: &Receiver<Stamped>) -> Vec<(String, String)> {
+    fn texts(rx: &crate::engine::CaptureRx) -> Vec<(String, String)> {
         rx.try_iter()
             .map(|s| match s.ev {
                 Event::Capture { kind, text, .. } => (kind, text),

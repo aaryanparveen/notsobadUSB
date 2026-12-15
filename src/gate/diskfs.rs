@@ -249,10 +249,10 @@ pub struct ExtractLimits {
 impl Default for ExtractLimits {
     fn default() -> Self {
         ExtractLimits {
-            max_file_bytes: u64::MAX,
-            max_total_bytes: u64::MAX,
-            max_files: usize::MAX,
-            max_read_bytes: u64::MAX / 4,
+            max_file_bytes: 64 << 20,
+            max_total_bytes: 512 << 20,
+            max_files: 2000,
+            max_read_bytes: 640 << 20,
         }
     }
 }

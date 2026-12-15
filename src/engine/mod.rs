@@ -292,9 +292,11 @@ pub struct Stamped {
     pub ev: Event,
 }
 
-/// How many capture lines may wait for the UI. Generous (a frame drains thousands), and with
-/// lines capped at 64 KiB by the reader, a bound on memory.
+/// How many capture lines may wait for the UI (a frame drains thousands).
 pub const CAPTURE_QUEUE: usize = 65_536;
+/// And how many bytes of them: lines may be long (a big packet), so the count alone is no
+/// bound on memory.
+pub const CAPTURE_QUEUE_BYTES: usize = 256 << 20;
 
 /// The sending side of the capture queue: helper-reader threads put each helper line on it as
 /// an `Event::Capture`, stamped. Never used from the UI thread (it drains the queue, so a full
@@ -303,6 +305,49 @@ pub const CAPTURE_QUEUE: usize = 65_536;
 pub struct CaptureTx {
     tx: SyncSender<Stamped>,
     wake: Arc<dyn Fn() + Send + Sync>,
+    /// Text bytes queued and not yet taken, and the most allowed.
+    bytes: Arc<std::sync::atomic::AtomicUsize>,
+    budget: usize,
+    /// The receiving side is gone.
+    closed: Arc<AtomicBool>,
+}
+
+/// The receiving side of the capture queue (the UI): taking a line frees its bytes.
+pub struct CaptureRx {
+    rx: Receiver<Stamped>,
+    bytes: Arc<std::sync::atomic::AtomicUsize>,
+    closed: Arc<AtomicBool>,
+}
+
+fn text_len(s: &Stamped) -> usize {
+    match &s.ev {
+        Event::Capture { text, .. } => text.len(),
+        _ => 0,
+    }
+}
+
+impl CaptureRx {
+    pub fn try_recv(&self) -> Result<Stamped, mpsc::TryRecvError> {
+        let s = self.rx.try_recv()?;
+        self.bytes.fetch_sub(text_len(&s), SeqCst);
+        Ok(s)
+    }
+
+    pub fn recv(&self) -> Result<Stamped, mpsc::RecvError> {
+        let s = self.rx.recv()?;
+        self.bytes.fetch_sub(text_len(&s), SeqCst);
+        Ok(s)
+    }
+
+    pub fn try_iter(&self) -> impl Iterator<Item = Stamped> + '_ {
+        std::iter::from_fn(move || self.try_recv().ok())
+    }
+}
+
+impl Drop for CaptureRx {
+    fn drop(&mut self) {
+        self.closed.store(true, SeqCst);
+    }
 }
 
 /// Why a capture line was not queued.
@@ -328,35 +373,72 @@ impl CaptureTx {
         }
     }
 
-    /// Queues a line, waiting for room (the helper's pipe waits with it). `false` once the UI
-    /// is gone.
+    /// Room for `n` more bytes (an empty queue always has room for one line).
+    fn fits(&self, n: usize) -> bool {
+        let q = self.bytes.load(SeqCst);
+        q == 0 || q + n <= self.budget
+    }
+
+    /// Queues a line, waiting for room in lines and bytes (the helper's pipe waits with it).
+    /// `false` once the UI is gone.
     pub fn send(&self, root: &str, kind: &str, text: &str) -> bool {
+        while !self.fits(text.len()) {
+            if self.closed.load(SeqCst) {
+                return false;
+            }
+            (self.wake)();
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        self.bytes.fetch_add(text.len(), SeqCst);
         let ok = self.tx.send(Self::stamped(root, kind, text)).is_ok();
+        if !ok {
+            self.bytes.fetch_sub(text.len(), SeqCst);
+        }
         (self.wake)();
         ok
     }
 
     /// Queues a line if there is room; a full queue drops it.
     pub fn try_send(&self, root: &str, kind: &str, text: &str) -> Result<(), CaptureFull> {
+        if self.closed.load(SeqCst) {
+            return Err(CaptureFull::Closed);
+        }
+        if !self.fits(text.len()) {
+            return Err(CaptureFull::Full);
+        }
+        self.bytes.fetch_add(text.len(), SeqCst);
         match self.tx.try_send(Self::stamped(root, kind, text)) {
             Ok(()) => {
                 (self.wake)();
                 Ok(())
             }
-            Err(TrySendError::Full(_)) => Err(CaptureFull::Full),
-            Err(TrySendError::Disconnected(_)) => Err(CaptureFull::Closed),
+            Err(e) => {
+                self.bytes.fetch_sub(text.len(), SeqCst);
+                Err(match e {
+                    TrySendError::Full(_) => CaptureFull::Full,
+                    TrySendError::Disconnected(_) => CaptureFull::Closed,
+                })
+            }
         }
     }
 }
 
 /// A bounded queue for capture lines (`bound` lines), separate from the engine channel; `wake`
 /// runs after each queued line (the UI repaints and drains it).
-pub fn capture_queue(
-    bound: usize,
-    wake: Arc<dyn Fn() + Send + Sync>,
-) -> (CaptureTx, Receiver<Stamped>) {
+pub fn capture_queue(bound: usize, wake: Arc<dyn Fn() + Send + Sync>) -> (CaptureTx, CaptureRx) {
     let (tx, rx) = mpsc::sync_channel(bound);
-    (CaptureTx { tx, wake }, rx)
+    let bytes = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let closed = Arc::new(AtomicBool::new(false));
+    (
+        CaptureTx {
+            tx,
+            wake,
+            bytes: bytes.clone(),
+            budget: CAPTURE_QUEUE_BYTES,
+            closed: closed.clone(),
+        },
+        CaptureRx { rx, bytes, closed },
+    )
 }
 
 /// Live tunables. All atomics so the UI can change them while armed.
@@ -1443,6 +1525,28 @@ mod tests {
 #[cfg(test)]
 mod capture_queue_tests {
     use super::*;
+
+    #[test]
+    fn the_capture_queue_is_bounded_in_bytes_too() {
+        let (mut tx, rx) = capture_queue(1000, Arc::new(|| {}));
+        tx.budget = 10;
+        assert_eq!(tx.try_send("dev", "PKT", "123456"), Ok(()));
+        assert_eq!(
+            tx.try_send("dev", "PKT", "123456"),
+            Err(CaptureFull::Full),
+            "over 10 bytes"
+        );
+        assert_eq!(tx.try_send("dev", "PKT", "1234"), Ok(()), "exactly 10");
+        let _ = rx.try_recv().unwrap();
+        assert_eq!(
+            tx.try_send("dev", "PKT", "123456"),
+            Ok(()),
+            "taking a line frees its bytes"
+        );
+        drop(rx);
+        assert_eq!(tx.try_send("dev", "PKT", "x"), Err(CaptureFull::Closed));
+        assert!(!tx.send("dev", "FILE", "x"));
+    }
 
     #[test]
     fn the_capture_queue_is_bounded_and_says_when_full() {

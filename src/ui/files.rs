@@ -352,10 +352,12 @@ pub fn tab(
     // Rebuilt when the listing changes, but at most once a second while it streams in (a
     // stick with millions of entries would otherwise rebuild every frame).
     let stale = v.index.as_ref().is_none_or(|i| i.key != key);
-    let fresh_enough = v
-        .index
-        .as_ref()
-        .is_some_and(|i| i.key.2 == vol && i.built.elapsed() < std::time::Duration::from_secs(1));
+    // Reused only while the listing grows, so every index it holds is still in range.
+    let fresh_enough = v.index.as_ref().is_some_and(|i| {
+        i.key.2 == vol
+            && files.len() >= i.key.1
+            && i.built.elapsed() < std::time::Duration::from_secs(1)
+    });
     if stale && !fresh_enough {
         let mut ix = build(files, vol);
         ix.key = key;
