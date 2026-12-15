@@ -205,6 +205,32 @@ fn scan_root() -> Result<PathBuf, String> {
     Ok(d)
 }
 
+/// Scan folders a crashed capture left behind (a live scan takes minutes at most), here and in
+/// the folder older builds used.
+pub fn remove_stale_copies() {
+    let roots = [
+        crate::win::program_data().join("notsobadUSB-scan"),
+        crate::win::program_data().join("notsobadUSB-sandbox"),
+    ];
+    for base in roots {
+        for e in std::fs::read_dir(&base).into_iter().flatten().flatten() {
+            let name = e.file_name().to_string_lossy().to_string();
+            let old = e
+                .metadata()
+                .and_then(|m| m.modified())
+                .ok()
+                .and_then(|t| t.elapsed().ok())
+                .is_some_and(|age| age.as_secs() > 1800);
+            if old && (name.starts_with("scan-") || name.ends_with(".part")) {
+                let p = e.path();
+                let _ = std::fs::remove_dir_all(&p).or_else(|_| std::fs::remove_file(&p));
+            }
+        }
+        // Gone once empty (remove_dir refuses a folder with anything in it).
+        let _ = std::fs::remove_dir(&base);
+    }
+}
+
 fn random_hex() -> String {
     use windows_sys::Win32::Security::Cryptography::{
         BCRYPT_USE_SYSTEM_PREFERRED_RNG, BCryptGenRandom,

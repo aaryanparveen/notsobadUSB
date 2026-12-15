@@ -445,10 +445,56 @@ pub fn restore_verified(log: Log) -> Result<(), String> {
     Ok(())
 }
 
+/// The sandbox moved to its own branch. A run of an older build that crashed may have left its
+/// record and the one exception it adds (its usbipd stub's instance in AllowInstanceIDs, or
+/// the stub's hardware ID an early version put in AllowDeviceIDs): both are taken out here,
+/// and the records deleted. A VM it left (named nsbu-...) is only reported; Hyper-V Manager
+/// removes it. The caller holds the gate lock.
+pub(super) fn retire_sandbox(log: Log) {
+    const RECORD: &str = r"SOFTWARE\notsobadUSB\Gate\Sandbox";
+    const STUB_ID: &str = r"USB\VID_80EE&PID_CAFE";
+    let Some(root) = reg::open(RECORD, false) else {
+        return;
+    };
+    let mut stubs: Vec<String> = Vec::new();
+    for k in root.subkeys() {
+        if let Some(r) = reg::open(&format!(r"{RECORD}\{k}"), false) {
+            if let Some(s) = r.sz("Stub") {
+                stubs.push(s);
+            }
+            if let Some(vm) = r.sz("Vm").filter(|v| !v.is_empty()) {
+                log(&format!(
+                    "an old sandbox run left the VM {vm}; remove it in Hyper-V Manager"
+                ));
+            }
+        }
+    }
+    drop(root);
+    let mut changed = false;
+    if !stubs.is_empty() {
+        changed |= remove_allows(&stubs).is_ok();
+    }
+    let ids_path = list_path("AllowDeviceIDs");
+    if reg::read_list(&ids_path)
+        .iter()
+        .any(|i| i.eq_ignore_ascii_case(STUB_ID))
+    {
+        changed |= reg::remove_from_list(&ids_path, &[STUB_ID.to_string()]).is_ok();
+    }
+    if changed {
+        sync(log);
+    }
+    if reg::delete_tree(RECORD) {
+        log("removed an old sandbox run's records and its gate exception");
+    }
+}
+
 /// Finishes an interrupted transition. Called at the start of every privileged operation.
 pub fn recover(log: Log) -> Result<(), String> {
     restore_write_protect(log);
     super::capture::recover(log);
+    super::defender::remove_stale_copies();
+    retire_sandbox(log);
     match phase() {
         Phase::Enabling | Phase::Disabling => {
             log("finishing an interrupted gate change: restoring the previous policy");

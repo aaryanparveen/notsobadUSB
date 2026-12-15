@@ -514,6 +514,8 @@ unsafe extern "system" fn service_main(_argc: u32, _argv: *mut windows_sys::core
                 let l = super::lock(500);
                 if !l.busy() {
                     super::capture::recover(&mut log);
+                    super::defender::remove_stale_copies();
+                    super::policy::retire_sandbox(&mut log);
                 }
             }
         }
@@ -543,6 +545,8 @@ unsafe extern "system" fn service_main(_argc: u32, _argv: *mut windows_sys::core
 fn records_exist() -> bool {
     super::reg::open(super::reg::PRIVATE_ROOTS[0], false)
         .is_some_and(|k| !k.subkeys().is_empty() || k.sz("Instance").is_some())
+        // An old build's sandbox run (policy::recover retires it).
+        || super::reg::exists(r"SOFTWARE\notsobadUSB\Gate\Sandbox")
 }
 
 fn delete_self() {
