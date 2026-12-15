@@ -60,6 +60,19 @@ fn generic(s: &Option<String>) -> bool {
     }
 }
 
+/// Loose vendor match: any shared word of 3+ letters ("Logitech" vs "Logitech USA").
+fn claims_match(owner: &str, claim: &str) -> bool {
+    let words = |s: &str| -> Vec<String> {
+        s.to_lowercase()
+            .split(|c: char| !c.is_alphanumeric())
+            .filter(|w| w.len() >= 3 && !matches!(*w, "inc" | "ltd" | "corp" | "co" | "the" | "technology" | "electronics" | "computer"))
+            .map(str::to_string)
+            .collect()
+    };
+    let o = words(owner);
+    o.is_empty() || o.iter().any(|w| claim.to_lowercase().contains(w.as_str())) || owner.starts_with("Vendor ")
+}
+
 pub fn assess(r: &DeviceReport, b: &Behaviour) -> Risk {
     let mut reasons: Vec<Reason> = Vec::new();
     let mut add = |w: i32, t: String| reasons.push(Reason { weight: w, text: t });
@@ -142,8 +155,20 @@ pub fn assess(r: &DeviceReport, b: &Behaviour) -> Risk {
         add(50, format!("Typed faster than a human can{ms}"));
     }
 
+    // Identity claims that contradict the VID's registered owner.
+    if let (Some(owner), Some(claim)) = (r.vid.and_then(super::ids::vendor_name), r.claimed_manufacturer.as_deref()) {
+        if !claims_match(owner, claim) {
+            add(10, format!("Claims to be made by \"{claim}\" but its vendor ID belongs to {owner}"));
+        }
+    }
+    if r.error.is_some() {
+        add(60, "Its descriptor data crashed the parser: treated as hostile".into());
+    }
+
     let score: i32 = reasons.iter().map(|r| r.weight).sum();
-    let level = if !r.present && r.usb.is_none() && r.nodes.is_empty() {
+    let level = if r.error.is_some() {
+        Level::Danger
+    } else if !r.present && r.usb.is_none() && r.nodes.is_empty() {
         Level::Unknown
     } else if score >= 60 {
         Level::Danger

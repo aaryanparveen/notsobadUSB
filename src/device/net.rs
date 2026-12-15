@@ -40,6 +40,7 @@ pub fn read(instance: &str) -> Option<NetInfo> {
     let guid = cfg::devnode_reg_string(dn, true, "NetCfgInstanceId")?;
     let mut size = 32 * 1024u32;
     let mut buf: Vec<u64> = Vec::new();
+    let mut ok = false;
     for _ in 0..3 {
         buf = vec![0u64; size as usize / 8 + 1];
         let r = unsafe {
@@ -52,16 +53,24 @@ pub fn read(instance: &str) -> Option<NetInfo> {
             )
         };
         if r == 0 {
+            ok = true;
             break;
         }
         if r != 111 {
             return None; // not ERROR_BUFFER_OVERFLOW
         }
     }
+    if !ok {
+        return None; // never filled: do not walk a zeroed buffer
+    }
     let mut p = buf.as_ptr() as *const IP_ADAPTER_ADDRESSES_LH;
     while !p.is_null() {
         let a = unsafe { &*p };
-        let name = unsafe { std::ffi::CStr::from_ptr(a.AdapterName as *const i8) }.to_string_lossy().to_string();
+        let name = if a.AdapterName.is_null() {
+            String::new()
+        } else {
+            unsafe { std::ffi::CStr::from_ptr(a.AdapterName as *const i8) }.to_string_lossy().to_string()
+        };
         if name.eq_ignore_ascii_case(&guid) {
             let mac = a.PhysicalAddress[..(a.PhysicalAddressLength as usize).min(8)]
                 .iter()

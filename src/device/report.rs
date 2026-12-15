@@ -47,8 +47,13 @@ pub struct Node {
 pub struct DeviceReport {
     pub instance: String,
     pub present: bool,
+    /// Best display name. Device-claimed when the device supplied one (see `claimed_*`).
     pub title: String,
+    /// Vendor registered for the VID in our offline table (authoritative), if known.
     pub vendor_label: String,
+    /// What the device says about itself (iManufacturer / iProduct). Never authoritative.
+    pub claimed_manufacturer: Option<String>,
+    pub claimed_product: Option<String>,
     pub vid: Option<u16>,
     pub pid: Option<u16>,
     pub rev: Option<u16>,
@@ -176,9 +181,16 @@ pub fn inspect(instance: &str, behaviour: &super::risk::Behaviour) -> DeviceRepo
     match std::panic::catch_unwind(move || inspect_inner(&inst, &b)) {
         Ok(r) => r,
         Err(_) => {
+            // Fail closed: a device whose data crashes the parser is treated as hostile.
             let (vid, pid, rev) = parse_ids(instance);
             let mut r = empty(instance, vid, pid, rev);
+            r.present = true;
+            r.attack_match = match (vid, pid) {
+                (Some(v), Some(p)) => ids::attack_match(v, p),
+                _ => None,
+            };
             r.error = Some("inspection aborted: the device returned data the parser rejected".into());
+            r.risk = super::risk::assess(&r, behaviour);
             r
         }
     }
@@ -190,6 +202,8 @@ fn empty(instance: &str, vid: Option<u16>, pid: Option<u16>, rev: Option<u16>) -
         present: false,
         title: instance.to_string(),
         vendor_label: String::new(),
+        claimed_manufacturer: None,
+        claimed_product: None,
         vid,
         pid,
         rev,
@@ -268,21 +282,16 @@ fn inspect_inner(instance: &str, behaviour: &super::risk::Behaviour) -> DeviceRe
     r.serial = r.usb.as_ref().and_then(|u| u.serial.clone()).or_else(|| {
         r.serial_is_unique.then(|| instance.rsplit('\\').next().unwrap_or("").to_string())
     });
-    let bus_desc = cfg::prop_str(dn, &DEVPKEY_Device_BusReportedDeviceDesc);
+    // Bus-reported description is the product string Windows cached at enumeration.
+    let bus_desc = cfg::prop_str(dn, &DEVPKEY_Device_BusReportedDeviceDesc).map(|s| crate::win::sanitize(&s));
+    r.claimed_manufacturer = r.usb.as_ref().and_then(|u| u.manufacturer.clone());
+    r.claimed_product = r.usb.as_ref().and_then(|u| u.product.clone()).or(bus_desc);
     r.title = r
-        .usb
-        .as_ref()
-        .and_then(|u| u.product.clone())
-        .or(bus_desc)
-        .or_else(|| root.map(|n| n.description.clone()))
+        .claimed_product
+        .clone()
+        .or_else(|| root.map(|n| crate::win::sanitize(&n.description)))
         .unwrap_or_else(|| instance.to_string());
-    let vendor_db = vid.and_then(ids::vendor_name);
-    r.vendor_label = r
-        .usb
-        .as_ref()
-        .and_then(|u| u.manufacturer.clone())
-        .or_else(|| vendor_db.map(str::to_string))
-        .unwrap_or_else(|| "Unknown vendor".into());
+    r.vendor_label = vid.and_then(ids::vendor_name).map(str::to_string).unwrap_or_else(|| "Unregistered vendor ID".into());
     r.attack_match = match (vid, pid) {
         (Some(v), Some(p)) => ids::attack_match(v, p),
         _ => None,

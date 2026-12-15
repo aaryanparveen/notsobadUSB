@@ -1,6 +1,7 @@
 //! Storage and volume metadata. HARD RULE: nothing here opens or reads a file on the
-//! device. Disk handles are opened with zero access (property/geometry/layout queries),
-//! volumes are only asked for their label, filesystem, serial and free space.
+//! device, and nothing here causes a filesystem to be mounted. Disk handles are opened
+//! with zero access (property/geometry/layout queries); label/FS/free-space queries are
+//! only made for volumes Windows has already mounted (they would trigger a mount).
 
 use windows_sys::Win32::Storage::FileSystem::{
     FindFirstVolumeW, FindNextVolumeW, FindVolumeClose, GetDiskFreeSpaceExW, GetVolumeInformationW,
@@ -95,7 +96,7 @@ fn cstr_at(b: &[u8], off: u32) -> Option<String> {
         return None;
     }
     let end = b[off..].iter().position(|&c| c == 0).map(|e| off + e).unwrap_or(b.len());
-    let s = String::from_utf8_lossy(&b[off..end]).trim().to_string();
+    let s = crate::win::sanitize(&String::from_utf8_lossy(&b[off..end]));
     (!s.is_empty()).then_some(s)
 }
 
@@ -256,6 +257,11 @@ fn volume_info(guid_path: &str) -> VolumeInfo {
     let mut ret = 0u32;
     if unsafe { GetVolumePathNamesForVolumeNameW(w.as_ptr(), paths.as_mut_ptr(), paths.len() as u32, &mut ret) } != 0 {
         v.mount_points = multi_sz(&paths[..(ret as usize).min(paths.len())]);
+    }
+    // GetVolumeInformationW / GetDiskFreeSpaceExW open the root directory, which makes
+    // Windows mount the filesystem. Only ask volumes Windows has already mounted.
+    if v.mount_points.is_empty() {
+        return v;
     }
     let mut label = [0u16; 261];
     let mut fs = [0u16; 261];

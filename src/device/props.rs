@@ -241,8 +241,8 @@ pub fn format(k: &DEVPROPKEY, v: &PropValue) -> String {
 
 pub fn format_value(v: &PropValue) -> String {
     match v {
-        PropValue::Str(s) => s.clone(),
-        PropValue::StrList(l) => l.join("\n"),
+        PropValue::Str(s) => crate::win::sanitize(s),
+        PropValue::StrList(l) => l.iter().map(|s| crate::win::sanitize(s)).collect::<Vec<_>>().join("\n"),
         PropValue::U8(x) => format!("{x}"),
         PropValue::I16(x) => format!("{x}"),
         PropValue::U16(x) => format!("{x} (0x{x:04X})"),

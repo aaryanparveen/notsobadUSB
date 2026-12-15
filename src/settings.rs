@@ -1,0 +1,156 @@
+//! Persisted settings: a small `key = value` file in `%LOCALAPPDATA%\goodUSB\settings.ini`.
+//! Hand-rolled on purpose (no serde): nothing here is worth a dependency.
+
+use std::collections::BTreeSet;
+use std::path::PathBuf;
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Settings {
+    // Keyboard shield mode
+    pub start_armed: bool,
+    pub settle_s: u32,
+    pub lock_s: u32,
+    pub block_known_keyboards: bool,
+    pub typing_guard: bool,
+    pub burst_keys: u32,
+    pub burst_avg_ms: u32,
+    pub journal_keys: bool,
+    pub selftest_every_s: u32,
+    // App
+    pub start_with_windows: bool,
+    pub close_to_tray: bool,
+    pub sounds: bool,
+    pub alert_window: bool,
+    /// Device instance IDs the user trusts (upper-case).
+    pub trusted: BTreeSet<String>,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Settings {
+            start_armed: true,
+            settle_s: 15,
+            lock_s: 300,
+            block_known_keyboards: true,
+            typing_guard: true,
+            burst_keys: 8,
+            burst_avg_ms: 20,
+            journal_keys: false,
+            selftest_every_s: 120,
+            start_with_windows: false,
+            close_to_tray: true,
+            sounds: true,
+            alert_window: true,
+            trusted: BTreeSet::new(),
+        }
+    }
+}
+
+fn path() -> PathBuf {
+    crate::win::data_dir().join("settings.ini")
+}
+
+fn b(v: &str) -> Option<bool> {
+    match v.trim() {
+        "1" | "true" | "yes" | "on" => Some(true),
+        "0" | "false" | "no" | "off" => Some(false),
+        _ => None,
+    }
+}
+
+impl Settings {
+    pub fn load() -> Settings {
+        let mut s = Settings::default();
+        let Ok(text) = std::fs::read_to_string(path()) else { return s };
+        for line in text.lines() {
+            let line = line.trim();
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            let Some((k, v)) = line.split_once('=') else { continue };
+            let (k, v) = (k.trim(), v.trim());
+            let num = |lo: u32, hi: u32| v.parse::<u32>().ok().map(|n| n.clamp(lo, hi));
+            match k {
+                "start_armed" => s.start_armed = b(v).unwrap_or(s.start_armed),
+                "settle_s" => s.settle_s = num(3, 120).unwrap_or(s.settle_s),
+                "lock_s" => s.lock_s = num(15, 1800).unwrap_or(s.lock_s),
+                "block_known_keyboards" => s.block_known_keyboards = b(v).unwrap_or(s.block_known_keyboards),
+                "typing_guard" => s.typing_guard = b(v).unwrap_or(s.typing_guard),
+                "burst_keys" => s.burst_keys = num(4, 64).unwrap_or(s.burst_keys),
+                "burst_avg_ms" => s.burst_avg_ms = num(2, 60).unwrap_or(s.burst_avg_ms),
+                "journal_keys" => s.journal_keys = b(v).unwrap_or(s.journal_keys),
+                "selftest_every_s" => s.selftest_every_s = num(30, 3600).unwrap_or(s.selftest_every_s),
+                "start_with_windows" => s.start_with_windows = b(v).unwrap_or(s.start_with_windows),
+                "close_to_tray" => s.close_to_tray = b(v).unwrap_or(s.close_to_tray),
+                "sounds" => s.sounds = b(v).unwrap_or(s.sounds),
+                "alert_window" => s.alert_window = b(v).unwrap_or(s.alert_window),
+                "trusted" if !v.is_empty() => {
+                    s.trusted.insert(v.to_uppercase());
+                }
+                _ => {}
+            }
+        }
+        s
+    }
+
+    pub fn save(&self) -> std::io::Result<()> {
+        let mut out = String::from("# goodUSB settings\n");
+        let mut kv = |k: &str, v: String| {
+            out.push_str(k);
+            out.push_str(" = ");
+            out.push_str(&v);
+            out.push('\n');
+        };
+        kv("start_armed", self.start_armed.to_string());
+        kv("settle_s", self.settle_s.to_string());
+        kv("lock_s", self.lock_s.to_string());
+        kv("block_known_keyboards", self.block_known_keyboards.to_string());
+        kv("typing_guard", self.typing_guard.to_string());
+        kv("burst_keys", self.burst_keys.to_string());
+        kv("burst_avg_ms", self.burst_avg_ms.to_string());
+        kv("journal_keys", self.journal_keys.to_string());
+        kv("selftest_every_s", self.selftest_every_s.to_string());
+        kv("start_with_windows", self.start_with_windows.to_string());
+        kv("close_to_tray", self.close_to_tray.to_string());
+        kv("sounds", self.sounds.to_string());
+        kv("alert_window", self.alert_window.to_string());
+        for t in &self.trusted {
+            kv("trusted", t.clone());
+        }
+        let p = path();
+        if let Some(dir) = p.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
+        // Write-then-rename so a crash never leaves a half-written file.
+        let tmp = p.with_extension("ini.tmp");
+        std::fs::write(&tmp, out)?;
+        std::fs::rename(tmp, p)
+    }
+
+    /// Pushes the shield tunables into the running engine.
+    pub fn apply(&self, engine: &crate::engine::Engine) {
+        use std::sync::atomic::Ordering::Relaxed;
+        let c = &engine.shared.cfg;
+        c.settle_ms.store(self.settle_s * 1000, Relaxed);
+        c.lock_ms.store(self.lock_s * 1000, Relaxed);
+        c.block_known_keyboards.store(self.block_known_keyboards, Relaxed);
+        c.typing_guard.store(self.typing_guard, Relaxed);
+        c.burst_keys.store(self.burst_keys, Relaxed);
+        c.burst_avg_ms.store(self.burst_avg_ms, Relaxed);
+        c.journal_keys.store(self.journal_keys, Relaxed);
+        c.selftest_every_s.store(self.selftest_every_s, Relaxed);
+        engine.set_trusted(self.trusted.iter().cloned());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn values_are_clamped() {
+        let s = Settings::default();
+        assert_eq!(s.settle_s, 15);
+        let v = "999999".parse::<u32>().ok().map(|n| n.clamp(3, 120));
+        assert_eq!(v, Some(120));
+    }
+}

@@ -78,8 +78,8 @@ fn hid_string(h: &Handle, f: unsafe extern "system" fn(windows_sys::Win32::Found
     // Buffers of 4096 bytes or more are rejected with ERROR_INVALID_PARAMETER; 254 covers any USB string.
     let mut buf = [0u16; 127];
     let ok = unsafe { f(h.0, buf.as_mut_ptr() as *mut _, (buf.len() * 2) as u32) };
-    let s = from_wide(&buf);
-    (ok && !s.trim().is_empty()).then(|| s.trim().to_string())
+    let s = crate::win::sanitize(&from_wide(&buf));
+    (ok && !s.is_empty()).then_some(s)
 }
 
 pub fn read_path(instance: &str, path: &str) -> Option<HidInfo> {

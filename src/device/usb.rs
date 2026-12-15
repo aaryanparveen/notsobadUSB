@@ -320,7 +320,20 @@ fn descriptor(hub: &Handle, port: u32, request_type: u8, dtype: u8, index: u8, w
 }
 
 fn string(hub: &Handle, port: u32, index: u8, lang: u16) -> Option<String> {
-    let d = descriptor(hub, port, 0x80, DT_STRING, index, lang, 255).ok()?;
+    // ERROR_GEN_FAILURE (31) is what a device in selective suspend (or a STALL) returns;
+    // retry briefly while it wakes. 433 = device gone, 1167 = not connected.
+    let mut d = Err(0);
+    for delay in [0u64, 100, 250] {
+        if delay > 0 {
+            std::thread::sleep(std::time::Duration::from_millis(delay));
+        }
+        d = descriptor(hub, port, 0x80, DT_STRING, index, lang, 255);
+        match d {
+            Err(31) => continue,
+            _ => break,
+        }
+    }
+    let d = d.ok()?;
     if d.len() < 2 || d[1] != DT_STRING {
         return None;
     }
@@ -329,7 +342,16 @@ fn string(hub: &Handle, port: u32, index: u8, lang: u16) -> Option<String> {
         return None;
     }
     let units: Vec<u16> = d.get(2..len).unwrap_or(&[]).chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
-    Some(String::from_utf16_lossy(&units).trim_end_matches('\0').to_string())
+    Some(crate::win::sanitize(&String::from_utf16_lossy(&units)))
+}
+
+fn driver_key_name(hub: &Handle, port: u32) -> Option<String> {
+    let mut dk = vec![0u8; 4 + 4 + 512];
+    dk[0..4].copy_from_slice(&port.to_le_bytes());
+    let n = ioctl_inplace(hub, IOCTL_USB_GET_NODE_CONNECTION_DRIVERKEY_NAME, &mut dk).ok()?;
+    let units: Vec<u16> = dk.get(8..n.max(8).min(dk.len())).unwrap_or(&[]).chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
+    let s = crate::win::from_wide(&units);
+    (!s.is_empty()).then_some(s)
 }
 
 fn hub_and_port(device_instance: &str) -> Option<(String, u32)> {
@@ -346,6 +368,16 @@ pub fn read(device_instance: &str) -> Option<UsbInfo> {
     let (hub_path, port) = hub_and_port(device_instance)?;
     let hub = open_device(&hub_path)?;
     let mut errors = Vec::new();
+
+    // The port could now hold a different device than the one we looked up (unplug and
+    // swap between calls). The hub's driver key for the port must match the devnode's.
+    let expected_driver = cfg::locate(device_instance, false)
+        .and_then(|dn| cfg::prop_str(dn, &windows_sys::Win32::Devices::Properties::DEVPKEY_Device_Driver));
+    if let (Some(want), Some(got)) = (expected_driver.as_deref(), driver_key_name(&hub, port).as_deref()) {
+        if !want.eq_ignore_ascii_case(got) {
+            return None;
+        }
+    }
 
     // Connection info: device descriptor, speed, address, open pipes.
     let mut ci = vec![0u8; 35 + 30 * 11];
@@ -481,12 +513,7 @@ pub fn read(device_instance: &str) -> Option<UsbInfo> {
     }
 
     // Driver key name and port connector properties.
-    let mut dk = vec![0u8; 4 + 4 + 512];
-    dk[0..4].copy_from_slice(&port.to_le_bytes());
-    let driver_key = ioctl_inplace(&hub, IOCTL_USB_GET_NODE_CONNECTION_DRIVERKEY_NAME, &mut dk).ok().map(|n| {
-        let units: Vec<u16> = dk.get(8..n.max(8).min(dk.len())).unwrap_or(&[]).chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
-        crate::win::from_wide(&units)
-    });
+    let driver_key = driver_key_name(&hub, port);
     let mut pp = vec![0u8; 16 + 512];
     pp[0..4].copy_from_slice(&port.to_le_bytes());
     let port_props = ioctl_inplace(&hub, IOCTL_USB_GET_PORT_CONNECTOR_PROPERTIES, &mut pp).ok().map(|_| le32(&pp, 8));

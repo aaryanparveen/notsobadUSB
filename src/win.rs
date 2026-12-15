@@ -5,6 +5,39 @@ use std::os::windows::ffi::{OsStrExt, OsStringExt};
 
 use windows_sys::core::GUID;
 
+/// Makes a device-supplied string safe to display: drops control characters and Unicode
+/// bidi overrides/isolates/marks (an RTLO in a product name can make text read backwards),
+/// collapses whitespace and caps the length.
+pub fn sanitize(s: &str) -> String {
+    let mut out = String::with_capacity(s.len().min(256));
+    let mut last_space = false;
+    for c in s.chars() {
+        let bidi = matches!(c, '\u{200E}' | '\u{200F}' | '\u{061C}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}');
+        let invisible = matches!(c, '\u{200B}'..='\u{200D}' | '\u{FEFF}' | '\u{00AD}');
+        if c.is_control() || bidi || invisible {
+            if !last_space && !out.is_empty() {
+                out.push(' ');
+                last_space = true;
+            }
+            continue;
+        }
+        if c.is_whitespace() {
+            if !last_space && !out.is_empty() {
+                out.push(' ');
+                last_space = true;
+            }
+            continue;
+        }
+        last_space = false;
+        out.push(c);
+        if out.len() > 240 {
+            out.push('…');
+            break;
+        }
+    }
+    out.trim_end().to_string()
+}
+
 /// Null-terminated UTF-16 copy of `s`.
 pub fn wide(s: &str) -> Vec<u16> {
     std::ffi::OsStr::new(s).encode_wide().chain(Some(0)).collect()
@@ -247,4 +280,15 @@ pub fn human_bytes(n: u64) -> String {
         i += 1;
     }
     if i == 0 { format!("{n} B") } else { format!("{v:.2} {}", U[i]) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn sanitize_strips_rtlo_and_controls() {
+        assert_eq!(sanitize("invoice\u{202E}fdp.exe"), "invoice fdp.exe");
+        assert_eq!(sanitize("a\u{0}b\n\tc"), "a b c");
+        assert_eq!(sanitize("  Logitech  "), "Logitech");
+    }
 }
