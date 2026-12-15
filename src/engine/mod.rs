@@ -9,6 +9,10 @@
 //!   reaches the UI, so the shield reacts in microseconds.
 //! - **bus**: single consumer of all events. Writes the journal, tracks block windows,
 //!   runs periodic hook self-tests and forwards events to the UI.
+//!
+//! The engine channel is unbounded on purpose: the hook callback must never block, and the
+//! shield's events must never be dropped. Lines from capture helpers (a device's own output,
+//! as fast as it can send it) do not use it: they go to the UI on a bounded [`capture_queue`].
 
 pub mod bus;
 pub mod hook;
@@ -17,7 +21,7 @@ pub mod watch;
 
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::*};
-use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::mpsc::{self, Receiver, Sender, SyncSender, TrySendError};
 use std::sync::{Arc, Mutex, RwLock};
 
 use crate::win::tick_ms;
@@ -286,6 +290,73 @@ pub struct Stamped {
     pub stamp: String,
     pub tick: u64,
     pub ev: Event,
+}
+
+/// How many capture lines may wait for the UI. Generous (a frame drains thousands), and with
+/// lines capped at 64 KiB by the reader, a bound on memory.
+pub const CAPTURE_QUEUE: usize = 8192;
+
+/// The sending side of the capture queue: helper-reader threads put each helper line on it as
+/// an `Event::Capture`, stamped. Never used from the UI thread (it drains the queue, so a full
+/// queue would wait for itself).
+#[derive(Clone)]
+pub struct CaptureTx {
+    tx: SyncSender<Stamped>,
+    wake: Arc<dyn Fn() + Send + Sync>,
+}
+
+/// Why a capture line was not queued.
+#[derive(Debug, PartialEq, Eq)]
+pub enum CaptureFull {
+    /// The queue is full (the line is dropped; count it).
+    Full,
+    /// The UI is gone.
+    Closed,
+}
+
+impl CaptureTx {
+    fn stamped(root: &str, kind: &str, text: &str) -> Stamped {
+        Stamped {
+            clock: crate::win::local_clock(),
+            stamp: crate::win::local_timestamp(),
+            tick: tick_ms(),
+            ev: Event::Capture {
+                root: root.to_string(),
+                kind: kind.to_string(),
+                text: text.to_string(),
+            },
+        }
+    }
+
+    /// Queues a line, waiting for room (the helper's pipe waits with it). `false` once the UI
+    /// is gone.
+    pub fn send(&self, root: &str, kind: &str, text: &str) -> bool {
+        let ok = self.tx.send(Self::stamped(root, kind, text)).is_ok();
+        (self.wake)();
+        ok
+    }
+
+    /// Queues a line if there is room; a full queue drops it.
+    pub fn try_send(&self, root: &str, kind: &str, text: &str) -> Result<(), CaptureFull> {
+        match self.tx.try_send(Self::stamped(root, kind, text)) {
+            Ok(()) => {
+                (self.wake)();
+                Ok(())
+            }
+            Err(TrySendError::Full(_)) => Err(CaptureFull::Full),
+            Err(TrySendError::Disconnected(_)) => Err(CaptureFull::Closed),
+        }
+    }
+}
+
+/// A bounded queue for capture lines (`bound` lines), separate from the engine channel; `wake`
+/// runs after each queued line (the UI repaints and drains it).
+pub fn capture_queue(
+    bound: usize,
+    wake: Arc<dyn Fn() + Send + Sync>,
+) -> (CaptureTx, Receiver<Stamped>) {
+    let (tx, rx) = mpsc::sync_channel(bound);
+    (CaptureTx { tx, wake }, rx)
 }
 
 /// Live tunables. All atomics so the UI can change them while armed.
@@ -1334,5 +1405,47 @@ mod tests {
         assert!(s.unhold_keyboard("USB\\B"));
         assert_eq!(s.unlock_code.load(Acquire), 0);
         assert!(!s.blocking() || s.block_until.load(Acquire) > tick_ms());
+    }
+}
+
+#[cfg(test)]
+mod capture_queue_tests {
+    use super::*;
+
+    #[test]
+    fn the_capture_queue_is_bounded_and_says_when_full() {
+        let woken = Arc::new(AtomicU32::new(0));
+        let w = woken.clone();
+        let (tx, rx) = capture_queue(
+            3,
+            Arc::new(move || {
+                w.fetch_add(1, Relaxed);
+            }),
+        );
+        for i in 0..3 {
+            assert_eq!(tx.try_send("dev", "PKT", &i.to_string()), Ok(()));
+        }
+        assert_eq!(tx.try_send("dev", "PKT", "x"), Err(CaptureFull::Full));
+        assert_eq!(woken.load(Relaxed), 3);
+        // A waiting sender goes on once the UI takes a line.
+        let t = {
+            let tx = tx.clone();
+            std::thread::spawn(move || tx.send("dev", "FILE", "late"))
+        };
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        let first = rx.recv().unwrap();
+        assert!(matches!(first.ev, Event::Capture { ref text, .. } if text == "0"));
+        assert!(t.join().unwrap());
+        let rest: Vec<String> = rx
+            .try_iter()
+            .map(|s| match s.ev {
+                Event::Capture { text, .. } => text,
+                _ => unreachable!(),
+            })
+            .collect();
+        assert_eq!(rest, vec!["1", "2", "late"]);
+        drop(rx);
+        assert_eq!(tx.try_send("dev", "PKT", "x"), Err(CaptureFull::Closed));
+        assert!(!tx.send("dev", "END", ""));
     }
 }

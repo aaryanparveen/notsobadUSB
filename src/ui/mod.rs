@@ -107,6 +107,10 @@ pub struct App {
     /// `None` in the dev modes (`--demo`, `--shot`): no hook, no watcher, no journal.
     pub engine: Option<Engine>,
     rx: Receiver<Stamped>,
+    /// Capture helpers' lines: their own bounded queue (see `engine::capture_queue`), filled by
+    /// the helper-reader threads and drained a bounded amount per frame.
+    cap_tx: crate::engine::CaptureTx,
+    cap_rx: Receiver<Stamped>,
     pub model: Model,
     pub gfx: Gfx,
     pub settings: Settings,
@@ -151,6 +155,131 @@ pub struct App {
     pub dev: Option<shot::Dev>,
 }
 
+/// Most capture lines folded into the model per frame (the rest wait for the next one).
+const MAX_CAPTURE_LINES_PER_FRAME: usize = 20_000;
+/// Longest helper line taken; a longer one is dropped and counted (a FILE or VMETA line is a
+/// few hundred bytes, a packet at most about 8 KiB).
+const MAX_HELPER_LINE: usize = 64 * 1024;
+/// The helper line kinds the app takes.
+const HELPER_KINDS: [&str; 22] = [
+    "STATUS", "KEY", "MOUSE", "RAW", "DONE", "ERROR", "PKT", "DISK", "VOL", "FILE", "NOTE",
+    "INCOMPLETE", "NET", "SERIAL", "KMSG", "ATTACHED", "AV", "AVDONE", "AVOK", "AVSKIP", "VMETA",
+    "GAP",
+];
+
+fn capture_queue(
+    ctx: &Context,
+) -> (
+    crate::engine::CaptureTx,
+    Receiver<crate::engine::Stamped>,
+) {
+    let ctx = ctx.clone();
+    crate::engine::capture_queue(
+        crate::engine::CAPTURE_QUEUE,
+        std::sync::Arc::new(move || ctx.request_repaint()),
+    )
+}
+
+/// One line of at most `max` bytes (its "\n" or "\r\n" removed) into `buf`: `Ok(None)` at the
+/// end, `Ok(Some(true))` when the line was longer (the rest of it is read and dropped).
+fn read_line_capped(
+    r: &mut impl std::io::BufRead,
+    buf: &mut Vec<u8>,
+    max: usize,
+) -> std::io::Result<Option<bool>> {
+    buf.clear();
+    let mut long = false;
+    let mut any = false;
+    loop {
+        let avail = match r.fill_buf() {
+            Ok(b) => b,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e),
+        };
+        if avail.is_empty() {
+            return Ok(any.then_some(long));
+        }
+        any = true;
+        let (take, end) = match avail.iter().position(|&b| b == b'\n') {
+            Some(i) => (i, true),
+            None => (avail.len(), false),
+        };
+        let room = max.saturating_sub(buf.len());
+        if take > room {
+            long = true;
+        }
+        buf.extend_from_slice(&avail[..take.min(room)]);
+        r.consume(if end { take + 1 } else { take });
+        if end {
+            break;
+        }
+    }
+    if buf.last() == Some(&b'\r') {
+        buf.pop();
+    }
+    Ok(Some(long))
+}
+
+/// Hands a capture helper's output to the UI, line by line, then END. A packet line meets a
+/// full queue by being dropped (and counted); every other line waits for room, so the listing
+/// and its verdict lose nothing (the helper just waits). Lines too long to take are dropped and
+/// counted. Counts go out as `DROPPED  packets  lines` (lines lost mark the listing incomplete).
+fn pump_helper(out: impl std::io::Read, root: &str, q: &crate::engine::CaptureTx) {
+    use crate::engine::CaptureFull;
+    let mut r = std::io::BufReader::with_capacity(64 * 1024, out);
+    let mut buf = Vec::new();
+    let (mut pkts, mut lines) = (0u64, 0u64);
+    let report = |pkts: &mut u64, lines: &mut u64, wait: bool| {
+        if *pkts == 0 && *lines == 0 {
+            return;
+        }
+        let t = format!("{pkts}\t{lines}");
+        let sent = if wait {
+            q.send(root, "DROPPED", &t)
+        } else {
+            q.try_send(root, "DROPPED", &t).is_ok()
+        };
+        if sent {
+            (*pkts, *lines) = (0, 0);
+        }
+    };
+    loop {
+        match read_line_capped(&mut r, &mut buf, MAX_HELPER_LINE) {
+            Ok(None) | Err(_) => break,
+            Ok(Some(true)) => {
+                if buf.starts_with(b"PKT\t") {
+                    pkts += 1;
+                } else {
+                    lines += 1;
+                }
+                continue;
+            }
+            Ok(Some(false)) => {}
+        }
+        let line = String::from_utf8_lossy(&buf);
+        let Some((k, t)) = line.split_once('\t') else {
+            continue;
+        };
+        if !HELPER_KINDS.contains(&k) {
+            continue;
+        }
+        if k == "PKT" {
+            match q.try_send(root, k, t) {
+                Ok(()) => report(&mut pkts, &mut lines, false),
+                Err(CaptureFull::Full) => pkts += 1,
+                Err(CaptureFull::Closed) => return,
+            }
+        } else {
+            report(&mut pkts, &mut lines, true);
+            if !q.send(root, k, t) {
+                return;
+            }
+        }
+    }
+    report(&mut pkts, &mut lines, true);
+    q.send(root, "END", "");
+}
+
 pub const TITLE_H: f32 = 40.0;
 pub const RAIL_W: f32 = 320.0;
 pub const DOCK_H: f32 = 192.0;
@@ -180,9 +309,12 @@ impl App {
         }
         let model = Model::new(cc.egui_ctx.clone());
         let sh = Shield::read(&engine);
+        let (cap_tx, cap_rx) = capture_queue(&cc.egui_ctx);
         App {
             engine: Some(engine),
             rx,
+            cap_tx,
+            cap_rx,
             model,
             gfx: Gfx::default(),
             settings,
@@ -235,9 +367,12 @@ impl App {
             (Model::new(cc.egui_ctx.clone()), Shield::OFF)
         };
         let (_tx, rx) = std::sync::mpsc::channel();
+        let (cap_tx, cap_rx) = capture_queue(&cc.egui_ctx);
         App {
             engine: None,
             rx,
+            cap_tx,
+            cap_rx,
             model,
             gfx: Gfx::default(),
             settings,
@@ -332,7 +467,6 @@ impl App {
     }
 
     fn helper_start(&mut self, id: &str, fingerprint: &str, cmd: &'static str) {
-        use std::io::BufRead;
         use std::os::windows::process::CommandExt;
         if self.capture_procs.contains_key(id) {
             return;
@@ -405,56 +539,28 @@ impl App {
                     },
                 );
                 let stdout = child.stdout.take();
-                let (e2, root) = (engine.clone(), id.to_string());
-                std::thread::spawn(move || {
-                    if let Some(out) = stdout {
-                        for line in std::io::BufReader::new(out).lines().map_while(Result::ok) {
-                            let Some((k, t)) = line.split_once('\t') else {
-                                continue;
-                            };
-                            if matches!(
-                                k,
-                                "STATUS"
-                                    | "KEY"
-                                    | "MOUSE"
-                                    | "RAW"
-                                    | "DONE"
-                                    | "ERROR"
-                                    | "PKT"
-                                    | "DISK"
-                                    | "VOL"
-                                    | "FILE"
-                                    | "NOTE"
-                                    | "INCOMPLETE"
-                                    | "NET"
-                                    | "SERIAL"
-                                    | "KMSG"
-                                    | "ATTACHED"
-                                    | "AV"
-                                    | "AVDONE"
-                                    | "AVOK"
-                                    | "AVSKIP"
-                                    | "VMETA"
-                                    | "GAP"
-                            ) {
-                                e2.send(Event::Capture {
-                                    root: root.clone(),
-                                    kind: k.into(),
-                                    text: t.into(),
-                                });
-                            }
-                        }
+                let (q, root) = (self.cap_tx.clone(), id.to_string());
+                std::thread::spawn(move || match stdout {
+                    Some(out) => pump_helper(out, &root, &q),
+                    None => {
+                        q.send(&root, "END", "");
                     }
-                    e2.send(Event::Capture {
-                        root,
-                        kind: "END".into(),
-                        text: String::new(),
-                    });
                 });
                 self.capture_procs.insert(id.to_string(), child);
             }
             Err(e) => say("ERROR", &format!("could not start the helper: {e}")),
         }
+    }
+
+    /// A helper's output ended: reap it, and note when.
+    fn capture_ended_for(&mut self, root: &str) {
+        if let Some(mut c) = self.capture_procs.remove(root) {
+            let _ = c.wait();
+        }
+        // Its teardown re-detects the device; don't start another capture of it straight away
+        // (it would look like a fresh plug-in).
+        self.capture_ended
+            .insert(root.to_uppercase(), crate::win::tick_ms());
     }
 
     /// Asks the capture to stop; the helper tears down (the device is blocked again) and exits.
@@ -605,6 +711,24 @@ impl App {
     }
 
     fn drain(&mut self, ctx: &Context) {
+        // Capture lines first, a bounded number per frame: a device flooding its helper must
+        // not keep this thread (which also draws the shield) from the rest of its frame.
+        let mut n = 0usize;
+        while n < MAX_CAPTURE_LINES_PER_FRAME {
+            let Ok(s) = self.cap_rx.try_recv() else {
+                break;
+            };
+            n += 1;
+            if let Event::Capture { root, kind, .. } = &s.ev {
+                if kind == "END" {
+                    self.capture_ended_for(root);
+                }
+            }
+            self.model.apply(s);
+        }
+        if n == MAX_CAPTURE_LINES_PER_FRAME {
+            ctx.request_repaint();
+        }
         while let Ok(s) = self.rx.try_recv() {
             match &s.ev {
                 Event::Tray(cmd) => self.tray_cmd(ctx, *cmd),
@@ -617,13 +741,8 @@ impl App {
                     }
                 }
                 Event::Capture { root, kind, .. } if kind == "END" => {
-                    if let Some(mut c) = self.capture_procs.remove(root) {
-                        let _ = c.wait();
-                    }
-                    // Its teardown re-detects the device; don't start another capture of it
-                    // straight away (it would look like a fresh plug-in).
-                    self.capture_ended
-                        .insert(root.to_uppercase(), crate::win::tick_ms());
+                    let root = root.clone();
+                    self.capture_ended_for(&root);
                 }
                 Event::KeyboardsTrusted(ids) => {
                     for id in ids {
@@ -1091,4 +1210,76 @@ pub fn fmt_mmss(ms: u64) -> String {
 
 pub fn center_text(p: &egui::Painter, r: Rect, s: &str, font: egui::FontId, c: Color32) {
     p.text(r.center(), Align2::CENTER_CENTER, s, font, c);
+}
+
+#[cfg(test)]
+mod helper_pump_tests {
+    use super::*;
+    use crate::engine::{CAPTURE_QUEUE, Event};
+
+    fn texts(rx: &Receiver<Stamped>) -> Vec<(String, String)> {
+        rx.try_iter()
+            .map(|s| match s.ev {
+                Event::Capture { kind, text, .. } => (kind, text),
+                _ => unreachable!(),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn long_lines_are_cut_and_counted() {
+        let mut r = std::io::Cursor::new(b"ab\r\ncdefgh\nij".to_vec());
+        let mut buf = Vec::new();
+        assert_eq!(read_line_capped(&mut r, &mut buf, 4).unwrap(), Some(false));
+        assert_eq!(buf, b"ab");
+        assert_eq!(read_line_capped(&mut r, &mut buf, 4).unwrap(), Some(true));
+        assert_eq!(buf, b"cdef");
+        assert_eq!(read_line_capped(&mut r, &mut buf, 4).unwrap(), Some(false));
+        assert_eq!(buf, b"ij");
+        assert_eq!(read_line_capped(&mut r, &mut buf, 4).unwrap(), None);
+    }
+
+    #[test]
+    fn a_flood_of_packets_is_dropped_and_counted_but_the_listing_is_not() {
+        // A queue of 4: the pump outruns the (absent) UI.
+        let (q, rx) = crate::engine::capture_queue(4, std::sync::Arc::new(|| {}));
+        let mut input = String::new();
+        for i in 0..50 {
+            input.push_str(&format!("PKT\t{i}\tin\t81\tbulk\t08\t-\t1\t00\n"));
+        }
+        input.push_str("BOGUS\tignored\n");
+        input.push_str(&format!("NOTE\t{}\n", "x".repeat(MAX_HELPER_LINE + 10)));
+        input.push_str("FILE\t0\t0\t\\a.txt\tfalse\t1\n");
+        let t = std::thread::spawn(move || pump_helper(std::io::Cursor::new(input), "dev", &q));
+        // Take lines as a slow UI would, until the pump is done.
+        let mut got = Vec::new();
+        loop {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            got.extend(texts(&rx));
+            if t.is_finished() {
+                got.extend(texts(&rx));
+                break;
+            }
+        }
+        t.join().unwrap();
+        let kinds: Vec<&str> = got.iter().map(|(k, _)| k.as_str()).collect();
+        let pkts = kinds.iter().filter(|k| **k == "PKT").count() as u64;
+        let dropped: (u64, u64) = got
+            .iter()
+            .filter(|(k, _)| k == "DROPPED")
+            .map(|(_, t)| {
+                let mut f = t.split('\t').map(|x| x.parse::<u64>().unwrap());
+                (f.next().unwrap(), f.next().unwrap())
+            })
+            .fold((0, 0), |a, b| (a.0 + b.0, a.1 + b.1));
+        // Every packet is either delivered or counted; the over-long note is counted.
+        assert_eq!(pkts + dropped.0, 50, "{kinds:?}");
+        assert!(dropped.0 > 0, "the flood should have overflowed a queue of 4");
+        assert_eq!(dropped.1, 1);
+        // The file line and END always arrive, END last; unknown kinds never do.
+        assert!(kinds.contains(&"FILE"));
+        assert_eq!(kinds.last(), Some(&"END"));
+        assert!(!kinds.contains(&"BOGUS"));
+        assert!(CAPTURE_QUEUE >= 1024);
+    }
 }
