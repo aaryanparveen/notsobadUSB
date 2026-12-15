@@ -183,8 +183,11 @@ fn stored_parent(instance: &str) -> Option<String> {
 }
 
 /// A USB device of its own (USB\VID_...\..., not one of its &MI_ functions).
+/// Only the device-ID segment is checked: the instance part is device-chosen (a serial number
+/// can contain "&MI_").
 fn is_usb_device_root(id_upper: &str) -> bool {
-    id_upper.starts_with("USB\\") && !id_upper.contains("&MI_")
+    let mut it = id_upper.splitn(3, '\\');
+    it.next() == Some("USB") && it.next().is_some_and(|dev| !dev.contains("&MI_"))
 }
 
 /// The kept instance IDs plus every phantom whose stored parent chain leads to one of them.
@@ -837,6 +840,17 @@ mod tests {
     #[ignore]
     fn system_disk_reports_writable() {
         assert_eq!(super::disk_writable(r"\\.\PhysicalDrive0"), Some(true));
+    }
+}
+
+#[cfg(test)]
+mod root_tests {
+    #[test]
+    fn device_root_ignores_the_device_chosen_serial() {
+        assert!(super::is_usb_device_root(r"USB\VID_1234&PID_5678\X&MI_00"));
+        assert!(super::is_usb_device_root(r"USB\VID_046D&PID_C529\5&274D72C6&0&1"));
+        assert!(!super::is_usb_device_root(r"USB\VID_046D&PID_C08B&MI_00\7&D1BA0A2&0&0000"));
+        assert!(!super::is_usb_device_root(r"HID\VID_046D&PID_C529&COL01\6&354EE8A6&3&0000"));
     }
 }
 
