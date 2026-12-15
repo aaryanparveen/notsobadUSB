@@ -17,6 +17,7 @@ pub mod cdc;
 pub mod defender;
 pub mod diskfs;
 pub mod elevate;
+pub mod format;
 pub mod hidcap;
 pub mod iso9660;
 pub mod msc;

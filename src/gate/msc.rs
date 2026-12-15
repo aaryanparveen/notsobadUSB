@@ -1,13 +1,20 @@
-//! USB mass storage, read-only: SCSI commands over Bulk-Only Transport, through WinUSB.
+//! USB mass storage: SCSI commands over Bulk-Only Transport, through WinUSB.
 //!
 //! A flash drive says nothing until the host asks, so the capture asks: what it is (INQUIRY),
-//! how big (READ CAPACITY) and what is on it (READ). `Cmd` is the whole command set; there is
-//! no way to build a write, a format or a vendor command with it. The only bytes ever sent on
-//! the bulk OUT pipe are 31-byte command wrappers built from a `Cmd`.
+//! how big (READ CAPACITY) and what is on it (READ). `Cmd` is the whole read command set; there
+//! is no way to build a write, a format or a vendor command with it, and [`Disk::command`] takes
+//! nothing else. Scanning only ever sends 31-byte command wrappers built from a `Cmd` on the
+//! bulk OUT pipe.
+//!
+//! Writing is a separate, narrower door used only by the Format command (`format.rs`):
+//! [`WriteCmd`] (WRITE(10), WRITE(16), SYNCHRONIZE CACHE(10)) is sent only by a [`Writer`], and
+//! a `Writer` comes only from [`Disk::writer`], which wants a [`WriteConsent`] equal to what the
+//! device reported when it was opened and asks the device again before handing one out.
 //!
 //! Spec: USB Mass Storage Class, Bulk-Only Transport 1.0; SCSI SPC-4 / SBC-3.
 
 use super::capture::{Out, control};
+use super::format::BlockWriter;
 use std::sync::atomic::{AtomicBool, Ordering};
 use windows_sys::Win32::Devices::Usb::{
     PIPE_TRANSFER_TIMEOUT, WINUSB_INTERFACE_HANDLE, WinUsb_ReadPipe, WinUsb_ResetPipe,
@@ -74,18 +81,121 @@ impl Cmd {
     }
 }
 
-/// Builds a Command Block Wrapper (31 bytes, little-endian fields).
-fn cbw(tag: u32, lun: u8, cmd: Cmd, block_size: u32) -> [u8; 31] {
-    let (cdb, len) = cmd.cdb(block_size);
+/// The only SCSI commands that change the medium. Not part of [`Cmd`]: only a [`Writer`] sends
+/// them, through the data-out path.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WriteCmd {
+    Write10 {
+        lba: u32,
+        blocks: u16,
+    },
+    Write16 {
+        lba: u64,
+        blocks: u32,
+    },
+    /// The whole medium (LBA 0, 0 blocks).
+    SynchronizeCache10,
+}
+
+impl WriteCmd {
+    /// The command block and how many bytes the host sends with it.
+    fn cdb(self, block_size: u32) -> (Vec<u8>, u64) {
+        match self {
+            WriteCmd::Write10 { lba, blocks } => {
+                let mut c = vec![0u8; 10];
+                c[0] = 0x2A;
+                c[2..6].copy_from_slice(&lba.to_be_bytes());
+                c[7..9].copy_from_slice(&blocks.to_be_bytes());
+                (c, u64::from(blocks) * u64::from(block_size))
+            }
+            WriteCmd::Write16 { lba, blocks } => {
+                let mut c = vec![0u8; 16];
+                c[0] = 0x8A;
+                c[2..10].copy_from_slice(&lba.to_be_bytes());
+                c[10..14].copy_from_slice(&blocks.to_be_bytes());
+                (c, u64::from(blocks) * u64::from(block_size))
+            }
+            WriteCmd::SynchronizeCache10 => (vec![0x35, 0, 0, 0, 0, 0, 0, 0, 0, 0], 0),
+        }
+    }
+}
+
+/// Builds a Command Block Wrapper (31 bytes, little-endian fields). The direction flag says
+/// data-in only for a read with a data phase; anything else is 0x00 (data-out, or no data).
+fn wrap(tag: u32, lun: u8, cdb: &[u8], len: u32, data_in: bool) -> [u8; 31] {
     let mut w = [0u8; 31];
     w[0..4].copy_from_slice(b"USBC");
     w[4..8].copy_from_slice(&tag.to_le_bytes());
     w[8..12].copy_from_slice(&len.to_le_bytes());
-    w[12] = if len > 0 { 0x80 } else { 0 }; // data-in (or no data)
+    w[12] = if data_in && len > 0 { 0x80 } else { 0 };
     w[13] = lun & 0x0F;
     w[14] = cdb.len() as u8;
-    w[15..15 + cdb.len()].copy_from_slice(&cdb);
+    w[15..15 + cdb.len()].copy_from_slice(cdb);
     w
+}
+
+/// The wrapper for a read command: data-in (or no data).
+fn cbw(tag: u32, lun: u8, cmd: Cmd, block_size: u32) -> [u8; 31] {
+    let (cdb, len) = cmd.cdb(block_size);
+    wrap(tag, lun, &cdb, len, true)
+}
+
+/// The wrapper for a write command: data-out (or no data). `None` when its data length does
+/// not fit the wrapper's 32-bit field.
+fn cbw_out(tag: u32, lun: u8, cmd: WriteCmd, block_size: u32) -> Option<[u8; 31]> {
+    let (cdb, len) = cmd.cdb(block_size);
+    Some(wrap(tag, lun, &cdb, u32::try_from(len).ok()?, false))
+}
+
+/// Pipe timeout for reads: media can take a moment to spin up or answer.
+const READ_TIMEOUT_MS: u32 = 5_000;
+/// Pipe timeout while a [`Writer`] exists: flash programming and cache flushes can take long.
+const WRITE_TIMEOUT_MS: u32 = 30_000;
+/// Most bytes per bulk OUT transfer in a data-out phase.
+const OUT_CHUNK: usize = 64 * 1024;
+/// Most data bytes per WRITE command (what Windows' own storage driver sends by default).
+const WRITE_MAX_BYTES: usize = 64 * 1024;
+/// Write data kept in the packet log per data-out transfer (a wipe writes the whole disk).
+const OUT_LOG_BYTES: usize = 64;
+
+/// What the user was shown and confirmed before a write. [`Disk::writer`] wants it equal to what
+/// INQUIRY and READ CAPACITY reported when the unit was opened, field by field.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WriteConsent {
+    pub blocks: u64,
+    pub block_size: u32,
+    pub vendor: String,
+    pub product: String,
+}
+
+/// The fields of `got` that differ from `want`, described; `None` when they are equal.
+fn consent_diff(want: &WriteConsent, got: &WriteConsent) -> Option<String> {
+    let mut d = Vec::new();
+    if want.vendor != got.vendor {
+        d.push(format!(
+            "vendor {:?}, device says {:?}",
+            want.vendor, got.vendor
+        ));
+    }
+    if want.product != got.product {
+        d.push(format!(
+            "product {:?}, device says {:?}",
+            want.product, got.product
+        ));
+    }
+    if want.blocks != got.blocks {
+        d.push(format!(
+            "{} blocks, device says {}",
+            want.blocks, got.blocks
+        ));
+    }
+    if want.block_size != got.block_size {
+        d.push(format!(
+            "{}-byte blocks, device says {}",
+            want.block_size, got.block_size
+        ));
+    }
+    (!d.is_empty()).then(|| d.join("; "))
 }
 
 /// A Command Status Wrapper: (tag, residue, status) if `b` is one.
@@ -129,20 +239,7 @@ pub struct Disk<'a> {
 
 impl<'a> Disk<'a> {
     pub fn new(msc: Msc, lun: u8, out: &'a Out, stop: &'a AtomicBool) -> Disk<'a> {
-        // Media can take a moment to spin up or answer: generous, never forever.
-        let t = 5_000u32;
-        for p in [msc.bulk_in, msc.bulk_out] {
-            unsafe {
-                WinUsb_SetPipePolicy(
-                    msc.h(),
-                    p,
-                    PIPE_TRANSFER_TIMEOUT,
-                    4,
-                    &t as *const u32 as *const _,
-                )
-            };
-        }
-        Disk {
+        let d = Disk {
             msc,
             lun,
             tag: 0x6E62_7375, // "nbsu"
@@ -155,6 +252,23 @@ impl<'a> Disk<'a> {
             stop,
             read_bytes: 0,
             read_errors: 0,
+        };
+        d.set_timeouts(READ_TIMEOUT_MS);
+        d
+    }
+
+    /// Generous, never forever.
+    fn set_timeouts(&self, ms: u32) {
+        for p in [self.msc.bulk_in, self.msc.bulk_out] {
+            unsafe {
+                WinUsb_SetPipePolicy(
+                    self.msc.h(),
+                    p,
+                    PIPE_TRANSFER_TIMEOUT,
+                    4,
+                    &ms as *const u32 as *const _,
+                )
+            };
         }
     }
 
@@ -276,6 +390,157 @@ impl<'a> Disk<'a> {
         }
     }
 
+    /// The data-out phase: `data` to bulk OUT in chunks. `Ok((sent, stalled))`; a stall is
+    /// cleared and ends the phase early (the status that follows says why).
+    fn write_data(&self, data: &[u8]) -> Result<(usize, bool), String> {
+        let mut sent = 0usize;
+        for chunk in data.chunks(OUT_CHUNK) {
+            self.out.pkt_capped(
+                "out",
+                self.msc.bulk_out,
+                "bulk",
+                0x08,
+                None,
+                chunk,
+                OUT_LOG_BYTES,
+            );
+            let mut n = 0u32;
+            let ok = unsafe {
+                WinUsb_WritePipe(
+                    self.msc.h(),
+                    self.msc.bulk_out,
+                    chunk.as_ptr(),
+                    chunk.len() as u32,
+                    &mut n,
+                    std::ptr::null(),
+                )
+            } != 0;
+            if !ok {
+                let e = last();
+                // 31 = ERROR_GEN_FAILURE: the device stalled the data. Clear it, go to the status.
+                if e == 31 {
+                    unsafe { WinUsb_ResetPipe(self.msc.h(), self.msc.bulk_out) };
+                    return Ok((sent, true));
+                }
+                return Err(format!("data not accepted (error {e})"));
+            }
+            sent += n as usize;
+            if (n as usize) < chunk.len() {
+                return Ok((sent, false));
+            }
+        }
+        Ok((sent, false))
+    }
+
+    /// One write command: wrapper out, data out, status in. Private: only a [`Writer`] calls
+    /// it. Anything short of a passed status with every byte taken (residue 0) is an `Err`; a
+    /// broken exchange gets reset recovery first.
+    fn command_out(&mut self, cmd: WriteCmd, data: &[u8]) -> Result<(), String> {
+        if self.stop.load(Ordering::Acquire) {
+            return Err("stopped".into());
+        }
+        let bs = self.unit.block_size;
+        let (_, len) = cmd.cdb(bs);
+        if len != data.len() as u64 {
+            return Err(format!(
+                "{} data bytes for a {len}-byte command",
+                data.len()
+            ));
+        }
+        self.tag = self.tag.wrapping_add(1);
+        let tag = self.tag;
+        let w = cbw_out(tag, self.lun, cmd, bs).ok_or("write too large for one command")?;
+        if let Err(e) = self.write(&w) {
+            self.reset();
+            return Err(format!("{e} (reset)"));
+        }
+        let (sent, stalled) = if data.is_empty() {
+            (0, false)
+        } else {
+            match self.write_data(data) {
+                Ok(r) => r,
+                Err(e) => {
+                    self.reset();
+                    return Err(format!("{e} (reset)"));
+                }
+            }
+        };
+        // The status; a stalled status endpoint is cleared and asked once more.
+        let b = match self.read(13) {
+            Ok(Some(b)) => Some(b),
+            Ok(None) => self.read(13).ok().map(Option::unwrap_or_default),
+            Err(_) => None,
+        };
+        let Some((_, residue, status)) = b.as_deref().and_then(csw).filter(|s| s.0 == tag) else {
+            self.reset();
+            return Err("the device broke the command/status exchange (reset)".into());
+        };
+        match status {
+            0 if residue == 0 && !stalled && sent == data.len() => Ok(()),
+            0 => Err(format!(
+                "the device took {sent} of {} bytes{} and reported a residue of {residue}",
+                data.len(),
+                if stalled { " (stalled)" } else { "" }
+            )),
+            1 => Err("command failed".into()),
+            _ => {
+                self.reset();
+                Err("phase error (reset)".into())
+            }
+        }
+    }
+
+    /// Write access to this unit, for a user who confirmed exactly this device. `confirm` must
+    /// equal what INQUIRY and READ CAPACITY reported when the unit was opened, and the device is
+    /// asked both again now: a unit never opened, not a disk, or answering differently from
+    /// what the user confirmed is refused.
+    pub fn writer(&mut self, confirm: &WriteConsent) -> Result<Writer<'_, 'a>, String> {
+        let u = &self.unit;
+        if u.blocks == 0 {
+            return Err("the unit was not opened; there is nothing to confirm against".into());
+        }
+        if u.device_type != 0 {
+            return Err(format!(
+                "unit {} is not a disk (SCSI type {:#04x}); refusing to write",
+                u.lun, u.device_type
+            ));
+        }
+        let opened = WriteConsent {
+            blocks: u.blocks,
+            block_size: u.block_size,
+            vendor: u.vendor.clone(),
+            product: u.product.clone(),
+        };
+        if let Some(d) = consent_diff(confirm, &opened) {
+            return Err(format!(
+                "the device is not the one that was confirmed (confirmed {d}); nothing written"
+            ));
+        }
+        // Ask again: the medium or the device behind this handle may have changed since.
+        let q = self.inquiry()?;
+        let (blocks, block_size) = self.read_capacity()?;
+        let now = WriteConsent {
+            blocks,
+            block_size,
+            vendor: q.vendor,
+            product: q.product,
+        };
+        if q.device_type != 0 {
+            return Err("the unit no longer reports itself as a disk; nothing written".into());
+        }
+        if let Some(d) = consent_diff(confirm, &now) {
+            return Err(format!(
+                "the device changed since it was confirmed (confirmed {d}); nothing written"
+            ));
+        }
+        self.set_timeouts(WRITE_TIMEOUT_MS);
+        Ok(Writer {
+            disk: self,
+            written_bytes: 0,
+            sync_unsupported: false,
+        })
+    }
+
     /// Why the last command failed, as SCSI sense text (key / ASC / ASCQ).
     pub fn sense(&mut self) -> String {
         match self.command(Cmd::RequestSense) {
@@ -286,6 +551,7 @@ impl<'a> Disk<'a> {
                     (2, 0x04) => "not ready yet",
                     (6, 0x28) => "medium changed",
                     (6, 0x29) => "reset",
+                    (7, _) => "write protected",
                     (5, _) => "illegal request",
                     (3, _) | (4, _) => "medium or hardware error",
                     _ => "",
@@ -298,8 +564,9 @@ impl<'a> Disk<'a> {
         }
     }
 
-    /// INQUIRY, TEST UNIT READY (a few tries) and READ CAPACITY. `Err` with why it can't be read.
-    pub fn open(&mut self) -> Result<(), String> {
+    /// INQUIRY: the unit as it is now, with type, removable flag, vendor, product and revision
+    /// from the reply (size fields copied from what is known).
+    fn inquiry(&mut self) -> Result<Unit, String> {
         let q = self.command(Cmd::Inquiry)?;
         let txt = |r: std::ops::Range<usize>| {
             q.get(r)
@@ -313,11 +580,41 @@ impl<'a> Disk<'a> {
                 })
                 .unwrap_or_default()
         };
-        self.unit.device_type = q.first().map(|b| b & 0x1F).unwrap_or(0x1F);
-        self.unit.removable = q.get(1).is_some_and(|b| b & 0x80 != 0);
-        self.unit.vendor = txt(8..16);
-        self.unit.product = txt(16..32);
-        self.unit.revision = txt(32..36);
+        let mut u = self.unit.clone();
+        u.device_type = q.first().map(|b| b & 0x1F).unwrap_or(0x1F);
+        u.removable = q.get(1).is_some_and(|b| b & 0x80 != 0);
+        u.vendor = txt(8..16);
+        u.product = txt(16..32);
+        u.revision = txt(32..36);
+        Ok(u)
+    }
+
+    /// READ CAPACITY(10), and (16) when the medium is too big for it: (blocks, block size).
+    fn read_capacity(&mut self) -> Result<(u64, u32), String> {
+        let c = self.command(Cmd::ReadCapacity10)?;
+        if c.len() < 8 {
+            return Err("short READ CAPACITY reply".into());
+        }
+        let last_lba = u32::from_be_bytes([c[0], c[1], c[2], c[3]]) as u64;
+        let bs = u32::from_be_bytes([c[4], c[5], c[6], c[7]]);
+        if last_lba != 0xFFFF_FFFF {
+            return Ok((last_lba + 1, bs));
+        }
+        let c = self.command(Cmd::ReadCapacity16)?;
+        if c.len() < 12 {
+            return Err("short READ CAPACITY(16) reply".into());
+        }
+        let mut l = [0u8; 8];
+        l.copy_from_slice(&c[0..8]);
+        Ok((
+            u64::from_be_bytes(l).saturating_add(1),
+            u32::from_be_bytes([c[8], c[9], c[10], c[11]]),
+        ))
+    }
+
+    /// INQUIRY, TEST UNIT READY (a few tries) and READ CAPACITY. `Err` with why it can't be read.
+    pub fn open(&mut self) -> Result<(), String> {
+        self.unit = self.inquiry()?;
         let mut ready = false;
         let mut why = String::new();
         for _ in 0..5 {
@@ -338,29 +635,124 @@ impl<'a> Disk<'a> {
         if !ready {
             return Err(format!("not ready ({why})"));
         }
-        let c = self.command(Cmd::ReadCapacity10)?;
-        if c.len() < 8 {
-            return Err("short READ CAPACITY reply".into());
-        }
-        let last_lba = u32::from_be_bytes([c[0], c[1], c[2], c[3]]) as u64;
-        let mut bs = u32::from_be_bytes([c[4], c[5], c[6], c[7]]);
-        let mut blocks = last_lba + 1;
-        if last_lba == 0xFFFF_FFFF {
-            let c = self.command(Cmd::ReadCapacity16)?;
-            if c.len() < 12 {
-                return Err("short READ CAPACITY(16) reply".into());
-            }
-            let mut l = [0u8; 8];
-            l.copy_from_slice(&c[0..8]);
-            blocks = u64::from_be_bytes(l).saturating_add(1);
-            bs = u32::from_be_bytes([c[8], c[9], c[10], c[11]]);
-        }
+        let (blocks, bs) = self.read_capacity()?;
         if !(512..=4096).contains(&bs) || !bs.is_power_of_two() {
             return Err(format!("unusual block size {bs}"));
         }
         self.unit.block_size = bs;
         self.unit.blocks = blocks;
         Ok(())
+    }
+}
+
+/// Write access to one opened, confirmed unit (see [`Disk::writer`]): WRITE(10), WRITE(16) and
+/// SYNCHRONIZE CACHE(10), nothing else; reads go to the same unit. Dropping it puts the read
+/// timeouts back.
+pub struct Writer<'w, 'a> {
+    disk: &'w mut Disk<'a>,
+    /// Bytes the device acknowledged (passed status, residue 0).
+    pub written_bytes: u64,
+    /// The device refused SYNCHRONIZE CACHE as an illegal request (many flash drives do, as
+    /// they write through); `sync()` then succeeded without a flush.
+    pub sync_unsupported: bool,
+}
+
+impl Writer<'_, '_> {
+    /// What INQUIRY and READ CAPACITY said, as confirmed.
+    pub fn unit(&self) -> &Unit {
+        &self.disk.unit
+    }
+
+    /// `e` from a failed command, with the sense data when the device reported a failure.
+    fn why(&mut self, e: String) -> String {
+        if e == "command failed" {
+            format!("{e}, {}", self.disk.sense())
+        } else {
+            e
+        }
+    }
+}
+
+impl Drop for Writer<'_, '_> {
+    fn drop(&mut self) {
+        self.disk.set_timeouts(READ_TIMEOUT_MS);
+    }
+}
+
+impl super::diskfs::Blocks for Writer<'_, '_> {
+    fn block_size(&self) -> u32 {
+        self.disk.unit.block_size
+    }
+    fn blocks(&self) -> u64 {
+        self.disk.unit.blocks
+    }
+    fn read(&mut self, lba: u64, count: u32) -> Result<Vec<u8>, String> {
+        super::diskfs::Blocks::read(&mut *self.disk, lba, count)
+    }
+}
+
+impl BlockWriter for Writer<'_, '_> {
+    /// Whole blocks at `lba`, at most 64 KiB per WRITE command; WRITE(16) only past the 32-bit
+    /// LBA range. Stops at the first failed command.
+    fn write(&mut self, lba: u64, data: &[u8]) -> Result<(), String> {
+        let bs = self.disk.unit.block_size as usize;
+        if data.is_empty() || data.len() % bs != 0 {
+            return Err(format!(
+                "{} bytes is not a whole number of {bs}-byte blocks",
+                data.len()
+            ));
+        }
+        let count = (data.len() / bs) as u64;
+        let end = lba.checked_add(count).ok_or("write past the end")?;
+        if end > self.disk.unit.blocks {
+            return Err(format!(
+                "write past the end (LBA {lba}, {count} blocks; the device has {})",
+                self.disk.unit.blocks
+            ));
+        }
+        let per = (WRITE_MAX_BYTES / bs).max(1);
+        let mut at = lba;
+        for chunk in data.chunks(per * bs) {
+            let n = (chunk.len() / bs) as u32;
+            let cmd = if at + n as u64 <= u32::MAX as u64 {
+                WriteCmd::Write10 {
+                    lba: at as u32,
+                    blocks: n as u16,
+                }
+            } else {
+                WriteCmd::Write16 { lba: at, blocks: n }
+            };
+            if let Err(e) = self.disk.command_out(cmd, chunk) {
+                let why = self.why(e);
+                return Err(format!("WRITE at LBA {at}: {why}"));
+            }
+            self.written_bytes += chunk.len() as u64;
+            at += n as u64;
+        }
+        Ok(())
+    }
+
+    /// SYNCHRONIZE CACHE(10) over the whole medium. A device that rejects it as an illegal
+    /// request has no cache to flush through this command: noted in `sync_unsupported`, `Ok`.
+    fn sync(&mut self) -> Result<(), String> {
+        match self.disk.command_out(WriteCmd::SynchronizeCache10, &[]) {
+            Ok(()) => Ok(()),
+            Err(e) if e == "command failed" => {
+                let s = self.disk.sense();
+                if s.starts_with("sense 5/") {
+                    self.sync_unsupported = true;
+                    Ok(())
+                } else {
+                    Err(format!("SYNCHRONIZE CACHE: {e}, {s}"))
+                }
+            }
+            Err(e) => Err(format!("SYNCHRONIZE CACHE: {e}")),
+        }
+    }
+
+    /// READ CAPACITY again.
+    fn capacity(&mut self) -> Option<(u64, u32)> {
+        self.disk.read_capacity().ok()
     }
 }
 
@@ -450,6 +842,179 @@ mod tests {
                 "{c:?}"
             );
             assert!(w[12] == 0x80 || (w[12] == 0 && w[8..12] == [0; 4]), "{c:?}");
+        }
+    }
+
+    /// Every opcode in SPC-4/SBC-3 that writes the medium or changes the device's settings.
+    const WRITING_OPCODES: &[u8] = &[
+        0x04, // FORMAT UNIT
+        0x07, // REASSIGN BLOCKS
+        0x0A, // WRITE(6)
+        0x15, // MODE SELECT(6)
+        0x2A, // WRITE(10)
+        0x2E, // WRITE AND VERIFY(10)
+        0x35, // SYNCHRONIZE CACHE(10)
+        0x3B, // WRITE BUFFER
+        0x3F, // WRITE LONG(10)
+        0x41, // WRITE SAME(10)
+        0x42, // UNMAP
+        0x55, // MODE SELECT(10)
+        0x89, // COMPARE AND WRITE
+        0x8A, // WRITE(16)
+        0x8E, // WRITE AND VERIFY(16)
+        0x91, // SYNCHRONIZE CACHE(16)
+        0x93, // WRITE SAME(16)
+        0x9F, // SERVICE ACTION OUT(16) (WRITE LONG(16))
+        0xAA, // WRITE(12)
+        0xAE, // WRITE AND VERIFY(12)
+        0xB5, // SECURITY PROTOCOL OUT
+    ];
+
+    /// The opcode each read command must produce. Exhaustive on purpose (no `_` arm): a new
+    /// `Cmd` variant does not compile until it is classified here.
+    fn read_opcode(c: Cmd) -> u8 {
+        match c {
+            Cmd::TestUnitReady => 0x00,
+            Cmd::RequestSense => 0x03,
+            Cmd::Inquiry => 0x12,
+            Cmd::ReadCapacity10 => 0x25,
+            Cmd::ReadCapacity16 => 0x9E,
+            Cmd::Read10 { .. } => 0x28,
+            Cmd::Read16 { .. } => 0x88,
+        }
+    }
+
+    #[test]
+    fn read_commands_cannot_express_a_write() {
+        let mut all = vec![
+            Cmd::TestUnitReady,
+            Cmd::RequestSense,
+            Cmd::Inquiry,
+            Cmd::ReadCapacity10,
+            Cmd::ReadCapacity16,
+        ];
+        for lba in [0u64, 1, 0xFFFF_FFFF, 1 << 40, u64::MAX] {
+            for blocks in [0u32, 1, 0xFFFF, u32::MAX] {
+                all.push(Cmd::Read10 {
+                    lba: lba as u32,
+                    blocks: blocks as u16,
+                });
+                all.push(Cmd::Read16 { lba, blocks });
+            }
+        }
+        for bs in [512, 4096] {
+            for &c in &all {
+                let w = cbw(1, 0, c, bs);
+                assert_eq!(w[15], read_opcode(c), "{c:?}");
+                assert!(!WRITING_OPCODES.contains(&w[15]), "{c:?}");
+                // READ CAPACITY(16) is SERVICE ACTION IN with the READ CAPACITY action.
+                if w[15] == 0x9E {
+                    assert_eq!(w[16], 0x10);
+                }
+                let len = u32::from_le_bytes([w[8], w[9], w[10], w[11]]);
+                assert!(w[12] == 0x80 || (w[12] == 0 && len == 0), "{c:?}");
+            }
+        }
+        // And the two command sets do not overlap.
+        for c in [
+            WriteCmd::Write10 { lba: 0, blocks: 1 },
+            WriteCmd::Write16 { lba: 0, blocks: 1 },
+            WriteCmd::SynchronizeCache10,
+        ] {
+            let op = cbw_out(1, 0, c, 512).unwrap()[15];
+            assert!(WRITING_OPCODES.contains(&op), "{c:?}");
+            assert!(all.iter().all(|&r| read_opcode(r) != op), "{c:?}");
+        }
+    }
+
+    #[test]
+    fn write_wrappers_are_data_out() {
+        let w = cbw_out(
+            9,
+            1,
+            WriteCmd::Write10 {
+                lba: 0x0A0B_0C0D,
+                blocks: 128,
+            },
+            512,
+        )
+        .unwrap();
+        assert_eq!(&w[0..4], b"USBC");
+        assert_eq!(u32::from_le_bytes([w[4], w[5], w[6], w[7]]), 9);
+        assert_eq!(u32::from_le_bytes([w[8], w[9], w[10], w[11]]), 65_536);
+        assert_eq!(w[12], 0x00, "data-out");
+        assert_eq!(w[13], 1);
+        assert_eq!(w[14], 10);
+        assert_eq!(&w[15..25], &[0x2A, 0, 0x0A, 0x0B, 0x0C, 0x0D, 0, 0, 128, 0]);
+        assert!(w[25..].iter().all(|&b| b == 0));
+
+        let w = cbw_out(
+            2,
+            0,
+            WriteCmd::Write16 {
+                lba: 0x0102_0304_0506,
+                blocks: 16,
+            },
+            4096,
+        )
+        .unwrap();
+        assert_eq!(u32::from_le_bytes([w[8], w[9], w[10], w[11]]), 65_536);
+        assert_eq!(w[12], 0x00, "data-out");
+        assert_eq!(w[14], 16);
+        assert_eq!(
+            &w[15..31],
+            &[0x8A, 0, 0, 0, 1, 2, 3, 4, 5, 6, 0, 0, 0, 16, 0, 0]
+        );
+
+        let w = cbw_out(3, 0, WriteCmd::SynchronizeCache10, 512).unwrap();
+        assert_eq!(u32::from_le_bytes([w[8], w[9], w[10], w[11]]), 0);
+        assert_eq!(w[12], 0x00, "no data");
+        assert_eq!(w[14], 10);
+        assert_eq!(&w[15..25], &[0x35, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+
+        // A data length the wrapper cannot carry is refused, never truncated.
+        assert!(
+            cbw_out(
+                1,
+                0,
+                WriteCmd::Write16 {
+                    lba: 0,
+                    blocks: u32::MAX
+                },
+                4096
+            )
+            .is_none()
+        );
+    }
+
+    #[test]
+    fn consent_must_match_field_by_field() {
+        let a = WriteConsent {
+            blocks: 1000,
+            block_size: 512,
+            vendor: "Acme".into(),
+            product: "Stick".into(),
+        };
+        assert_eq!(consent_diff(&a, &a.clone()), None);
+        for b in [
+            WriteConsent {
+                blocks: 1001,
+                ..a.clone()
+            },
+            WriteConsent {
+                block_size: 4096,
+                ..a.clone()
+            },
+            WriteConsent {
+                vendor: "acme".into(),
+                ..a.clone()
+            },
+            WriteConsent {
+                product: "Stick ".into(),
+                ..a.clone()
+            },
+        ] {
+            assert!(consent_diff(&a, &b).is_some(), "{b:?}");
         }
     }
 

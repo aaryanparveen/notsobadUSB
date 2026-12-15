@@ -533,6 +533,22 @@ impl Out {
     /// One transfer: `PKT  t_us  dir(in|out)  endpoint  kind(ctrl|intr|bulk)  class  setup|-  length  data`.
     /// Data is capped at 4 KiB per packet (the length field keeps the real size).
     pub fn pkt(&self, dir: &str, ep: u8, kind: &str, class: u8, setup: Option<&[u8]>, data: &[u8]) {
+        self.pkt_capped(dir, ep, kind, class, setup, data, 4096);
+    }
+
+    /// [`Out::pkt`] keeping at most `cap` bytes of the data (the length field keeps the real
+    /// size): bulk writes of a whole disk would otherwise flood the packet view.
+    #[allow(clippy::too_many_arguments)]
+    pub fn pkt_capped(
+        &self,
+        dir: &str,
+        ep: u8,
+        kind: &str,
+        class: u8,
+        setup: Option<&[u8]>,
+        data: &[u8],
+        cap: usize,
+    ) {
         use std::io::Write;
         let setup = setup.map(hexs).unwrap_or_else(|| "-".into());
         let mut l = self.0.lock();
@@ -541,7 +557,7 @@ impl Out {
             "PKT\t{}\t{dir}\t{ep:02X}\t{kind}\t{class:02X}\t{setup}\t{}\t{}",
             qpc_us(),
             data.len(),
-            hexs(&data[..data.len().min(4096)])
+            hexs(&data[..data.len().min(cap)])
         );
         let _ = l.flush();
     }
