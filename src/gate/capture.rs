@@ -785,15 +785,36 @@ fn open_winusb(instance: &str, out: &Out) -> Result<Opened, String> {
     let mut ptp = Vec::new();
     // CDC functions (serial, network) span two interfaces and are driven by cdc.rs, which
     // also picks the data alternate setting: their pipes are never read free-running here.
+    let mut iface_class: Vec<(u8, u8)> = Vec::new();
     let iface_handles: Vec<(u8, usize)> = handles
         .iter()
         .filter_map(|&h| {
             let mut d: USB_INTERFACE_DESCRIPTOR = unsafe { std::mem::zeroed() };
-            (unsafe { WinUsb_QueryInterfaceSettings(h, 0, &mut d) } != 0)
-                .then_some((d.bInterfaceNumber, h as usize))
+            (unsafe { WinUsb_QueryInterfaceSettings(h, 0, &mut d) } != 0).then(|| {
+                iface_class.push((d.bInterfaceNumber, d.bInterfaceClass));
+                (d.bInterfaceNumber, h as usize)
+            })
         })
         .collect();
-    let cdc = super::cdc::detect(&config_raw, &iface_handles);
+    // A CDC function's interfaces are taken away from the other readers only when they really
+    // are communications interfaces (control 02/E0/EF, data 0A). A union descriptor naming the
+    // keyboard as its "data interface" would otherwise hide what the keyboard types.
+    let class_of = |n: u8| iface_class.iter().find(|(i, _)| *i == n).map(|(_, c)| *c);
+    let (cdc, conflicting): (Vec<_>, Vec<_>) = super::cdc::detect(&config_raw, &iface_handles)
+        .into_iter()
+        .partition(|f| {
+            matches!(class_of(f.control_iface), Some(0x02 | 0xE0 | 0xEF))
+                && class_of(f.data_iface) == Some(0x0A)
+        });
+    for f in &conflicting {
+        out.fields(
+            "NOTE",
+            &[format!(
+                "suspicious: a CDC descriptor claims interfaces {} and {}, which are not communications interfaces; they are read as what they are",
+                f.control_iface, f.data_iface
+            )],
+        );
+    }
     let cdc_ifaces: Vec<u8> = cdc
         .iter()
         .flat_map(|f| [f.control_iface, f.data_iface])

@@ -472,7 +472,10 @@ fn find_stub(parent: u32, address: Option<u32>) -> Option<String> {
 fn allow_stub(stub: &str, log: Log) -> Result<(), String> {
     use windows_sys::Win32::Devices::DeviceAndDriverInstallation::CM_Reenumerate_DevNode;
     {
-        let _g = super::lock(30_000);
+        let g = super::lock(30_000);
+        if g.busy() {
+            return Err("another gate change is running".into());
+        }
         policy::add_allows(&[stub.to_string()])?;
         policy::sync(log);
     }
@@ -480,6 +483,33 @@ fn allow_stub(stub: &str, log: Log) -> Result<(), String> {
         unsafe { CM_Reenumerate_DevNode(dn, 0) };
     }
     Ok(())
+}
+
+/// Takes an allow entry out of the gate's lists, holding the gate lock; retries for up to a
+/// minute while another gate change runs. Also drops the stub's hardware ID from
+/// AllowDeviceIDs (an early version put it there for every device; never again).
+fn remove_stub_allow(stub: Option<&str>, log: Log) {
+    for _ in 0..12 {
+        let g = super::lock(5_000);
+        if g.busy() {
+            continue;
+        }
+        if let Some(stub) = stub {
+            let _ = policy::remove_allows(&[stub.to_string()]);
+        }
+        let ids_path = policy::list_path("AllowDeviceIDs");
+        let ids = reg::read_list(&ids_path);
+        if ids.iter().any(|i| i.eq_ignore_ascii_case(STUB_ID)) {
+            let keep: Vec<String> = ids
+                .into_iter()
+                .filter(|i| !i.eq_ignore_ascii_case(STUB_ID))
+                .collect();
+            let _ = reg::write_list(&ids_path, &keep);
+        }
+        policy::sync(log);
+        return;
+    }
+    log("sandbox: could not take the gate lock to remove the stub exception; recover() will");
 }
 
 /// Eight random bytes from the system CSPRNG, as hex: names nobody can guess in advance.
@@ -507,7 +537,11 @@ pub fn recover(log: Log) {
     };
     let keys = root.subkeys();
     drop(root);
-    let mut synced = false;
+    // A stub hardware ID in AllowDeviceIDs is never ours to keep (see remove_stub_allow).
+    let legacy = reg::read_list(&policy::list_path("AllowDeviceIDs"))
+        .iter()
+        .any(|i| i.eq_ignore_ascii_case(STUB_ID));
+    let mut stubs: Vec<String> = Vec::new();
     for k in keys {
         let path = format!(r"{RECORD}\{k}");
         let Some(r) = reg::open(&path, false) else {
@@ -529,14 +563,16 @@ pub fn recover(log: Log) {
         if let Some(o) = overlay.filter(|o| o.contains("nsbu-overlay-")) {
             let _ = std::fs::remove_file(o);
         }
-        if let Some(stub) = stub {
-            let _ = policy::remove_allows(&[stub]);
-            synced = true;
-        }
+        stubs.extend(stub);
         reg::delete_tree(&path);
     }
-    if synced {
-        policy::sync(log);
+    if legacy || !stubs.is_empty() {
+        for s in &stubs {
+            remove_stub_allow(Some(s), log);
+        }
+        if stubs.is_empty() {
+            remove_stub_allow(None, log);
+        }
     }
 }
 
@@ -644,10 +680,8 @@ pub fn session(
         .unwrap_or((None, None));
     let down = ps(&down_script(&vm, busid.as_deref()));
     let _ = std::fs::remove_file(&overlay);
-    if let Some(stub) = stub {
-        let _g = super::lock(120_000);
-        let _ = policy::remove_allows(&[stub]);
-        policy::sync(log);
+    if stub.is_some() {
+        remove_stub_allow(stub.as_deref(), log);
     }
     reg::delete_tree(&rec_path);
     match (result, down) {
