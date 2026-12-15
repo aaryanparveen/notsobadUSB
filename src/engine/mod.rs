@@ -242,8 +242,8 @@ impl Shared {
     pub fn block_for(&self, ms: u64, reason: BlockReason) -> Option<bool> {
         let now = tick_ms();
         let until = now + ms;
-        self.deadlines[reason as usize].fetch_max(until, AcqRel);
-        let prev = self.block_until.fetch_max(until, AcqRel);
+        self.deadlines[reason as usize].fetch_max(until, SeqCst);
+        let prev = self.block_until.fetch_max(until, SeqCst);
         if reason.is_threat() {
             self.threat.store(true, Release);
         }
@@ -270,8 +270,14 @@ impl Shared {
     }
 
     fn recompute(&self) {
-        let max = self.deadlines.iter().map(|d| d.load(Acquire)).max().unwrap_or(0);
-        self.block_until.store(max, Release);
+        let max = self.deadlines.iter().map(|d| d.load(SeqCst)).max().unwrap_or(0);
+        self.block_until.store(max, SeqCst);
+        // A concurrent block_for may have raised a deadline between our read and the store
+        // above. It writes its deadline before block_until, so re-asserting every deadline
+        // here can never lose it (no fail-open window).
+        for d in &self.deadlines {
+            self.block_until.fetch_max(d.load(SeqCst), SeqCst);
+        }
         // The strongest reason still active becomes the displayed reason.
         let now = tick_ms();
         let best = [BlockReason::NewKeyboard, BlockReason::TypingBurst, BlockReason::Manual, BlockReason::KeyboardArrival, BlockReason::NewDevice]
