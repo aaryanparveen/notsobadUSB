@@ -11,19 +11,21 @@
 //!   label. Cluster size from Microsoft's FAT32 table (fatgen103) by volume size, never less than
 //!   a sector; at least 65525 clusters or it is not FAT32.
 //!
-//! Writes, in order: the whole device zeroed (only with [`Plan::wipe`]); 64 probe blocks with
-//! contents unique to their address spread over the data area; the first and the last MiB
-//! zeroed (stale MBR/GPT, backup GPT); the reserved sectors, both FATs and the root cluster,
-//! zeros except for their structures; the MBR last, so an interrupted run leaves no partition
-//! table pointing at a half-made volume; then a cache flush.
+//! Writes, in order: the whole device zeroed (only with [`Plan::wipe`]); probe blocks, with
+//! contents unique to their address, in the data area (64 spread evenly, plus one at every
+//! power-of-two distance from the first, see `probe_lbas`); the first and the last MiB zeroed
+//! (stale MBR/GPT, backup GPT); the reserved sectors, both FATs and the root cluster, zeros
+//! except for their structures; the MBR last, so an interrupted run leaves no partition table
+//! pointing at a half-made volume; then a cache flush.
 //!
 //! Verification: every block written is read back and compared (the wipe by sample: 64 evenly
 //! spaced 64 KiB blocks, the first and last MiB being re-read anyway). Zeros read back as zeros
-//! from anywhere, so it is the probes that catch a device answering from the wrong place (a
-//! fake-capacity stick that wraps its addresses, for one): a probe reads back right only from its
-//! own block. The probes are then zeroed again and re-checked. Last, `diskfs::scan` must find
-//! exactly the volume that was made and nothing in it, and READ CAPACITY must say what it said
-//! before.
+//! from anywhere, so it is the probes that catch a device answering from the wrong place: a
+//! probe reads back right only from its own block, unless the device also stored it in the wrong
+//! place, which the power-of-two probes make collide (a fake-capacity stick that ignores high
+//! address bits writes them all onto the first). The probes are then zeroed again and
+//! re-checked. Last, `diskfs::scan` must find exactly the volume that was made and nothing in
+//! it, and READ CAPACITY must say what it said before.
 
 #![forbid(unsafe_code)]
 
@@ -371,15 +373,26 @@ fn probe_block(lba: u64, serial: u32, bs: usize) -> Vec<u8> {
     b
 }
 
-/// Probe addresses: evenly spread from the end of the root directory to the last MiB.
+/// Probe addresses, in the data area between the root directory and the last MiB, ascending
+/// (the order they are written in): 64 spread evenly, which catch blocks the device does not
+/// really have, and one at every power-of-two distance from the first (1 MiB and up), which a
+/// device ignoring high address bits writes onto the first one.
 fn probe_lbas(l: &Layout) -> Vec<u64> {
     let (lo, hi) = (l.root_end(), l.tail_start());
     let n = PROBES.min(hi.saturating_sub(lo));
-    match n {
-        0 => Vec::new(),
+    let mut v: Vec<u64> = match n {
+        0 => return Vec::new(),
         1 => vec![lo],
         n => (0..n).map(|i| lo + i * (hi - 1 - lo) / (n - 1)).collect(),
+    };
+    let mut d = MIB / u64::from(l.block_size);
+    while lo + d < hi {
+        v.push(lo + d);
+        d *= 2;
     }
+    v.sort_unstable();
+    v.dedup();
+    v
 }
 
 /// The wipe sample: 64 evenly spaced 64 KiB runs (block start, block count).
@@ -949,4 +962,730 @@ pub fn format(
         verified: c.ok,
         notes: c.notes,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::{HashMap, HashSet};
+
+    const G: u64 = 1 << 30;
+    static ZERO: [u8; 4096] = [0; 4096];
+
+    /// What a never-written block holds on a used device: old data, never all zeros.
+    fn old_block(lba: u64, bs: usize) -> Vec<u8> {
+        (0..bs)
+            .map(|i| ((lba as u8).wrapping_mul(37) ^ (i as u8) ^ 0xA5) | 1)
+            .collect()
+    }
+
+    /// A sparse in-memory disk, with the faults the verification has to catch.
+    #[derive(Default)]
+    struct Mem {
+        bs: u32,
+        blocks: u64,
+        /// Written blocks; `None` is a written block of zeros.
+        data: HashMap<u64, Option<Vec<u8>>>,
+        /// Never-written blocks hold old data (else zeros).
+        old: bool,
+        /// Writes are acknowledged and dropped.
+        ignore_writes: bool,
+        /// Reads of these blocks return old data, whatever was written.
+        stale: HashSet<u64>,
+        /// The real number of blocks: every address wraps around it, for reads and writes.
+        real: Option<u64>,
+        /// Reads at or past `.0` come from `.0` blocks lower; writes go where they should.
+        read_shift: Option<u64>,
+        /// A write touching this block fails.
+        fail_at: Option<u64>,
+        fail_sync: bool,
+        /// READ CAPACITY before anything is written / after (default: the real size).
+        cap_before: Option<Option<(u64, u32)>>,
+        cap_after: Option<Option<(u64, u32)>>,
+        writes: u64,
+    }
+
+    impl Mem {
+        fn new(blocks: u64, bs: u32) -> Mem {
+            Mem {
+                bs,
+                blocks,
+                ..Default::default()
+            }
+        }
+
+        fn used(blocks: u64, bs: u32) -> Mem {
+            Mem {
+                old: true,
+                ..Mem::new(blocks, bs)
+            }
+        }
+
+        fn addr(&self, lba: u64) -> u64 {
+            self.real.map_or(lba, |r| lba % r)
+        }
+
+        fn block(&self, lba: u64) -> Vec<u8> {
+            let bs = self.bs as usize;
+            if self.stale.contains(&lba) {
+                return old_block(lba, bs);
+            }
+            let src = match self.read_shift {
+                Some(s) if lba >= s => lba - s,
+                _ => lba,
+            };
+            let a = self.addr(src);
+            match self.data.get(&a) {
+                Some(Some(b)) => b.clone(),
+                Some(None) => vec![0; bs],
+                None if self.old => old_block(a, bs),
+                None => vec![0; bs],
+            }
+        }
+
+        fn zero(&self, from: u64, to: u64) -> bool {
+            (from..to).all(|b| self.block(b) == ZERO[..self.bs as usize])
+        }
+    }
+
+    impl Blocks for Mem {
+        fn block_size(&self) -> u32 {
+            self.bs
+        }
+        fn blocks(&self) -> u64 {
+            self.blocks
+        }
+        fn read(&mut self, lba: u64, count: u32) -> Result<Vec<u8>, String> {
+            let max = (diskfs::READ_CHUNK_BYTES / u64::from(self.bs)).max(1);
+            assert!(
+                count >= 1 && u64::from(count) <= max,
+                "read of {count} blocks"
+            );
+            if lba + u64::from(count) > self.blocks {
+                return Err("read past the end".into());
+            }
+            let mut v = Vec::with_capacity(count as usize * self.bs as usize);
+            for k in 0..u64::from(count) {
+                v.extend(self.block(lba + k));
+            }
+            Ok(v)
+        }
+    }
+
+    impl BlockWriter for Mem {
+        fn write(&mut self, lba: u64, data: &[u8]) -> Result<(), String> {
+            let bs = self.bs as usize;
+            assert!(!data.is_empty() && data.len() % bs == 0 && data.len() as u64 <= MIB);
+            let n = (data.len() / bs) as u64;
+            if lba + n > self.blocks {
+                return Err("write past the end".into());
+            }
+            if self.fail_at.is_some_and(|f| (lba..lba + n).contains(&f)) {
+                return Err("medium error".into());
+            }
+            self.writes += 1;
+            if self.ignore_writes {
+                return Ok(());
+            }
+            for (k, b) in data.chunks(bs).enumerate() {
+                let a = self.addr(lba + k as u64);
+                if b == &ZERO[..bs] {
+                    if self.old {
+                        self.data.insert(a, None);
+                    } else {
+                        self.data.remove(&a);
+                    }
+                } else {
+                    self.data.insert(a, Some(b.to_vec()));
+                }
+            }
+            Ok(())
+        }
+        fn sync(&mut self) -> Result<(), String> {
+            if self.fail_sync {
+                Err("medium error".into())
+            } else {
+                Ok(())
+            }
+        }
+        fn capacity(&mut self) -> Option<(u64, u32)> {
+            let real = Some((self.blocks, self.bs));
+            if self.writes == 0 {
+                self.cap_before.unwrap_or(real)
+            } else {
+                self.cap_after.unwrap_or(real)
+            }
+        }
+    }
+
+    fn plan(label: &str) -> Plan {
+        Plan {
+            label: label.into(),
+            serial: 0x1234_ABCD,
+            wipe: false,
+        }
+    }
+
+    fn run(dev: &mut Mem, p: &Plan) -> Result<Report, String> {
+        format(dev, p, &AtomicBool::new(false), &mut |_| {})
+    }
+
+    fn u16_at(b: &[u8], o: usize) -> u16 {
+        u16::from_le_bytes([b[o], b[o + 1]])
+    }
+
+    fn u32_at(b: &[u8], o: usize) -> u32 {
+        u32::from_le_bytes([b[o], b[o + 1], b[o + 2], b[o + 3]])
+    }
+
+    /// Volumes, entry count and incomplete reasons, as diskfs reads the device.
+    fn listing(dev: &mut Mem) -> (Vec<diskfs::Volume>, usize, Vec<String>) {
+        let (mut vols, mut entries, mut gaps) = (Vec::new(), 0, Vec::new());
+        diskfs::scan(dev, &diskfs::Limits::default(), &mut |f| match f {
+            Found::Volume(v) => vols.push(v),
+            Found::Entry(_) => entries += 1,
+            Found::Incomplete(r) => gaps.push(r),
+            Found::Note(_) => {}
+        });
+        (vols, entries, gaps)
+    }
+
+    fn says(r: &Report, what: &str) -> bool {
+        r.notes.iter().any(|n| n.contains(what))
+    }
+
+    /// The percentages of one phase's progress lines.
+    fn percents(lines: &[String], phase: &str) -> Vec<u64> {
+        lines
+            .iter()
+            .filter_map(|s| s.strip_prefix(phase)?.strip_prefix(": "))
+            .map(|s| s.split('%').next().unwrap().parse().unwrap())
+            .collect()
+    }
+
+    /// Formats a blank device and checks it as diskfs and the on-disk numbers see it.
+    fn formats(blocks: u64, bs: u32, cluster: u32) -> Mem {
+        let mut dev = Mem::new(blocks, bs);
+        let r = run(&mut dev, &plan("TEST VOL")).unwrap();
+        assert!(r.verified, "{:#?}", r.notes);
+        let start = MIB / u64::from(bs);
+        assert_eq!(r.partition_start, start);
+        assert_eq!(r.partition_sectors, blocks - start);
+        assert_eq!(r.cluster_size, cluster);
+        let (vols, entries, gaps) = listing(&mut dev);
+        assert_eq!(vols.len(), 1, "{vols:?}");
+        let v = &vols[0];
+        assert_eq!(
+            (v.scheme, v.fs, v.start_lba, v.sectors),
+            ("MBR", "FAT32", start, blocks - start)
+        );
+        assert_eq!(v.part_type, "0x0C FAT32 LBA");
+        assert_eq!(v.label.as_deref(), Some("TEST VOL"));
+        assert_eq!(entries, 0);
+        assert!(gaps.is_empty(), "{gaps:?}");
+        // The boot sector's geometry gives the cluster count FSInfo counts free (but one).
+        let b = dev.block(start);
+        let (spc, rsvd, fat) = (
+            u64::from(b[13]),
+            u64::from(u16_at(&b, 14)),
+            u64::from(u32_at(&b, 36)),
+        );
+        assert_eq!(spc * u64::from(bs), u64::from(cluster));
+        let clusters = (u64::from(u32_at(&b, 32)) - rsvd - 2 * fat) / spc;
+        assert!(clusters >= 65_525);
+        assert!(
+            (clusters + 2) * 4 <= fat * u64::from(bs),
+            "the FAT covers every cluster"
+        );
+        let f = dev.block(start + 1);
+        assert_eq!(u64::from(u32_at(&f, 488)), clusters - 1);
+        assert_eq!(u32_at(&f, 492), 3);
+        dev
+    }
+
+    #[test]
+    fn cluster_sizes_follow_microsofts_table() {
+        let k = |blocks: u64, bs: u32| layout(blocks, bs).map(|l| l.cluster_size());
+        assert_eq!(k(64 * MIB / 512, 512), Ok(512));
+        assert_eq!(k(256 * MIB / 512, 512), Ok(512));
+        assert_eq!(k(G / 512, 512), Ok(4096));
+        assert_eq!(k(8 * G / 512, 512), Ok(4096)); // the volume is 8 GiB less 1 MiB
+        assert_eq!(k(8 * G / 512 + 4096, 512), Ok(8192));
+        assert_eq!(k(16 * G / 512 + 4096, 512), Ok(16384));
+        assert_eq!(k(32 * G / 512, 512), Ok(16384));
+        assert_eq!(k(64 * G / 512, 512), Ok(32768));
+        assert_eq!(k((1 << 32) - 1, 512), Ok(32768));
+        assert_eq!(k(1 << 32, 512), Ok(32768)); // exactly 2 TiB: the MBR reaches the last block
+        assert_eq!(k(32 * G / 4096, 4096), Ok(16384));
+        assert_eq!(k(G / 4096, 4096), Ok(4096)); // never less than a sector
+        // Refused, and why.
+        let e = |blocks: u64, bs: u32| layout(blocks, bs).unwrap_err();
+        assert!(e(32 * MIB / 512, 512).contains("too small for FAT32"));
+        assert!(e(64 * MIB / 4096, 4096).contains("too small for FAT32"));
+        assert!(e(64 * MIB / 4096, 4096).contains("65525"));
+        assert!(e((1 << 32) + 1, 512).contains("2 TiB"));
+        assert!(e(1 << 33, 4096).contains("2^32 blocks"));
+        assert!(e(9 * 1024 * G / 4096, 4096).contains("too large for FAT32"));
+        assert!(e(G / 2048, 2048).contains("block size"));
+        assert!(e(0, 512).contains("too small"));
+    }
+
+    #[test]
+    fn fat_size_is_the_smallest_that_covers_every_cluster() {
+        for (blocks, bs) in [
+            (64 * MIB / 512, 512u32),
+            (G / 512, 512),
+            (8 * G / 512, 512),
+            (64 * G / 512, 512),
+            ((1 << 32) - 1, 512),
+            (12_345_678, 512),
+            (32 * G / 4096, 4096),
+            (3 * G / 4096 + 77, 4096),
+        ] {
+            let l = layout(blocks, bs).unwrap();
+            let (bs, spc, fat) = (
+                u64::from(bs),
+                u64::from(l.sectors_per_cluster),
+                u64::from(l.fat_sectors),
+            );
+            let avail = l.partition_sectors - 32;
+            assert_eq!(u64::from(l.clusters), (avail - 2 * fat) / spc);
+            assert!((u64::from(l.clusters) + 2) * 4 <= fat * bs);
+            let fewer = (avail - 2 * (fat - 1)) / spc;
+            assert!(
+                (fewer + 2) * 4 > (fat - 1) * bs,
+                "{blocks}: FAT one sector smaller fits"
+            );
+        }
+        // Worked out by hand: 1 GiB of 512-byte blocks.
+        let l = layout(G / 512, 512).unwrap();
+        assert_eq!(
+            (l.sectors_per_cluster, l.fat_sectors, l.clusters),
+            (8, 2042, 261_373)
+        );
+    }
+
+    #[test]
+    fn formats_64_mib_with_512_byte_clusters() {
+        formats(64 * MIB / 512, 512, 512);
+    }
+
+    #[test]
+    fn formats_1_gib() {
+        formats(G / 512, 512, 4096);
+    }
+
+    #[test]
+    fn formats_8_gib() {
+        formats(8 * G / 512, 512, 4096);
+    }
+
+    #[test]
+    fn formats_64_gib() {
+        formats(64 * G / 512, 512, 32768);
+    }
+
+    #[test]
+    fn formats_2_tib_less_one_block() {
+        let dev = formats((1 << 32) - 1, 512, 32768);
+        let m = dev.block(0);
+        assert_eq!(u32_at(&m, 446 + 12), u32::MAX - 2048);
+    }
+
+    #[test]
+    fn formats_4kn_32_gib() {
+        let dev = formats(32 * G / 4096, 4096, 16384);
+        let b = dev.block(256);
+        assert_eq!(b.len(), 4096);
+        assert_eq!(u16_at(&b, 11), 4096); // FAT sector = device block
+        assert_eq!(b[13], 4);
+        assert_eq!(u32_at(&b, 28), 256); // hidden sectors: 1 MiB of 4 KiB blocks
+        assert_eq!(u32_at(&b, 32), (32 * G / 4096 - 256) as u32);
+        assert_eq!(&b[510..512], &[0x55, 0xAA]);
+        let f = dev.block(257);
+        assert_eq!(u32_at(&f, 508), 0xAA55_0000);
+        let m = dev.block(0);
+        assert_eq!(u32_at(&m, 446 + 8), 256);
+        assert_eq!(&m[510..512], &[0x55, 0xAA]);
+    }
+
+    #[test]
+    fn boot_sector_fsinfo_fats_root_and_mbr_follow_the_spec() {
+        let mut dev = Mem::new(G / 512, 512);
+        let r = run(&mut dev, &plan("MY STICK")).unwrap();
+        assert!(r.verified, "{:#?}", r.notes);
+        let b = dev.block(2048);
+        assert_eq!(&b[0..3], &[0xEB, 0x58, 0x90]); // BS_jmpBoot
+        assert_eq!(&b[3..11], b"MSWIN4.1"); // BS_OEMName
+        assert_eq!(u16_at(&b, 11), 512); // BPB_BytsPerSec
+        assert_eq!(b[13], 8); // BPB_SecPerClus: 4 KiB
+        assert_eq!(u16_at(&b, 14), 32); // BPB_RsvdSecCnt
+        assert_eq!(b[16], 2); // BPB_NumFATs
+        assert_eq!(u16_at(&b, 17), 0); // BPB_RootEntCnt
+        assert_eq!(u16_at(&b, 19), 0); // BPB_TotSec16
+        assert_eq!(b[21], 0xF8); // BPB_Media
+        assert_eq!(u16_at(&b, 22), 0); // BPB_FATSz16
+        assert_eq!(u16_at(&b, 24), 63); // BPB_SecPerTrk
+        assert_eq!(u16_at(&b, 26), 255); // BPB_NumHeads
+        assert_eq!(u32_at(&b, 28), 2048); // BPB_HiddSec
+        assert_eq!(u32_at(&b, 32), 2_095_104); // BPB_TotSec32
+        assert_eq!(u32_at(&b, 36), 2042); // BPB_FATSz32
+        assert_eq!(u16_at(&b, 40), 0); // BPB_ExtFlags: mirrored
+        assert_eq!(u16_at(&b, 42), 0); // BPB_FSVer
+        assert_eq!(u32_at(&b, 44), 2); // BPB_RootClus
+        assert_eq!(u16_at(&b, 48), 1); // BPB_FSInfo
+        assert_eq!(u16_at(&b, 50), 6); // BPB_BkBootSec
+        assert!(b[52..64].iter().all(|&x| x == 0)); // BPB_Reserved
+        assert_eq!(b[64], 0x80); // BS_DrvNum
+        assert_eq!(b[65], 0); // BS_Reserved1
+        assert_eq!(b[66], 0x29); // BS_BootSig
+        assert_eq!(u32_at(&b, 67), 0x1234_ABCD); // BS_VolID
+        assert_eq!(&b[71..82], b"MY STICK   "); // BS_VolLab
+        assert_eq!(&b[82..90], b"FAT32   "); // BS_FilSysType
+        assert_eq!(&b[90..95], &BOOT_STUB);
+        assert!(b[95..510].iter().all(|&x| x == 0));
+        assert_eq!(&b[510..512], &[0x55, 0xAA]);
+        assert_eq!(dev.block(2048 + 6), b, "backup boot sector");
+
+        let f = dev.block(2049);
+        assert_eq!(u32_at(&f, 0), 0x4161_5252); // FSI_LeadSig
+        assert!(f[4..484].iter().all(|&x| x == 0));
+        assert_eq!(u32_at(&f, 484), 0x6141_7272); // FSI_StrucSig
+        assert_eq!(u32_at(&f, 488), 261_372); // FSI_Free_Count: all but the root's cluster
+        assert_eq!(u32_at(&f, 492), 3); // FSI_Nxt_Free
+        assert!(f[496..508].iter().all(|&x| x == 0));
+        assert_eq!(u32_at(&f, 508), 0xAA55_0000); // FSI_TrailSig
+        assert_eq!(dev.block(2049 + 6), f, "backup FSInfo");
+        for s in [2, 3, 4, 5, 8, 9, 31] {
+            assert!(dev.zero(2048 + s, 2048 + s + 1), "reserved sector {s}");
+        }
+
+        for fat in [2048 + 32, 2048 + 32 + 2042] {
+            let s = dev.block(fat);
+            assert_eq!(u32_at(&s, 0), 0x0FFF_FFF8, "media in FAT[0]");
+            assert_eq!(u32_at(&s, 4), 0x0FFF_FFFF, "FAT[1]: end of chain, clean");
+            assert_eq!(u32_at(&s, 8), 0x0FFF_FFFF, "FAT[2]: the root directory");
+            assert!(s[12..].iter().all(|&x| x == 0));
+            assert!(dev.zero(fat + 1, fat + 2042), "the rest of the FAT is free");
+        }
+
+        let data = 2048 + 32 + 2 * 2042;
+        let root = dev.read(data, 8).unwrap();
+        assert_eq!(&root[0..11], b"MY STICK   ");
+        assert_eq!(root[11], 0x08);
+        assert!(root[12..].iter().all(|&x| x == 0));
+
+        let m = dev.block(0);
+        assert!(m[0..440].iter().all(|&x| x == 0), "boot code zeroed");
+        assert_eq!(u32_at(&m, 440), 0x1234_ABCD, "disk signature");
+        assert_eq!(&m[444..446], &[0, 0]);
+        let e = &m[446..462];
+        assert_eq!(e[0], 0x00, "not active");
+        assert_eq!(&e[1..4], &[0x20, 0x21, 0x00], "CHS of LBA 2048");
+        assert_eq!(e[4], 0x0C);
+        assert_eq!(&e[5..8], &[138, 8, 130], "CHS of LBA 2097151");
+        assert_eq!(u32_at(e, 8), 2048);
+        assert_eq!(u32_at(e, 12), 2_095_104);
+        assert!(m[462..510].iter().all(|&x| x == 0), "one partition only");
+        assert_eq!(&m[510..512], &[0x55, 0xAA]);
+    }
+
+    #[test]
+    fn old_partition_tables_and_file_system_are_cleared() {
+        let blocks = 128 * MIB / 512;
+        let mut dev = Mem::used(blocks, 512);
+        let r = run(&mut dev, &plan("NEW")).unwrap();
+        assert!(r.verified, "{:#?}", r.notes);
+        let l = layout(blocks, 512).unwrap();
+        assert!(dev.zero(1, 2048), "first MiB");
+        assert!(dev.zero(blocks - 2048, blocks), "last MiB");
+        assert!(dev.zero(2048 + 2, 2048 + 6), "reserved");
+        assert!(dev.zero(l.fat_start(0) + 1, l.fat_start(1)), "FAT 1");
+        assert!(dev.zero(l.fat_start(1) + 1, l.data_start()), "FAT 2");
+        assert!(dev.zero(l.data_start() + 1, l.root_end()), "root directory");
+        let probes = probe_lbas(&l);
+        assert!(probes.len() >= 64);
+        for &p in &probes {
+            assert!(dev.zero(p, p + 1), "probe at {p} zeroed again");
+        }
+        // Old data in free clusters is left alone without a wipe.
+        let free = l.root_end() + 1;
+        assert!(!probes.contains(&free));
+        assert_eq!(dev.block(free), old_block(free, 512));
+        let (vols, entries, gaps) = listing(&mut dev);
+        assert_eq!(vols.len(), 1);
+        assert_eq!(vols[0].label.as_deref(), Some("NEW"));
+        assert_eq!((entries, gaps.len()), (0, 0));
+    }
+
+    #[test]
+    fn a_device_that_ignores_writes_is_not_verified() {
+        let mut dev = Mem {
+            ignore_writes: true,
+            ..Mem::used(128 * MIB / 512, 512)
+        };
+        let r = run(&mut dev, &plan("X")).unwrap();
+        assert!(!r.verified);
+        assert!(says(&r, "(MBR)"), "{:#?}", r.notes);
+        assert!(says(&r, "file system check: 0 volumes"), "{:#?}", r.notes);
+        // Blank to begin with, every zero written reads back as zero anyway; the structures
+        // and probes still give it away.
+        let mut dev = Mem {
+            ignore_writes: true,
+            ..Mem::new(128 * MIB / 512, 512)
+        };
+        let r = run(&mut dev, &plan("X")).unwrap();
+        assert!(!r.verified);
+        assert!(
+            says(&r, "(probe block): reads back as zeros"),
+            "{:#?}",
+            r.notes
+        );
+        assert!(says(&r, "probe blocks did not read back"), "{:#?}", r.notes);
+    }
+
+    #[test]
+    fn stale_sectors_are_not_verified() {
+        let blocks = G / 512;
+        let l = layout(blocks, 512).unwrap();
+        // The backup boot sector: the file system check reads the primary, only a re-read sees it.
+        let mut dev = Mem {
+            stale: [l.partition_start + 6].into(),
+            ..Mem::new(blocks, 512)
+        };
+        let r = run(&mut dev, &plan("A")).unwrap();
+        assert!(!r.verified);
+        assert!(says(&r, "(backup boot sector)"), "{:#?}", r.notes);
+        // A block in the middle of FAT 2, which should be zeros.
+        let mut dev = Mem {
+            stale: [l.fat_start(1) + 100].into(),
+            ..Mem::new(blocks, 512)
+        };
+        let r = run(&mut dev, &plan("A")).unwrap();
+        assert!(!r.verified);
+        assert!(
+            says(&r, "(FAT 2): should read as zeros but holds other data"),
+            "{:#?}",
+            r.notes
+        );
+    }
+
+    #[test]
+    fn a_fake_capacity_device_that_wraps_is_not_verified() {
+        // Says 1 GiB, holds 256 MiB: it ignores the high address bits, for reads and writes.
+        let mut dev = Mem {
+            real: Some(256 * MIB / 512),
+            ..Mem::new(G / 512, 512)
+        };
+        let r = run(&mut dev, &plan("FAKE")).unwrap();
+        assert!(!r.verified, "{:#?}", r.notes);
+        assert!(says(&r, "probe blocks did not read back"), "{:#?}", r.notes);
+    }
+
+    #[test]
+    fn reads_answered_from_elsewhere_are_not_verified() {
+        // Writes land where they should, reads from the upper half come from the lower half.
+        let blocks = G / 512;
+        let mut dev = Mem {
+            read_shift: Some(blocks / 2),
+            ..Mem::new(blocks, 512)
+        };
+        let r = run(&mut dev, &plan("SHIFT")).unwrap();
+        assert!(!r.verified, "{:#?}", r.notes);
+        assert!(says(&r, "(probe block)"), "{:#?}", r.notes);
+    }
+
+    #[test]
+    fn a_capacity_change_is_caught() {
+        let blocks = G / 512;
+        let mut dev = Mem {
+            cap_before: Some(Some((blocks - 8, 512))),
+            ..Mem::new(blocks, 512)
+        };
+        let e = run(&mut dev, &plan("X")).unwrap_err();
+        assert!(e.contains("nothing written"), "{e}");
+        assert_eq!(dev.writes, 0);
+
+        let mut dev = Mem {
+            cap_after: Some(Some((blocks / 2, 512))),
+            ..Mem::new(blocks, 512)
+        };
+        let r = run(&mut dev, &plan("X")).unwrap();
+        assert!(!r.verified);
+        assert!(says(&r, "READ CAPACITY now reports"), "{:#?}", r.notes);
+
+        // A device that cannot be asked afterwards is no reason to doubt the rest.
+        let mut dev = Mem {
+            cap_after: Some(None),
+            ..Mem::new(blocks, 512)
+        };
+        assert!(run(&mut dev, &plan("X")).unwrap().verified);
+    }
+
+    #[test]
+    fn a_failed_flush_is_not_verified() {
+        let mut dev = Mem {
+            fail_sync: true,
+            ..Mem::new(G / 512, 512)
+        };
+        let r = run(&mut dev, &plan("X")).unwrap();
+        assert!(!r.verified);
+        assert!(
+            says(&r, "flushing the device's cache failed"),
+            "{:#?}",
+            r.notes
+        );
+    }
+
+    #[test]
+    fn a_failed_write_is_an_error_and_leaves_no_partition_table() {
+        let blocks = G / 512;
+        let l = layout(blocks, 512).unwrap();
+        let mut dev = Mem {
+            fail_at: Some(l.fat_start(1) + 5),
+            ..Mem::used(blocks, 512)
+        };
+        let e = run(&mut dev, &plan("X")).unwrap_err();
+        assert!(
+            e.contains("failed: medium error") && e.contains("not complete"),
+            "{e}"
+        );
+        assert!(
+            dev.zero(0, 1),
+            "the old MBR is gone and the new one never written"
+        );
+    }
+
+    #[test]
+    fn wipe_zeroes_every_block_and_reports_each_percent_once() {
+        let blocks = 256 * MIB / 512;
+        let mut dev = Mem::used(blocks, 512);
+        let stop = AtomicBool::new(false);
+        let mut lines = Vec::new();
+        let p = Plan {
+            wipe: true,
+            ..plan("WIPED")
+        };
+        let r = format(&mut dev, &p, &stop, &mut |s| lines.push(s.to_string())).unwrap();
+        assert!(r.verified, "{:#?}", r.notes);
+        assert!(says(&r, "the wipe by a 64-block sample"));
+        assert!(r.bytes_written > 256 * MIB);
+        let l = layout(blocks, 512).unwrap();
+        let ps = l.partition_start;
+        let structures: HashSet<u64> = [
+            0,
+            ps,
+            ps + 1,
+            ps + 6,
+            ps + 7,
+            l.fat_start(0),
+            l.fat_start(1),
+            l.data_start(),
+        ]
+        .into();
+        for lba in 0..blocks {
+            if !structures.contains(&lba) {
+                assert!(dev.zero(lba, lba + 1), "LBA {lba}");
+            }
+        }
+        // 1 MiB is under 1% of 256 MiB: every percent comes exactly once.
+        let pct = percents(&lines, "wiping the whole device");
+        assert_eq!(pct, (0..=100).collect::<Vec<_>>());
+        assert!(!percents(&lines, "verifying").is_empty());
+    }
+
+    #[test]
+    fn stopping_mid_wipe_is_an_error_that_says_so() {
+        let blocks = 64 * MIB / 512;
+        let mut dev = Mem::used(blocks, 512);
+        let stop = AtomicBool::new(false);
+        let p = Plan {
+            wipe: true,
+            ..plan("X")
+        };
+        let e = format(&mut dev, &p, &stop, &mut |s| {
+            if percents(&[s.to_string()], "wiping the whole device")
+                .first()
+                .is_some_and(|&p| p >= 30)
+            {
+                stop.store(true, Ordering::Release);
+            }
+        })
+        .unwrap_err();
+        assert!(e.contains("partially wiped"), "{e}");
+        // The start is zeros (no MBR), the rest still old data.
+        assert!(dev.zero(0, 2048 * 8));
+        assert_eq!(dev.block(blocks - 1), old_block(blocks - 1, 512));
+        assert!(
+            !dev.zero(blocks / 2, blocks / 2 + 1),
+            "past the stop: untouched"
+        );
+    }
+
+    #[test]
+    fn stopping_mid_format_is_an_error_and_leaves_no_partition_table() {
+        let blocks = G / 512;
+        let mut dev = Mem::used(blocks, 512);
+        let stop = AtomicBool::new(false);
+        let e = format(&mut dev, &plan("X"), &stop, &mut |s| {
+            if s.starts_with("writing the partition table and FAT32: 50%") {
+                stop.store(true, Ordering::Release);
+            }
+        })
+        .unwrap_err();
+        assert!(e.contains("stopped part-way"), "{e}");
+        assert!(dev.zero(0, 1));
+        // Stopped before the start: nothing at all.
+        let mut dev = Mem::used(blocks, 512);
+        let e = format(&mut dev, &plan("X"), &AtomicBool::new(true), &mut |_| {}).unwrap_err();
+        assert!(e.contains("before anything was written"), "{e}");
+        assert_eq!(dev.writes, 0);
+    }
+
+    #[test]
+    fn labels() {
+        assert_eq!(check_label("MY STICK").as_deref(), Ok("MY STICK"));
+        assert_eq!(check_label("A_B-9 ").as_deref(), Ok("A_B-9"));
+        assert_eq!(check_label("ABCDEFGHIJK").as_deref(), Ok("ABCDEFGHIJK"));
+        assert_eq!(check_label("").as_deref(), Ok(""));
+        for bad in [
+            "lower",
+            "ABCDEFGHIJKL",
+            " LEAD",
+            "DOT.TXT",
+            "\u{c9}T\u{c9}",
+            "TAB\t",
+            "A/B",
+        ] {
+            assert!(check_label(bad).is_err(), "{bad:?}");
+        }
+        // No label: "NO NAME" in the boot sector, nothing in the root directory.
+        let blocks = G / 512;
+        let l = layout(blocks, 512).unwrap();
+        let mut dev = Mem::used(blocks, 512);
+        let r = run(&mut dev, &plan("")).unwrap();
+        assert!(r.verified, "{:#?}", r.notes);
+        assert_eq!(&dev.block(l.partition_start)[71..82], b"NO NAME    ");
+        assert!(dev.zero(l.data_start(), l.root_end()));
+        assert_eq!(listing(&mut dev).0[0].label, None);
+        // A bad label is refused before anything is written.
+        let mut dev = Mem::new(blocks, 512);
+        assert!(run(&mut dev, &plan("bad")).is_err());
+        assert_eq!(dev.writes, 0);
+    }
+
+    #[test]
+    fn refusals_write_nothing() {
+        for (blocks, bs) in [
+            (32 * MIB / 512, 512),
+            (64 * MIB / 4096, 4096),
+            ((1 << 32) + 1, 512),
+            (G / 2048, 2048),
+        ] {
+            let mut dev = Mem::new(blocks, bs);
+            let e = run(&mut dev, &plan("X")).unwrap_err();
+            assert!(e.contains("too") || e.contains("block size"), "{e}");
+            assert_eq!(dev.writes, 0);
+        }
+    }
 }
