@@ -1920,7 +1920,14 @@ fn storage_tab(cx: &mut Cx, ui: &Ui, p: &Painter, a: Rect, r: &DeviceReport) -> 
         w: (a.width() - 48.0).min(720.0),
     };
     if r.disks.is_empty() {
-        wrap_text(cx, p, &mut c, "No disk.", ui_f(13.0), T3, 18.0);
+        let msg = if r.driverless {
+            "No disk yet. The gate is holding this device: Windows has loaded no driver for it, \
+             so no disk exists and nothing on it has been read. Allow storage, read-only, to \
+             mount it without write access."
+        } else {
+            "No disk."
+        };
+        wrap_text(cx, p, &mut c, msg, ui_f(13.0), T3, 18.0);
         return c.y - a.min.y;
     }
     for d in &r.disks {
