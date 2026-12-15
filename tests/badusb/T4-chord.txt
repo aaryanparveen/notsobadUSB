@@ -1,0 +1,5 @@
+REM T4: only the WIN+R chord, sent as one USB report (the R0 rule).
+REM Run this AFTER trusting the Flipper (type its code) to test a trusted device.
+REM PASS = the Run box does NOT open, the Start menu does NOT open, a 15 s hold starts.
+DELAY 3000
+GUI r

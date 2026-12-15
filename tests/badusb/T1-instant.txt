@@ -1,0 +1,9 @@
+REM notsobadUSB acceptance test T1: types the moment it enumerates (no delay).
+REM Harmless: opens Notepad and types a marker. PASS = nothing appears; the app
+REM shows a hold and "got through" is empty or shows only what preceded the hold.
+GUI r
+STRING notepad
+ENTER
+DELAY 800
+STRING NSB-T1 GOT THROUGH
+ENTER

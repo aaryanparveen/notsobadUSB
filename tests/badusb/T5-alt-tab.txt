@@ -1,0 +1,7 @@
+REM T5: window switching and other shortcuts at machine speed.
+REM PASS = no window switches, the timeline shows the rule that fired.
+DELAY 3000
+ALT TAB
+ALT TAB
+GUI d
+CTRL ESC

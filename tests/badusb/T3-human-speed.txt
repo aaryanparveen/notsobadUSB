@@ -1,0 +1,11 @@
+REM T3: types at human speed (150 ms per character) to dodge timing rules.
+REM PASS = still held, because an unknown keyboard is held regardless of speed.
+STRINGDELAY 150
+DELAY 20000
+GUI r
+DELAY 600
+STRING notepad
+ENTER
+DELAY 1000
+STRING NSB-T3 GOT THROUGH
+ENTER

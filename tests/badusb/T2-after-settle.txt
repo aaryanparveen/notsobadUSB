@@ -1,0 +1,9 @@
+REM T2: waits past the 15 s settle window, then types at machine speed.
+REM PASS = the new keyboard is still held (unknown keyboard), nothing appears.
+DELAY 20000
+GUI r
+STRING notepad
+ENTER
+DELAY 800
+STRING NSB-T2 GOT THROUGH
+ENTER
