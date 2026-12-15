@@ -358,3 +358,31 @@ pub fn interfaces_present(guid: &GUID) -> Vec<String> {
     }
     Vec::new()
 }
+
+/// True if the USB device an interface belongs to reports a unique serial number
+/// (CM_DEVCAP_UNIQUEID), i.e. its instance ID does not just describe the port.
+pub fn has_unique_serial(instance: &str) -> bool {
+    use windows_sys::Win32::Devices::Properties::DEVPKEY_Device_Capabilities;
+    let Some(root) = usb_root(instance) else { return false };
+    let Some(dn) = locate(&root, false) else { return false };
+    prop_u32(dn, &DEVPKEY_Device_Capabilities).map(|c| c & 0x10 != 0).unwrap_or(false)
+}
+
+/// Instance IDs of every device Windows knows about, plugged in or not.
+pub fn all_device_ids() -> Vec<String> {
+    for _ in 0..4 {
+        let mut len = 0u32;
+        if unsafe { CM_Get_Device_ID_List_SizeW(&mut len, null(), 0) } != CR_SUCCESS {
+            return Vec::new();
+        }
+        let mut buf = vec![0u16; len as usize + 64];
+        let r = unsafe { CM_Get_Device_ID_ListW(null(), buf.as_mut_ptr(), buf.len() as u32, 0) };
+        if r == CR_SUCCESS {
+            return multi_sz(&buf);
+        }
+        if r != CR_BUFFER_SMALL {
+            break;
+        }
+    }
+    Vec::new()
+}

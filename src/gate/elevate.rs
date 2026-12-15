@@ -7,10 +7,10 @@ use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, HWND, WAIT_OBJEC
 use windows_sys::Win32::System::Threading::{GetExitCodeProcess, INFINITE, WaitForSingleObject};
 use windows_sys::Win32::UI::Shell::{SEE_MASK_NOASYNC, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW, ShellExecuteExW};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    FindWindowW, IDYES, MB_ICONQUESTION, MB_ICONWARNING, MB_SETFOREGROUND, MB_TOPMOST, MB_YESNO, MessageBoxW, SW_HIDE, SendMessageW, WM_COMMAND,
+    FindWindowW, IDYES, MB_DEFBUTTON2, MB_ICONQUESTION, MB_ICONWARNING, MB_SETFOREGROUND, MB_TOPMOST, MB_YESNO, MessageBoxW, SW_HIDE, SendMessageW, WM_COMMAND,
 };
 
-use super::{Mode, policy, service};
+use super::{Mode, policy};
 use crate::win::wide;
 
 pub const EXIT_OK: u32 = 0;
@@ -47,7 +47,12 @@ pub fn gate_log_path() -> std::path::PathBuf {
 /// Runs this exe elevated with `args` (UAC prompt) and waits. Returns its exit code;
 /// `Err` if the user declined the UAC prompt or it could not start.
 pub fn run_elevated(args: &str) -> Result<u32, String> {
-    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    // Prefer the installed copy (admin-only folder): elevating a binary in a user-writable
+    // folder lets anything that can write there run as admin when the user clicks Yes.
+    let exe = match installed_matches() {
+        Some(p) => p,
+        None => std::env::current_exe().map_err(|e| e.to_string())?,
+    };
     let file = wide(&exe.display().to_string());
     let params = wide(args);
     let verb = wide("runas");
@@ -79,7 +84,7 @@ fn ask(caption: &str, text: &str, warn: bool) -> bool {
     let c = wide(caption);
     let t = wide(text);
     let icon = if warn { MB_ICONWARNING } else { MB_ICONQUESTION };
-    unsafe { MessageBoxW(std::ptr::null_mut(), t.as_ptr(), c.as_ptr(), MB_YESNO | icon | MB_TOPMOST | MB_SETFOREGROUND) == IDYES }
+    unsafe { MessageBoxW(std::ptr::null_mut(), t.as_ptr(), c.as_ptr(), MB_YESNO | icon | MB_TOPMOST | MB_SETFOREGROUND | if warn { MB_DEFBUTTON2 } else { 0 }) == IDYES }
 }
 
 /// Yes/No dialog that answers "No" by itself after `secs` (keep-or-revert).
@@ -110,6 +115,26 @@ fn console(s: &str) {
     log_line(s);
 }
 
+/// True when this process runs from the admin-only install folder.
+fn running_installed() -> bool {
+    let inst = super::service::install_dir().join("notsobadusb.exe");
+    std::env::current_exe().map(|e| e.eq(&inst) || e.to_string_lossy().eq_ignore_ascii_case(&inst.to_string_lossy())).unwrap_or(false)
+}
+
+/// The binary the GUI should elevate: the installed copy if it is the same build as the
+/// running app, otherwise None (the caller elevates itself with `install-then`).
+pub fn installed_matches() -> Option<std::path::PathBuf> {
+    let inst = super::service::install_dir().join("notsobadusb.exe");
+    let me = std::env::current_exe().ok()?;
+    let a = std::fs::read(&inst).ok()?;
+    let b = std::fs::read(&me).ok()?;
+    (a == b).then_some(inst)
+}
+
+fn has(args: &[String], flag: &str) -> bool {
+    args.iter().any(|a| a == flag)
+}
+
 /// `--gate <cmd> ...` dispatcher. Returns the process exit code.
 pub fn cli(args: &[String]) -> u32 {
     let cmd = args.first().map(String::as_str).unwrap_or("status");
@@ -117,43 +142,75 @@ pub fn cli(args: &[String]) -> u32 {
     match cmd {
         "status" => {
             let s = super::state();
-            console(&format!(
-                "gate: {} · allowlist {} · one-time approvals {} · service {} · self-test {}",
-                if s.enabled { "ENABLED" } else { "off" },
+            println!(
+                "gate: {} · allowlist {} · one-time approvals {} · service {} · self-test {}{}",
+                s.phase,
                 s.allow_count,
                 s.once,
                 s.service.label(),
-                s.self_test.unwrap_or_else(|| "never run".into())
-            ));
+                s.self_test.clone().unwrap_or_else(|| "never run".into()),
+                s.integrity.as_ref().map(|i| format!(" · INTEGRITY: {i}")).unwrap_or_default()
+            );
             if s.foreign_policy {
-                console("note: a device-install policy that notsobadUSB did not write is present; it will be backed up and restored exactly");
+                println!("note: a device-install policy that notsobadUSB did not write is present");
             }
             EXIT_OK
         }
         "plan" => {
-            let p = policy::plan();
-            console(&format!("dry run: would allowlist {} present devices by exact instance ID", p.allow.len()));
-            console(&format!("would deny device IDs: {}", p.deny_ids.join(", ")));
-            console(&format!("would deny setup classes: {}", p.deny_classes.join(", ")));
-            console("would set AllowDenyLayered=1, DenyRemovableDevices=1; never retroactive");
-            console(if p.existing_policy { "existing policy found: would be backed up and restored on disable" } else { "no existing policy" });
+            let p = policy::plan(has(args, "--hid-friendly"));
+            println!("dry run ({} mode):", if p.hid_friendly { "keyboard-friendly" } else { "strict" });
+            println!("  allowlist {} devices that have drivers now (exact instance IDs)", p.allow.len());
+            println!("  forget {} remembered USB devices so they are checked again when plugged in", p.phantoms.len());
+            for ph in p.phantoms.iter().filter(|x| x.to_uppercase().starts_with("USB\\") && !x.contains("&MI_")).take(40) {
+                println!("    {ph}");
+            }
+            println!("  deny device IDs: {}", p.deny_ids.join(", "));
+            println!("  deny setup classes: {}", p.deny_classes.join(", "));
+            println!("  allow classes (monitors, printers): {}", p.allow_classes.join(", "));
+            println!("  AllowDenyLayered=1, DenyRemovableDevices=1, never retroactive");
+            if !p.foreign.is_empty() {
+                println!("  CONSENT NEEDED, existing weakening policy: {}", p.foreign.join("; "));
+            }
             EXIT_OK
         }
         _ if !super::is_elevated() => {
-            console("this command needs an elevated (administrator) process");
+            println!("this command needs an elevated (administrator) process");
+            EXIT_ERROR
+        }
+        // First run from a user-writable folder: copy ourselves into the admin-only install
+        // folder, then run the real command from THAT copy (inherits elevation, no 2nd prompt).
+        "install" | "install-then" => {
+            if let Err(e) = super::service::install() {
+                console(&format!("install failed: {e}"));
+                return EXIT_ERROR;
+            }
+            if cmd == "install" {
+                return EXIT_OK;
+            }
+            let inst = super::service::install_dir().join("notsobadusb.exe");
+            match std::process::Command::new(&inst).arg("--gate").args(&args[1..]).status() {
+                Ok(st) => st.code().unwrap_or(EXIT_ERROR as i32) as u32,
+                Err(e) => {
+                    console(&format!("could not run the installed helper: {e}"));
+                    EXIT_ERROR
+                }
+            }
+        }
+        // Everything below changes security state: only from the installed copy.
+        _ if !running_installed() => {
+            console("refused: privileged gate commands run only from the installed copy in Program Files");
             EXIT_ERROR
         }
         "enable" => {
             log_line("enable requested");
-            match policy::enable(&mut log) {
+            let keep: Vec<String> = args.windows(2).filter(|w| w[0] == "--keep").map(|w| w[1].clone()).filter(|k| super::safe_instance_id(k)).collect();
+            let o = policy::EnableOptions { hid_friendly: has(args, "--hid-friendly"), consent_foreign: has(args, "--consent-foreign"), keep_phantoms: keep };
+            match policy::enable(&o, &mut log) {
                 Ok(msg) => {
                     console(&msg);
-                    if let Err(e) = service::install() {
-                        console(&format!("service install failed: {e} (one-time approvals will not auto-revoke)"));
-                    }
                     let keep = ask_with_timeout(
                         "notsobadUSB: keep the quarantine gate?",
-                        "The quarantine gate is ON. New USB devices now wait for your approval with no drivers loaded. Everything already connected keeps working.\n\nCan you still use your keyboard and mouse?\n\nYes keeps the gate. No, or no answer within 30 seconds, turns it back off.",
+                        "The quarantine gate is ON. New USB devices now wait for your approval with no driver loaded. Everything already connected keeps working.\n\nCan you still use your keyboard and mouse?\n\nYes keeps the gate. No, or no answer within 30 seconds, turns it back off.",
                         30,
                     );
                     if keep {
@@ -161,7 +218,6 @@ pub fn cli(args: &[String]) -> u32 {
                         EXIT_OK
                     } else {
                         let _ = policy::disable(&mut log);
-                        let _ = service::uninstall();
                         console("reverted");
                         EXIT_REVERTED
                     }
@@ -172,6 +228,29 @@ pub fn cli(args: &[String]) -> u32 {
                 }
             }
         }
+        "disable" => {
+            log_line("disable requested");
+            match policy::disable(&mut log) {
+                Ok(()) => {
+                    console("gate off; previous policy restored and verified");
+                    EXIT_OK
+                }
+                Err(e) => {
+                    console(&e);
+                    EXIT_ERROR
+                }
+            }
+        }
+        "uninstall" => {
+            let r = policy::disable(&mut log);
+            let _ = super::service::uninstall();
+            if let Err(e) = r {
+                console(&e);
+                return EXIT_ERROR;
+            }
+            console("gate off and service removed");
+            EXIT_OK
+        }
         "selftest" => {
             log_line("standalone self-test requested");
             match super::selftest::standalone(&mut log) {
@@ -181,21 +260,6 @@ pub fn cli(args: &[String]) -> u32 {
                 }
                 Err(e) => {
                     console(&format!("RESULT: FAIL: {e}"));
-                    EXIT_ERROR
-                }
-            }
-        }
-        "disable" => {
-            log_line("disable requested");
-            let r = policy::disable(&mut log);
-            let _ = service::uninstall();
-            match r {
-                Ok(()) => {
-                    console("gate off; previous policy restored");
-                    EXIT_OK
-                }
-                Err(e) => {
-                    console(&e);
                     EXIT_ERROR
                 }
             }
@@ -221,7 +285,10 @@ pub fn cli(args: &[String]) -> u32 {
                 always = false;
                 note = "\n\nThis device has no unique serial number, so the approval is one-time only (another device with the same IDs on this port would inherit it).".into();
             }
-            let funcs = crate::ui::rail::surface_words(Some(&r));
+            if always && mode == Mode::StorageReadOnly {
+                always = false;
+                note.push_str("\n\nRead-only storage is approved one time only (read-only cannot be guaranteed on the next plug).");
+            }
             let text = format!(
                 "Allow this device?\n\n{}\n{} · {}\nClaims to be: {} / {}\nUSB functions: {}\nVerdict: {} ({})\n\nAllow: {}\nFor: {}{}",
                 r.title,
@@ -236,14 +303,13 @@ pub fn cli(args: &[String]) -> u32 {
                 if always { "always (remembered by serial number)" } else { "this time only (revoked when unplugged)" },
                 note
             );
-            let _ = funcs;
-            if !ask("notsobadUSB: approve USB device", &text, r.risk.level >= crate::device::risk::Level::Caution) {
+            if !ask("notsobadUSB: approve USB device", &text, true) {
                 console("declined");
                 return EXIT_DECLINED;
             }
             match policy::approve(id, mode, always, &mut log) {
                 Ok(ids) => {
-                    console(&format!("approved {} node(s)", ids.len()));
+                    console(&format!("approved; {} new allow entries", ids.len()));
                     EXIT_OK
                 }
                 Err(e) => {

@@ -6,6 +6,8 @@ use notsobadusb::settings::Settings;
 use notsobadusb::ui::{App, gfx, theme};
 
 fn main() -> eframe::Result {
+    // Dynamic loads too: System32 only (and absolute paths), before anything else runs.
+    unsafe { windows_sys::Win32::System::LibraryLoader::SetDefaultDllDirectories(0x0000_0800) };
     let args: Vec<String> = std::env::args().skip(1).collect();
     // Service and gate commands run without a window.
     if args.first().map(String::as_str) == Some("--service") {

@@ -34,7 +34,51 @@ pub fn exists(path: &str) -> bool {
     open(path, false).is_some()
 }
 
+pub fn flush_path(path: &str) {
+    if let Some(k) = open(path, true) {
+        k.flush();
+    }
+}
+
 impl Key {
+    /// Forces the key to disk (state transitions must survive a crash or power loss).
+    pub fn flush(&self) {
+        unsafe { RegFlushKey(self.0) };
+    }
+    /// All values with raw type and data.
+    pub fn raw_values(&self) -> Vec<(String, u32, Vec<u8>)> {
+        let (mut max_name, mut max_data, mut count) = (0u32, 0u32, 0u32);
+        unsafe {
+            RegQueryInfoKeyW(self.0, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null(), std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut(), &mut count, &mut max_name, &mut max_data, std::ptr::null_mut(), std::ptr::null_mut())
+        };
+        let mut out = Vec::new();
+        for i in 0..count {
+            let mut name = vec![0u16; max_name as usize + 2];
+            let mut data = vec![0u8; max_data as usize + 4];
+            let mut nlen = name.len() as u32;
+            let mut dlen = data.len() as u32;
+            let mut ty = 0u32;
+            if unsafe { RegEnumValueW(self.0, i, name.as_mut_ptr(), &mut nlen, std::ptr::null(), &mut ty, data.as_mut_ptr(), &mut dlen) } != 0 {
+                break;
+            }
+            data.truncate(dlen as usize);
+            out.push((from_wide(&name[..nlen as usize]), ty, data));
+        }
+        out
+    }
+    /// Names of direct subkeys.
+    pub fn subkeys(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        for i in 0..10_000u32 {
+            let mut name = [0u16; 256];
+            let mut nlen = name.len() as u32;
+            if unsafe { RegEnumKeyExW(self.0, i, name.as_mut_ptr(), &mut nlen, std::ptr::null(), std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut()) } != 0 {
+                break;
+            }
+            out.push(from_wide(&name[..nlen as usize]));
+        }
+        out
+    }
     pub fn set_dword(&self, name: &str, v: u32) -> Result<(), u32> {
         let n = wide(name);
         let r = unsafe { RegSetValueExW(self.0, n.as_ptr(), 0, REG_DWORD, &v as *const u32 as *const u8, 4) };
@@ -159,14 +203,74 @@ pub fn copy_tree(src: &str, dst: &str) -> Result<(), u32> {
     if r == 0 { Ok(()) } else { Err(r) }
 }
 
-/// Writes a policy list subkey: values "1".."n" (REG_SZ), replacing what was there.
+/// Writes a policy list subkey IN PLACE: values "1".."n" are set (overwriting), then any
+/// higher-numbered leftovers are deleted. The key is never deleted first, so a crash mid-write
+/// never leaves a list flag pointing at an empty list (which would deny everything).
 pub fn write_list(path: &str, items: &[String]) -> Result<(), u32> {
-    delete_tree(path);
     let k = create(path)?;
     for (i, it) in items.iter().enumerate() {
         k.set_sz(&(i + 1).to_string(), it)?;
     }
+    let extra: Vec<String> = k.values().into_iter().filter_map(|(n, _)| n.parse::<usize>().ok()).filter(|&i| i > items.len()).map(|i| i.to_string()).collect();
+    for n in extra {
+        k.delete_value(&n);
+    }
+    k.flush();
     Ok(())
+}
+
+/// Appends items to a policy list (purely additive: safe at every instant).
+pub fn append_list(path: &str, items: &[String]) -> Result<usize, u32> {
+    let cur = read_list(path);
+    let have: std::collections::HashSet<String> = cur.iter().map(|s| s.to_uppercase()).collect();
+    let k = create(path)?;
+    let mut next = cur.len() + 1;
+    let mut added = 0;
+    for it in items {
+        if have.contains(&it.to_uppercase()) {
+            continue;
+        }
+        while k.sz(&next.to_string()).is_some() {
+            next += 1;
+        }
+        k.set_sz(&next.to_string(), it)?;
+        next += 1;
+        added += 1;
+    }
+    k.flush();
+    Ok(added)
+}
+
+/// Removes items from a policy list by rewriting it in place.
+pub fn remove_from_list(path: &str, items: &[String]) -> Result<(), u32> {
+    let gone: std::collections::HashSet<String> = items.iter().map(|s| s.to_uppercase()).collect();
+    let keep: Vec<String> = read_list(path).into_iter().filter(|s| !gone.contains(&s.to_uppercase())).collect();
+    write_list(path, &keep)
+}
+
+/// Recursive snapshot of a key: (relative path, value name, type, data).
+pub fn snapshot(path: &str) -> Option<Vec<(String, String, u32, Vec<u8>)>> {
+    fn walk(k: &Key, rel: &str, out: &mut Vec<(String, String, u32, Vec<u8>)>, depth: usize) {
+        if depth > 8 {
+            return;
+        }
+        for (n, t, d) in k.raw_values() {
+            out.push((rel.to_string(), n, t, d));
+        }
+        for sub in k.subkeys() {
+            let child = if rel.is_empty() { sub.clone() } else { format!(r"{rel}\{sub}") };
+            let mut hk: HKEY = std::ptr::null_mut();
+            let w = wide(&sub);
+            if unsafe { RegOpenKeyExW(k.0, w.as_ptr(), 0, KEY_READ | KEY_WOW64_64KEY, &mut hk) } == 0 {
+                walk(&Key(hk), &child, out, depth + 1);
+            }
+        }
+    }
+    let k = open(path, false)?;
+    let mut out = Vec::new();
+    walk(&k, "", &mut out, 0);
+    out.sort();
+    Some(out)
 }
 
 pub fn read_list(path: &str) -> Vec<String> {

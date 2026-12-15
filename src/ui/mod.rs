@@ -105,6 +105,12 @@ impl App {
         let action = action.to_string();
         std::thread::spawn(move || {
             use crate::gate::elevate::*;
+            // Elevate the installed (admin-only) copy; on first use, install it in the same
+            // elevation and run the command from the installed copy.
+            let args = match crate::gate::elevate::installed_matches() {
+                Some(_) => args,
+                None => args.replacen("--gate ", "--gate install-then ", 1),
+            };
             let (ok, message) = match run_elevated(&args) {
                 Ok(EXIT_OK) => (true, match action.as_str() {
                     "enable" => "on · Windows enforcement verified by self-test".to_string(),

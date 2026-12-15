@@ -109,25 +109,37 @@ impl Mode {
 #[derive(Clone, Debug, Default)]
 pub struct GateState {
     pub enabled: bool,
-    /// Policy values exist but were not written by us.
+    /// "Off", "Enabling", "On", "NotEnforced", "Disabling".
+    pub phase: String,
+    /// None = intact (or off); Some(reason) = the live policy no longer matches what we wrote.
+    pub integrity: Option<String>,
     pub foreign_policy: bool,
     pub allow_count: usize,
     pub self_test: Option<String>,
     pub since: Option<String>,
     pub service: service::SvcState,
     pub once: usize,
+    pub hid_friendly: bool,
+    pub installed: bool,
 }
 
 pub fn state() -> GateState {
-    let mut s = GateState { service: service::status(), ..Default::default() };
+    let ph = policy::phase();
     let ours = reg::open(GATE_KEY, false);
-    s.enabled = ours.as_ref().and_then(|k| k.dword("Enabled")).unwrap_or(0) == 1;
-    s.self_test = ours.as_ref().and_then(|k| k.sz("SelfTest"));
-    s.since = ours.as_ref().and_then(|k| k.sz("Since"));
-    s.allow_count = reg::read_list(&format!(r"{RESTRICTIONS}\AllowInstanceIDs")).len();
-    s.foreign_policy = !s.enabled && reg::exists(RESTRICTIONS);
-    s.once = reg::open(ONCE_KEY, false).map(|k| k.values().len()).unwrap_or(0);
-    s
+    let enabled = ph == policy::Phase::On;
+    GateState {
+        enabled,
+        phase: format!("{ph:?}"),
+        integrity: if enabled { policy::integrity().err() } else { None },
+        foreign_policy: !enabled && reg::exists(RESTRICTIONS),
+        allow_count: reg::read_list(&policy::list_path(policy::ALLOW_IDS)).len(),
+        self_test: ours.as_ref().and_then(|k| k.sz("SelfTest")),
+        since: ours.as_ref().and_then(|k| k.sz("Since")),
+        service: service::status(),
+        once: reg::open(ONCE_KEY, false).map(|k| k.values().len()).unwrap_or(0),
+        hid_friendly: ours.as_ref().and_then(|k| k.dword("HidFriendly")) == Some(1),
+        installed: service::install_dir().join("notsobadusb.exe").exists(),
+    }
 }
 
 /// `C:\Program Files` from the shell's known-folder database, never from environment

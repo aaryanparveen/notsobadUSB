@@ -178,7 +178,7 @@ pub fn run(log: Log) -> Result<String, String> {
 /// backed up first and restored exactly afterwards.
 pub fn standalone(log: Log) -> Result<String, String> {
     const TEST_BACKUP: &str = r"SOFTWARE\notsobadUSB\Gate\TestBackup";
-    if super::state().enabled {
+    if super::policy::phase() == super::policy::Phase::On {
         return run(log); // the real policy is already in place
     }
     reg::delete_tree(TEST_BACKUP);

@@ -3,4 +3,8 @@ target = "x86_64-pc-windows-msvc"
 
 [target.x86_64-pc-windows-msvc]
 # self-contained exe: no vcruntime140.dll dependency
-rustflags = ["-C", "target-feature=+crt-static"]
+# crt-static: no vcruntime dependency.
+# DEPENDENTLOADFLAG 0x800 (LOAD_LIBRARY_SEARCH_SYSTEM32): the exe's static DLL imports
+# (cfgmgr32, hid, iphlpapi, ...) load only from System32, never from the exe's folder, so a
+# DLL planted next to the exe cannot run when the elevated helper starts.
+rustflags = ["-C", "target-feature=+crt-static", "-C", "link-arg=/DEPENDENTLOADFLAG:0x800"]
