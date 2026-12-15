@@ -874,8 +874,9 @@ fn relay(
                         out.line("STATUS", "sandbox: the device was detached in the VM");
                         // Its own pcap follows; the packets already came as PKT lines, so
                         // wait at most a few seconds for the end marker.
+                        // Only ever earlier: the guest can't push the 10 s cap from STOP back.
                         if let Some(t) = stopping_since.as_mut() {
-                            *t = crate::win::tick_ms().saturating_sub(7_000);
+                            *t = (*t).min(crate::win::tick_ms().saturating_sub(7_000));
                         }
                     }
                     "PCAPEND" => {
