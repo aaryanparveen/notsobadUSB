@@ -184,10 +184,10 @@ fn default_serial(s: &str) -> bool {
 }
 
 /// A HID report descriptor with a keyboard application collection (Generic Desktop, usage 6)
-/// or keys from the Keyboard/Keypad usage page.
+/// or keys from the Keyboard/Keypad usage page. Only ever used to raise the verdict.
 pub fn hid_keyboard(rd: &[u8]) -> bool {
     let mut page: u32 = 0;
-    let mut last_usage: Option<u32> = None;
+    let mut last_usage: Option<(u32, u32)> = None;
     let mut i = 0usize;
     while i < rd.len() {
         let b = rd[i];
@@ -205,21 +205,25 @@ pub fn hid_keyboard(rd: &[u8]) -> bool {
         for k in 0..size {
             v |= u32::from(rd.get(i + 1 + k).copied().unwrap_or(0)) << (8 * k);
         }
+        // A 4-byte Usage, Usage Minimum or Maximum carries its own page in the high half.
+        let (pg, us) = if size == 4 {
+            (v >> 16, v & 0xFFFF)
+        } else {
+            (page, v)
+        };
         match b & 0xFC {
-            0x04 => page = v,                           // Usage Page
-            0x08 => last_usage = Some(v),               // Usage
-            0x18 | 0x28 if page == 0x07 => return true, // Usage Min/Max on Keyboard/Keypad
+            0x04 => page = v,
+            0x08 if pg == 0x07 => return true,
+            0x08 => last_usage = Some((pg, us)),
+            0x18 | 0x28 if pg == 0x07 => return true,
             0xA0 => {
                 // Collection (Application) of Generic Desktop / Keyboard.
-                if v == 1 && page == 0x01 && last_usage == Some(6) {
+                if v == 1 && last_usage == Some((0x01, 6)) {
                     return true;
                 }
                 last_usage = None;
             }
             _ => {}
-        }
-        if b & 0xFC == 0x08 && page == 0x07 {
-            return true;
         }
         i += 1 + size;
     }
@@ -254,30 +258,11 @@ pub fn assess(r: &DeviceReport, b: &Behaviour) -> Risk {
     // Any HID function can type (boot protocol or not) unless its report descriptor was read
     // and shows no keyboard; the device chooses its subclass/protocol bytes.
     let hid_read = !r.hid.is_empty();
-    // Without Windows' view, the report descriptors read from the device decide (when every
-    // HID interface's was read).
-    let rd_kb = r
-        .usb
-        .as_ref()
-        .and_then(|u| u.config.as_ref())
-        .and_then(|c| {
-            let hid: Vec<_> = c
-                .interfaces
-                .iter()
-                .filter(|i| i.alt == 0 && i.class == 0x03)
-                .collect();
-            (!hid.is_empty() && hid.iter().all(|i| i.report_descriptor.is_some())).then(|| {
-                hid.iter()
-                    .any(|i| i.report_descriptor.as_deref().is_some_and(hid_keyboard))
-            })
-        });
+    // Fails closed: without Windows' own HID view, any HID function counts as able to type.
+    // Our reading of a report descriptor only ever raises the verdict (a parser of ours that
+    // differs from Windows' must not be a way to look harmless).
     let kb = r.has(IfaceClass::Keyboard)
-        || (declared(&|c, _, _| c == 0x03)
-            && if hid_read {
-                r.hid.iter().any(|h| h.is_keyboard())
-            } else {
-                rd_kb.unwrap_or(true)
-            });
+        || (declared(&|c, _, _| c == 0x03) && (!hid_read || r.hid.iter().any(|h| h.is_keyboard())));
     let mouse = r.has(IfaceClass::Mouse) || declared(&|c, _, p| c == 0x03 && p == 2);
     // What it is from every clue (class codes, known chip IDs, names): Wi-Fi, Ethernet and
     // serial chips, radios and debug probes mostly declare vendor-specific codes.
@@ -1215,6 +1200,10 @@ mod tests {
         assert!(hid_keyboard(&[0x05, 0x01, 0x09, 0x06, 0xA1, 0x01, 0xC0]));
         // A mouse: Usage (Mouse).
         assert!(!hid_keyboard(&[0x05, 0x01, 0x09, 0x02, 0xA1, 0x01, 0xC0]));
+        // A 4-byte usage on the Keyboard page inside a vendor page.
+        assert!(hid_keyboard(&[
+            0x06, 0x00, 0xFF, 0x0B, 0x04, 0x00, 0x07, 0x00, 0xC0
+        ]));
         // Keys from the Keyboard page inside a vendor collection still type.
         assert!(hid_keyboard(&[
             0x06, 0x00, 0xFF, 0x09, 0x01, 0xA1, 0x01, 0x05, 0x07, 0x19, 0xE0, 0xC0
