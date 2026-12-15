@@ -554,6 +554,10 @@ fn stick_capture(mut m: Model) -> (Model, Shield) {
         c.preview = Some(super::state::Preview {
             id: "demo".into(),
             deleted: false,
+            ondisk: vec![
+                ("First cluster".into(), "1043".into()),
+                ("8.3 name".into(), "INVOIC~1.EXE".into()),
+            ],
             unit: 0,
             volume: 0,
             path: "\\invoice_2026.pdf.exe".into(),

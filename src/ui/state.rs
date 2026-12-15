@@ -629,6 +629,8 @@ pub struct Preview {
     pub path: String,
     /// The deleted entry of that path.
     pub deleted: bool,
+    /// Where and how its file system keeps it (FILEINFO lines): label, value.
+    pub ondisk: Vec<(String, String)>,
     pub bytes: Vec<u8>,
     /// The file's size as listed.
     pub size: u64,
@@ -1118,6 +1120,16 @@ impl CaptureView {
                             .take(room)
                             .collect();
                         p.bytes.extend(bytes);
+                    }
+                }
+            }
+            "FILEINFO" => {
+                let f: Vec<&str> = text.splitn(3, '\t').collect();
+                if let (Some(p), Some(id), Some(k), Some(v)) =
+                    (self.preview.as_mut(), f.first(), f.get(1), f.get(2))
+                {
+                    if p.id == *id && p.ondisk.len() < 32 {
+                        p.ondisk.push((clean_name(k), clean_text(v, 300)));
                     }
                 }
             }

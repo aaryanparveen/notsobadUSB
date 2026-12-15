@@ -104,8 +104,12 @@ pub struct Entry {
     pub deleted: bool,
     /// See [`flags_for`]; the walkers may add [`FLAG_FAT_AMBIGUOUS`],
     /// [`FLAG_HIDDEN_IN_METAFILE`], [`FLAG_INDEX_ONLY`], [`FLAG_HIDDEN_PARTITION`],
-    /// [`FLAG_ADS`], [`FLAG_ZONE_ID`], [`FLAG_DELETED`] and [`FLAG_ODD_TIME`].
+    /// [`FLAG_ADS`], [`FLAG_ZONE_ID`], [`FLAG_DELETED`], [`FLAG_ODD_TIME`],
+    /// [`FLAG_TIMES_ALTERED`] and [`FLAG_PAST_VALID`].
     pub flags: Vec<&'static str>,
+    /// Where and how the file system keeps it (its "inode"): label and value pairs, e.g. the
+    /// MFT record, the first cluster, the 8.3 name, NTFS's $FILE_NAME times.
+    pub ondisk: Vec<(&'static str, String)>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -226,6 +230,13 @@ pub const FLAG_DELETED: &str = "deleted";
 /// than a day after `Limits::now_unix`, or an NTFS creation time more than a day after the
 /// modification time.
 pub const FLAG_ODD_TIME: &str = "odd-time";
+/// NTFS: its $STANDARD_INFORMATION times say it was created before its own $FILE_NAME entry
+/// was, or carry no sub-second part while those do: times set by a tool (timestomping), or a
+/// copy made with times preserved.
+pub const FLAG_TIMES_ALTERED: &str = "timestamps-altered";
+/// exFAT: its valid data length is shorter than its size; what lies past it reads as zeros
+/// but stays on the stick.
+pub const FLAG_PAST_VALID: &str = "past-valid-data";
 
 /// Largest single `Blocks::read` request, in bytes (at least one block).
 pub const READ_CHUNK_BYTES: u64 = 64 * 1024;
@@ -1224,6 +1235,7 @@ fn entry_at(ctx: &Ctx, path: String, name: &str, depth: usize, m: &FileMeta) -> 
         attrs: attr_letters(m.attrs, m.dir),
         deleted: m.deleted,
         flags,
+        ondisk: Vec::new(),
     }
 }
 
@@ -2426,6 +2438,8 @@ struct PendingDir {
 
 struct FatDirEnt {
     name: String,
+    /// The 8.3 name as stored ("INVOIC~1.EXE"; a deleted entry's first letter is "?").
+    short: String,
     attr: u8,
     cluster: u32,
     size: u32,
@@ -2437,6 +2451,31 @@ struct FatDirEnt {
     deleted: bool,
 }
 
+/// The 8.3 name of a raw FAT directory entry, "NAME.EXT".
+fn short_83(e: &[u8]) -> String {
+    let ch = |b: u8, first: bool| match b {
+        0xE5 if first => '?',
+        0x05 if first => '\u{E5}',
+        0x20..=0x7E => b as char,
+        _ => '?',
+    };
+    let base: String = (0..8.min(e.len()))
+        .map(|i| ch(e[i], i == 0))
+        .collect::<String>()
+        .trim_end()
+        .to_string();
+    let ext: String = (8..11.min(e.len()))
+        .map(|i| ch(e[i], false))
+        .collect::<String>()
+        .trim_end()
+        .to_string();
+    if ext.is_empty() {
+        base
+    } else {
+        format!("{base}.{ext}")
+    }
+}
+
 impl FatDirEnt {
     fn from_raw(e: &[u8], name: &str, fat32: bool, deleted: bool) -> FatDirEnt {
         let hi = if fat32 {
@@ -2446,6 +2485,7 @@ impl FatDirEnt {
         };
         FatDirEnt {
             name: clean_name(name),
+            short: short_83(e),
             attr: byte(e, 11),
             cluster: hi | u32::from(u16_at(e, 26)),
             size: u32_at(e, 28),
@@ -2843,7 +2883,11 @@ fn fat_list(
         }
         let m = e.meta();
         let child = format!("{path}\\{}", e.name);
-        let entry = entry_at(ctx, child.clone(), &e.name, depth, &m);
+        let mut entry = entry_at(ctx, child.clone(), &e.name, depth, &m);
+        entry.ondisk = vec![
+            ("First cluster", e.cluster.to_string()),
+            ("8.3 name", e.short.clone()),
+        ];
         let data = (!m.dir).then_some(FileData::Clusters(Span {
             cl,
             first: e.cluster,
@@ -2896,7 +2940,12 @@ fn fat_list(
             return;
         }
         let m = g.meta();
-        let entry = entry_at(ctx, format!("{path}\\{}", g.name), &g.name, depth, &m);
+        let mut entry = entry_at(ctx, format!("{path}\\{}", g.name), &g.name, depth, &m);
+        entry.ondisk = vec![
+            ("First cluster", g.cluster.to_string()),
+            ("8.3 name", g.short.clone()),
+            ("Cluster chain", "cleared when it was deleted".into()),
+        ];
         // Deleting clears its FAT chain: what is left is read as one run from its first
         // cluster, the way it was most likely written.
         let data = (!m.dir).then_some(FileData::Clusters(Span {
@@ -2971,6 +3020,28 @@ struct ExEnt {
     valid: u64,
     nofat: bool,
     deleted: bool,
+}
+
+/// An exFAT entry's on-disk details.
+fn ex_ondisk(e: &ExEnt) -> Vec<(&'static str, String)> {
+    let mut v = vec![
+        ("First cluster", e.first.to_string()),
+        (
+            "Stored",
+            if e.nofat {
+                "as one unbroken run (no FAT chain)".to_string()
+            } else {
+                "through the FAT chain".to_string()
+            },
+        ),
+    ];
+    if e.valid < e.len {
+        v.push((
+            "Valid data length",
+            format!("{} of {} bytes (the rest reads as zeros)", e.valid, e.len),
+        ));
+    }
+    v
 }
 
 impl ExEnt {
@@ -3274,7 +3345,11 @@ fn exfat_list(
         let m = e.meta();
         let name = clean_name(&e.name);
         let child = format!("{path}\\{name}");
-        let entry = entry_at(ctx, child.clone(), &name, depth, &m);
+        let mut entry = entry_at(ctx, child.clone(), &name, depth, &m);
+        entry.ondisk = ex_ondisk(&e);
+        if !m.dir && e.valid < e.len {
+            entry.flags.push(FLAG_PAST_VALID);
+        }
         let data = (!m.dir).then_some(FileData::Clusters(Span {
             cl,
             first: e.first,
@@ -3328,7 +3403,8 @@ fn exfat_list(
         }
         let name = clean_name(&g.name);
         let m = g.meta();
-        let entry = entry_at(ctx, format!("{path}\\{name}"), &name, depth, &m);
+        let mut entry = entry_at(ctx, format!("{path}\\{name}"), &name, depth, &m);
+        entry.ondisk = ex_ondisk(&g);
         // exFAT leaves a deleted file's FAT chain as it was (only its bitmap bits clear).
         let data = (!m.dir).then_some(FileData::Clusters(Span {
             cl,
@@ -3799,6 +3875,89 @@ struct NtNode {
     /// Alternate data streams: raw name, name as shown, size.
     streams: Vec<(String, String, u64)>,
     streams_capped: bool,
+    /// $FILE_NAME's times, and whether $STANDARD_INFORMATION was there (its times are above).
+    fn_times: (u64, u64, u64),
+    si_set: bool,
+    /// The unnamed $DATA: inside the record, or (extents, first cluster, clusters); its
+    /// initialized size and attribute flags.
+    resident: bool,
+    runs: Option<(usize, Option<u64>, u64)>,
+    init: u64,
+    data_flags: u16,
+}
+
+impl NtNode {
+    /// Its on-disk details, and whether its times look set by a tool.
+    fn ondisk(&self, no: u64) -> (Vec<(&'static str, String)>, bool) {
+        let mut v = vec![("MFT record", format!("{no} (sequence {})", self.seq))];
+        if self.links.len() > 1 {
+            v.push(("Names", format!("{} hard links", self.links.len())));
+        }
+        if !self.dir {
+            v.push((
+                "Data",
+                match (self.resident, self.runs) {
+                    (true, _) => "inside the MFT record".to_string(),
+                    (false, Some((n, first, clusters))) => format!(
+                        "{n} extent(s), {clusters} cluster(s){}",
+                        first
+                            .map(|c| format!(", from cluster {c}"))
+                            .unwrap_or_default()
+                    ),
+                    (false, None) => "none".to_string(),
+                },
+            ));
+            if self.init < self.size && !self.resident {
+                v.push((
+                    "Initialized",
+                    format!("{} of {} bytes", self.init, self.size),
+                ));
+            }
+            let mut how = Vec::new();
+            if self.data_flags & 0x0001 != 0 {
+                how.push("compressed");
+            }
+            if self.data_flags & 0x4000 != 0 {
+                how.push("encrypted");
+            }
+            if self.data_flags & 0x8000 != 0 {
+                how.push("sparse");
+            }
+            if !how.is_empty() {
+                v.push(("Stored", how.join(", ")));
+            }
+        }
+        let t = |ft: u64| {
+            filetime_unix(ft)
+                .and_then(fmt_unix)
+                .unwrap_or_else(|| "-".into())
+        };
+        let (fc, fm, fa) = self.fn_times;
+        v.push((
+            "$FILE_NAME times",
+            format!("created {}, modified {}, accessed {}", t(fc), t(fm), t(fa)),
+        ));
+        // Tools that fake times change $STANDARD_INFORMATION only.
+        const SECOND: u64 = 10_000_000;
+        let before = self.si_set && fc > 0 && self.ctime + SECOND < fc;
+        let whole = self.si_set
+            && self.ctime % SECOND == 0
+            && self.mtime % SECOND == 0
+            && (fc % SECOND != 0 || fm % SECOND != 0);
+        let altered = before || whole;
+        if before {
+            v.push((
+                "Timestamps",
+                "created before its own $FILE_NAME entry was: set by a tool, or copied with times kept".into(),
+            ));
+        } else if whole {
+            v.push((
+                "Timestamps",
+                "whole seconds, unlike its $FILE_NAME times: set by a tool".into(),
+            ));
+        }
+        (v, altered)
+    }
 }
 
 impl NtNode {
@@ -3855,6 +4014,21 @@ impl NtNode {
                 .map(|(n, d)| (n.clone(), clean_name(n), d.size))
                 .collect(),
             streams_capped: m.streams_capped,
+            fn_times: (m.fn_ctime, m.fn_mtime, m.fn_atime),
+            si_set: m.si_ctime.is_some(),
+            resident: m.data_res.is_some(),
+            runs: m
+                .data_runs
+                .as_deref()
+                .and_then(|rl| decode_runs(rl).ok())
+                .map(|runs| {
+                    let extents = runs.iter().filter(|(_, l)| l.is_some()).count();
+                    let first = runs.iter().find_map(|(_, l)| *l);
+                    let clusters = runs.iter().map(|(n, _)| *n).sum();
+                    (extents, first, clusters)
+                }),
+            init: m.data_init,
+            data_flags: m.data_flags,
         })
     }
 
@@ -4198,6 +4372,7 @@ struct NtItem {
     /// index in the record and its raw name (the shown name may be ambiguous).
     rec: Option<u64>,
     stream: Option<(usize, String)>,
+    ondisk: Vec<(&'static str, String)>,
 }
 
 /// What extract() needs to reach MFT records.
@@ -4519,13 +4694,19 @@ fn walk_ntfs(ctx: &mut Ctx, b: &[u8], vol_off: u64) -> Option<String> {
                 continue;
             }
             paths.push(path.clone());
+            let (ondisk, altered) = r.ondisk(no);
+            let mut extra: Vec<&'static str> = flag.into_iter().collect();
+            if altered {
+                extra.push(FLAG_TIMES_ALTERED);
+            }
             let item = NtItem {
                 path,
                 name: l.name.clone(),
                 meta: m,
-                extra: flag.into_iter().collect(),
+                extra,
                 rec: Some(no),
                 stream: None,
+                ondisk,
             };
             if r.deleted {
                 dead_items.push(item);
@@ -4553,6 +4734,10 @@ fn walk_ntfs(ctx: &mut Ctx, b: &[u8], vol_off: u64) -> Option<String> {
                     extra: vec![stream_tag(sname)],
                     rec: Some(no),
                     stream: Some((k, raw.clone())),
+                    ondisk: vec![
+                        ("MFT record", format!("{no} (sequence {})", r.seq)),
+                        ("Stream", format!("named $DATA \"{sname}\" of that record")),
+                    ],
                 });
             }
         }
@@ -4599,6 +4784,10 @@ fn walk_ntfs(ctx: &mut Ctx, b: &[u8], vol_off: u64) -> Option<String> {
             extra: vec![FLAG_INDEX_ONLY],
             rec: (x.rec >= NTFS_FIRST_USER && x.rec < records).then_some(x.rec),
             stream: None,
+            ondisk: vec![(
+                "MFT record",
+                format!("{} (named only in the root index)", x.rec),
+            )],
         });
     }
 
@@ -4628,6 +4817,7 @@ fn walk_ntfs(ctx: &mut Ctx, b: &[u8], vol_off: u64) -> Option<String> {
                 extra: vec![stream_tag(&name)],
                 rec: Some(NTFS_ROOT),
                 stream: Some((k, raw.clone())),
+                ondisk: vec![("MFT record", format!("{NTFS_ROOT} (the root directory)"))],
                 name,
             });
         }
@@ -4645,6 +4835,7 @@ fn walk_ntfs(ctx: &mut Ctx, b: &[u8], vol_off: u64) -> Option<String> {
         let depth = it.path.matches('\\').count();
         let mut e = entry_at(ctx, it.path, &it.name, depth, &it.meta);
         e.flags.extend(it.extra);
+        e.ondisk = it.ondisk;
         let data = it.rec.map(|rec| FileData::Mft {
             vol: &vol,
             rec,
@@ -4659,6 +4850,7 @@ fn walk_ntfs(ctx: &mut Ctx, b: &[u8], vol_off: u64) -> Option<String> {
         let depth = it.path.matches('\\').count();
         let mut e = entry_at(ctx, it.path, &it.name, depth, &it.meta);
         e.flags.extend(it.extra);
+        e.ondisk = it.ondisk;
         let data = it.rec.map(|rec| FileData::Mft {
             vol: &vol,
             rec,
@@ -6137,7 +6329,8 @@ pub(crate) mod tests {
         assert_eq!(h.modified.as_deref(), Some("2023-12-25 08:30"));
         assert!(find(&f, "\\dir").dir);
         assert_eq!(find(&f, "\\dir\\run.ps1").flags, ["script"]);
-        assert_eq!(find(&f, "\\after.lnk").flags, ["shortcut"]);
+        // Its valid data length is shorter than its size: flagged.
+        assert_eq!(find(&f, "\\after.lnk").flags, ["shortcut", "past-valid-data"]);
         assert_eq!(ents(&f).len(), 4, "{:#?}", ents(&f));
         assert!(incs(&f).is_empty());
         assert!(notes(&f).is_empty(), "{:?}", notes(&f));
@@ -7913,6 +8106,77 @@ pub(crate) mod tests {
         assert_eq!(got["\\folder\\doc.txt"].data, b"hello");
         assert_eq!(got["\\folder\\doc.txt:evil.exe"].data, b"MZ\x90\x00payload");
         assert_eq!(got["\\folder\\doc.txt:Zone.Identifier"].data, zone);
+    }
+
+    #[test]
+    fn on_disk_details_come_with_every_entry() {
+        // NTFS: record, data and $FILE_NAME times.
+        let f = run(ntfs_image());
+        let doc = find(&f, "\\folder\\doc.txt");
+        let keys: Vec<&str> = doc.ondisk.iter().map(|(k, _)| *k).collect();
+        assert!(
+            keys.contains(&"MFT record") && keys.contains(&"$FILE_NAME times"),
+            "{keys:?}"
+        );
+        assert!(
+            !doc.flags.contains(&FLAG_TIMES_ALTERED),
+            "whole seconds on both sides"
+        );
+        // FAT: first cluster and the 8.3 name.
+        let f = run(fat12_image());
+        let e = ents(&f).into_iter().find(|e| !e.dir && !e.deleted).unwrap();
+        assert!(e.ondisk.iter().any(|(k, _)| *k == "First cluster"));
+        assert!(
+            e.ondisk
+                .iter()
+                .any(|(k, v)| *k == "8.3 name" && !v.is_empty())
+        );
+        // exFAT: first cluster and how it is stored.
+        let f = run(exfat_image());
+        let e = ents(&f).into_iter().find(|e| !e.dir && !e.deleted).unwrap();
+        assert!(
+            e.ondisk.iter().any(|(k, _)| *k == "Stored"),
+            "{:?}",
+            e.ondisk
+        );
+        assert_eq!(short_83(b"INVOIC~1EXE"), "INVOIC~1.EXE");
+        assert_eq!(short_83(b"\xE5ECRET  TXT"), "?ECRET.TXT");
+    }
+
+    #[test]
+    fn faked_ntfs_times_are_flagged() {
+        const DAY: u64 = 864_000_000_000;
+        let rec = |si: u64, fname: u64| {
+            let m = MftRec {
+                in_use: true,
+                names: vec![FnName {
+                    name: "report.docx".into(),
+                    ns: 1,
+                    parent: NTFS_ROOT,
+                    parent_seq: 5,
+                }],
+                fn_ctime: fname,
+                fn_mtime: fname,
+                fn_atime: fname,
+                si_ctime: Some(si),
+                si_mtime: Some(si),
+                si_atime: Some(si),
+                data_size: Some(10),
+                data_res: Some(vec![0; 10]),
+                ..Default::default()
+            };
+            NtNode::from_any(m, 40).unwrap().ondisk(40)
+        };
+        // Created a month before its own name entry was.
+        let (v, altered) = rec(FT - 30 * DAY, FT + 1234);
+        assert!(
+            altered && v.iter().any(|(k, _)| *k == "Timestamps"),
+            "{v:?}"
+        );
+        // Whole seconds while the name entry has a fraction.
+        assert!(rec(FT, FT + 1234).1);
+        // Created with its name: fine.
+        assert!(!rec(FT + 1234, FT + 1234).1);
     }
 
     #[test]

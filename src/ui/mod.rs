@@ -216,7 +216,8 @@ const MAX_CAPTURE_LINES_PER_FRAME: usize = 20_000;
 /// few hundred bytes, a packet at most about 8 KiB).
 const MAX_HELPER_LINE: usize = 1024 * 1024;
 /// The helper line kinds the app takes.
-const HELPER_KINDS: [&str; 29] = [
+const HELPER_KINDS: [&str; 30] = [
+    "FILEINFO",
     "PROBE",
     "KEYSTATS",
     "AVSEL",

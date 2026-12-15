@@ -1422,7 +1422,17 @@ fn run_read(m: Msc, req: &ReadRequest, out: &Out, stop: &AtomicBool) {
         max_files: 1,
         max_read_bytes: u64::MAX / 4,
     };
-    let mut want = |e: &Entry| e.volume == vol && e.path == path && e.deleted == del && !e.dir;
+    // The file's on-disk details, kept when the walk reaches it (sent with a preview).
+    let matched = std::cell::Cell::new(false);
+    let info: std::cell::RefCell<Vec<(&'static str, String)>> = Default::default();
+    let mut want = |e: &Entry| {
+        let hit = e.volume == vol && e.path == path && e.deleted == del && !e.dir;
+        if hit && !matched.get() {
+            matched.set(true);
+            *info.borrow_mut() = e.ondisk.clone();
+        }
+        hit
+    };
     let mut sink = |e: &Entry, chunk: &[u8], _last: bool| {
         found = true;
         size = e.size;
@@ -1443,6 +1453,15 @@ fn run_read(m: Msc, req: &ReadRequest, out: &Out, stop: &AtomicBool) {
     }));
     if r.is_err() {
         return end(size, sent, "the file system could not be read");
+    }
+    if req.kind == ReadKind::Preview {
+        for (k, v) in info.borrow().iter() {
+            out.fields("FILEINFO", &[id.clone(), (*k).into(), v.clone()]);
+        }
+    }
+    if !found && matched.get() {
+        // Listed, with no data to stream: an empty file.
+        return end(0, 0, "ok");
     }
     if !found {
         return end(0, 0, "not found (deleted, a folder, or not readable)");

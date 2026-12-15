@@ -153,8 +153,14 @@ on a volume.
 Opening a file shows its properties on the left, laid out like the Properties tab: path, all
 three times, its attributes in words, its flags (their meaning on hover), its alternate data
 streams, Defender's result, and what its first bytes say it is, so a .pdf that is really a
-program is named as such. Its content is on the right as text or hex, only the lines that
-fit. Deleted files are read too, from what is still where their data was: on FAT the chain
+program is named as such. Under it, On disk says where and how the file system keeps the
+file: the NTFS record and its sequence, hard links, where the data lives (inside the record,
+or in how many extents from which cluster), compression and encryption, and the times in the
+file's own name entry; on FAT the first cluster and the 8.3 name; on exFAT the first cluster,
+whether it is one unbroken run, and its valid data length. Tools that fake a file's times
+change NTFS's standard times only, so a file created before its own name entry was is
+flagged, as is an exFAT file that keeps bytes past its valid length. Its content is on the
+right as text or hex, only the lines that fit. Deleted files are read too, from what is still where their data was: on FAT the chain
 is gone, so the data is read as one run from the first cluster; exFAT keeps the chain; NTFS
 keeps the record with its runs or the data itself.
 

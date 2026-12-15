@@ -134,6 +134,12 @@ fn build(files: &[CapFile], vol: (u16, usize)) -> Index {
 pub fn explain(flag: &str) -> &'static str {
     match flag {
         "executable" => "runs as a program",
+        "timestamps-altered" => {
+            "its NTFS times say it was created before its own name entry was, or are whole seconds unlike that entry's: set by a tool (timestomping), or copied with times kept"
+        }
+        "past-valid-data" => {
+            "exFAT keeps more of it than its valid length; the rest reads as zeros but stays on the stick"
+        }
         "script" => "runs as a script (batch, PowerShell, VBScript, JScript, HTA)",
         "shortcut" => "a shortcut: opening it runs whatever it points to (how LNK worms spread)",
         "autorun" => "autorun.inf or desktop.ini: tells Windows what to show or run",
@@ -1444,6 +1450,30 @@ fn detail(
             row(cx, "Defender", "nothing found", T1, None);
         } else if cap.av_done.contains_key(&vol.0) || cap.av_sel.contains_key(&vol.0) {
             row(cx, "Defender", "not scanned", AMBER, None);
+        }
+    }
+    // ---- on disk: where and how the file system keeps it (sent with the preview)
+    if let Some(pv) = pv.filter(|pv| !pv.ondisk.is_empty()) {
+        c_y += 16.0;
+        c_y += widgets::section(cx, p, pos2(x0, c_y), lw, "ON DISK", None);
+        for (n, (k, v)) in pv.ondisk.iter().enumerate() {
+            let bad = k == "Timestamps";
+            let (resp, h) = widgets::kv(
+                cx,
+                ui,
+                p,
+                pos2(x0, c_y),
+                lw,
+                label_w,
+                k,
+                v,
+                if bad { VERM } else { T1 },
+                ("file-disk", n),
+            );
+            if resp.clicked() {
+                widgets::copy(cx.ctx, v.clone());
+            }
+            c_y += h;
         }
     }
     let ly = c_y;
