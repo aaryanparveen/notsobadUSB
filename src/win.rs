@@ -516,13 +516,20 @@ unsafe fn dacl_writers_are_admins(
                         || IsWellKnownSid(sid, WinBuiltinAdministratorsSid) != 0
                 };
                 if !admin {
-                    return Err("its DACL lets someone other than SYSTEM or Administrators write to it".into());
+                    return Err(
+                        "its DACL lets someone other than SYSTEM or Administrators write to it"
+                            .into(),
+                    );
                 }
             }
             // Audit, label and other entries grant nothing; any other allow form (object,
             // callback, compound) is not something we ever write: refuse it.
             2 | 3 | 7 | 8 | 13..=16 | 0x11..=0x15 => continue,
-            t => return Err(format!("its DACL has an entry of type {t} we do not accept")),
+            t => {
+                return Err(format!(
+                    "its DACL has an entry of type {t} we do not accept"
+                ));
+            }
         }
     }
     Ok(())
@@ -659,7 +666,13 @@ mod secure_dir_tests {
         let (mut present, mut defaulted) = (0, 0);
         let mut dacl: *mut ACL = std::ptr::null_mut();
         unsafe { GetSecurityDescriptorDacl(sd, &mut present, &mut dacl, &mut defaulted) };
-        let r = unsafe { super::dacl_writers_are_admins(if present != 0 { dacl } else { std::ptr::null_mut() }) };
+        let r = unsafe {
+            super::dacl_writers_are_admins(if present != 0 {
+                dacl
+            } else {
+                std::ptr::null_mut()
+            })
+        };
         unsafe { LocalFree(sd as _) };
         r
     }

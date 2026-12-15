@@ -555,14 +555,23 @@ mod tests {
     fn record_keys_are_private() {
         let cap = r"SOFTWARE\notsobadUSB\Gate\Capture";
         assert!(is_under(cap, PRIVATE_ROOTS[0]));
-        assert!(is_under(&format!(r"{cap}\00ff00ff00ff00ff"), PRIVATE_ROOTS[0]));
+        assert!(is_under(
+            &format!(r"{cap}\00ff00ff00ff00ff"),
+            PRIVATE_ROOTS[0]
+        ));
         assert!(is_under(
             r"software\NOTSOBADUSB\gate\sandbox\1234",
             PRIVATE_ROOTS[1]
         ));
-        assert!(is_under(r"SOFTWARE\notsobadUSB\Gate\Sandbox\", PRIVATE_ROOTS[1]));
+        assert!(is_under(
+            r"SOFTWARE\notsobadUSB\Gate\Sandbox\",
+            PRIVATE_ROOTS[1]
+        ));
         // Not a prefix match on the name: a sibling key is not private.
-        assert!(!is_under(r"SOFTWARE\notsobadUSB\Gate\CaptureX", PRIVATE_ROOTS[0]));
+        assert!(!is_under(
+            r"SOFTWARE\notsobadUSB\Gate\CaptureX",
+            PRIVATE_ROOTS[0]
+        ));
         assert!(!is_under(r"SOFTWARE\notsobadUSB\Gate", PRIVATE_ROOTS[0]));
     }
 
