@@ -47,7 +47,12 @@ pub fn show(app: &mut App, ctx: &Context, ui: &mut Ui, r: Rect) {
             f.flags.iter().any(|g| g == "ads")
                 && f.flags.iter().any(|g| g == "executable" || g == "script")
         });
-        if !c.av.is_empty()
+        // Detections, including ones past the kept list's cap or only counted in AVDONE.
+        let av_found = !c.av.is_empty()
+            || c.av_dropped > 0
+            || c.av_hits.values().any(|n| *n > 0)
+            || c.av_done.values().any(|d| d.hits > 0);
+        if av_found
             || ads_payload
             || has("hidden-in-metafile")
             || has("double-extension")

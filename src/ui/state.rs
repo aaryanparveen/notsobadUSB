@@ -157,6 +157,26 @@ fn clean_text(s: &str, max: usize) -> String {
     out
 }
 
+/// The unit a reader note names: "unit 3: ..." is 3, "unit 1:0: ..." interface 1, LUN 0
+/// (as `gate::msc::unit_name` writes them). `None` when it names none.
+fn unit_of_note(t: &str) -> Option<u16> {
+    let rest = t.strip_prefix("unit ")?;
+    let digits = |s: &str| -> Option<(u16, usize)> {
+        let n = s.bytes().take_while(u8::is_ascii_digit).count();
+        (n > 0 && n <= 5).then(|| s[..n].parse().ok().map(|v| (v, n)))?
+    };
+    let (a, n) = digits(rest)?;
+    let after = &rest[n..];
+    if let Some(lun) = after.strip_prefix(':').and_then(|x| digits(x)) {
+        // "1:0" followed by the end of the name.
+        let tail = &after[1 + lun.1..];
+        if (tail.is_empty() || tail.starts_with([':', ' '])) && a <= 255 && lun.0 <= 255 {
+            return Some((a << 8) | lun.0);
+        }
+    }
+    (after.is_empty() || after.starts_with([':', ' '])).then_some(a)
+}
+
 /// Caps on what one capture keeps (the helper and the VM are not trusted to be brief).
 const MAX_DISKS: usize = 64;
 const MAX_VOLUMES: usize = 256;
@@ -236,8 +256,10 @@ pub struct CaptureView {
     pub av_requested: bool,
     /// Microsoft Defender's detections: (unit, volume, path on the stick, threat).
     pub av: Vec<(u16, usize, String, String)>,
-    /// Detections past the cap, not kept.
+    /// Detections past the cap, not kept, or not readable: while any, no unit is called clean.
     pub av_dropped: u32,
+    /// Every detection line per unit, kept or not (the list above is capped).
+    pub av_hits: std::collections::BTreeMap<u16, u32>,
     /// Files Defender scanned whole and found nothing in: (unit, volume, path). Anything not
     /// here and not in `av` was not scanned (cut, skipped, deleted, or no scan ran).
     pub av_ok: std::collections::HashSet<(u16, usize, String)>,
@@ -248,6 +270,11 @@ pub struct CaptureView {
     /// The reader said its listing was cut short (an INCOMPLETE line, or a note marked
     /// "incomplete: "). A flag, so no cap on stored notes can lose it.
     pub incomplete: bool,
+    /// The units those lines named ("unit N: ..."), so one unit's gap does not cast doubt on
+    /// another's.
+    pub incomplete_units: BTreeSet<u16>,
+    /// Something was incomplete that no unit can be named for: every unit is in doubt.
+    pub incomplete_unattributed: bool,
 }
 
 /// What Defender's scan of one unit came to (an AVDONE line).
@@ -427,6 +454,7 @@ impl CaptureView {
         units.extend(self.av_done.keys().copied());
         units.extend(self.av_skip.keys().copied());
         units.extend(self.av.iter().map(|a| a.0));
+        units.extend(self.av_hits.keys().copied());
         units.extend(self.files.iter().map(|f| f.unit));
         units
             .into_iter()
@@ -436,7 +464,10 @@ impl CaptureView {
 
     /// Defender's result for one unit.
     pub fn av_verdict(&self, unit: u16) -> AvVerdict {
-        let hits = self.av.iter().filter(|a| a.0 == unit).count();
+        // The detection list is capped: count from the uncapped counter and from AVDONE.
+        let hits = (self.av_hits.get(&unit).copied().unwrap_or(0) as usize)
+            .max(self.av.iter().filter(|a| a.0 == unit).count())
+            .max(self.av_done.get(&unit).map_or(0, |d| d.hits as usize));
         if hits > 0 {
             return AvVerdict::Found(hits);
         }
@@ -470,7 +501,13 @@ impl CaptureView {
                 unscanned += 1;
             }
         }
-        if unscanned == 0 && done.complete && done.not_copied == 0 && self.files_dropped == 0 {
+        // Clean only for a listing that is whole: a file never listed was never checked here.
+        if unscanned == 0
+            && done.complete
+            && done.not_copied == 0
+            && self.av_dropped == 0
+            && self.unit_listing_complete(unit)
+        {
             AvVerdict::Clean(ok)
         } else {
             AvVerdict::Partly {
@@ -512,17 +549,27 @@ impl CaptureView {
             "AV" => {
                 self.av_requested = true;
                 let f: Vec<&str> = text.splitn(4, '\t').collect();
-                if let (Some(u), Some(v), Some(p), Some(t)) = (
+                match (
                     f.first().and_then(|x| x.parse::<u16>().ok()),
                     f.get(1).and_then(|x| x.parse::<usize>().ok()),
                     f.get(2),
                     f.get(3),
                 ) {
-                    if self.av.len() < MAX_AV {
-                        self.av.push((u, v, p.to_string(), clean_name(t)));
-                    } else {
-                        self.av_dropped += 1;
+                    (Some(u), Some(v), Some(p), Some(t)) => {
+                        // Counted whatever happens to the line itself.
+                        if self.av_hits.len() < MAX_AV_UNITS || self.av_hits.contains_key(&u) {
+                            *self.av_hits.entry(u).or_default() += 1;
+                        } else {
+                            self.av_dropped += 1;
+                        }
+                        if self.av.len() < MAX_AV {
+                            self.av.push((u, v, p.to_string(), clean_name(t)));
+                        } else {
+                            self.av_dropped += 1;
+                        }
                     }
+                    // A detection we can't read is still a detection somewhere.
+                    _ => self.av_dropped += 1,
                 }
             }
             "AVOK" => {
@@ -606,7 +653,7 @@ impl CaptureView {
                     if let Some(i) = self.disks.iter().position(|x| x.unit == d.unit) {
                         // One unit reported twice: its listings may be mixed. Never let the
                         // second report clear the first one's error.
-                        self.incomplete = true;
+                        self.mark_incomplete(Some(d.unit));
                         let note = format!(
                             "{} was reported twice; what is listed for it may be mixed",
                             unit_label(d.unit)
@@ -665,14 +712,14 @@ impl CaptureView {
                     std::sync::Arc::make_mut(&mut self.files).push(f)
                 }
                 Some(_) => self.files_dropped += 1,
-                // A file line we can't read is a file we can't show.
-                None => self.incomplete = true,
+                // A file line we can't read is a file we can't show (on some unit).
+                None => self.mark_incomplete(None),
             },
             "NOTE" | "INCOMPLETE" => {
                 let t = clean_text(text, MAX_NOTE_CHARS);
                 let inc = kind == "INCOMPLETE" || t.contains("incomplete: ");
                 if inc {
-                    self.incomplete = true;
+                    self.mark_incomplete(unit_of_note(&t));
                 }
                 self.push_note(t, kind == "INCOMPLETE");
             }
@@ -695,6 +742,31 @@ impl CaptureView {
         if self.notes.len() > MAX_ACTIVITY {
             self.notes.drain(..100);
         }
+    }
+
+    /// The listing is incomplete, on `unit` when it is known.
+    fn mark_incomplete(&mut self, unit: Option<u16>) {
+        self.incomplete = true;
+        match unit {
+            Some(u) if self.incomplete_units.len() < MAX_AV_UNITS || self.incomplete_units.contains(&u) => {
+                self.incomplete_units.insert(u);
+            }
+            _ => self.incomplete_unattributed = true,
+        }
+    }
+
+    /// Whether everything on `unit` was listed and kept: no read error, nothing the reader
+    /// called incomplete on it (or on no unit in particular), and nothing this side dropped.
+    pub fn unit_listing_complete(&self, unit: u16) -> bool {
+        !self.incomplete_unattributed
+            && !self.incomplete_units.contains(&unit)
+            && self.files_dropped == 0
+            && self.not_kept == 0
+            && self.lines_dropped == 0
+            && !self
+                .disks
+                .iter()
+                .any(|d| d.unit == unit && !d.error.is_empty())
     }
 
     /// A storage note; the reasons a listing is incomplete get room past the cap.
@@ -1761,6 +1833,88 @@ mod capture_tests {
             ("AVDONE", "0\t1\t1\tcomplete\tfalse\t1\t0\t0\tstopped during the scan"),
         ]);
         assert_eq!(c.av_verdict(0), AvVerdict::Found(1));
+    }
+
+    /// A unit whose listing is not whole is never "nothing found", even when every file that
+    /// was listed has an AVOK; another unit's gap does not spoil it.
+    #[test]
+    fn clean_needs_a_whole_listing() {
+        let base = [
+            ("DISK", "0\tA\tB\t1\t100\t512\t0\ttrue\t"),
+            ("DISK", "1\tA\tC\t1\t100\t512\t0\ttrue\t"),
+            ("FILE", "0\t0\t\\a.txt\tfalse\t1\tfalse\tfalse\t\t\t\t\t\tfalse"),
+            ("AVOK", "0\t0\t\\a.txt"),
+            ("AVDONE", "0\t1\t0\tcomplete\ttrue\t1\t1\t0\t"),
+        ];
+        assert_eq!(view(&base).av_verdict(0), AvVerdict::Clean(1));
+        let long = file(0, &format!("\\{}", "p".repeat(MAX_PATH_BYTES)));
+        let cases: [(&str, &str); 7] = [
+            ("INCOMPLETE", "unit 0: listing cut short: the read budget ran out"),
+            ("NOTE", "unit 0: incomplete: folder \\x not read"),
+            ("INCOMPLETE", "something was cut short somewhere"),
+            ("FILE", "not a file line"),
+            ("FILE", &long),
+            ("DROPPED", "0\t1"),
+            ("AV", "garbage"),
+        ];
+        for (k, t) in cases {
+            let mut c = view(&base);
+            c.apply_line(k, t);
+            assert!(
+                matches!(c.av_verdict(0), AvVerdict::Partly { .. }),
+                "{k} {t:.60}: {:?}",
+                c.av_verdict(0)
+            );
+        }
+        // A read error on the unit itself.
+        let mut c = view(&base);
+        c.apply_line("DISK", "0\tA\tB\t1\t100\t512\t0\ttrue\tREAD at 5: command failed");
+        assert!(matches!(c.av_verdict(0), AvVerdict::Partly { .. }));
+        // Volumes past the cap.
+        let mut c = view(&base);
+        c.not_kept = 1;
+        assert!(matches!(c.av_verdict(0), AvVerdict::Partly { .. }));
+        // Unit 1 (interface 0) or unit 1:0 being incomplete says nothing about unit 0.
+        for other in ["unit 1: listing cut short: x", "unit 1:0: CD listing cut short: UDF tree not listed"] {
+            let mut c = view(&base);
+            c.apply_line("INCOMPLETE", other);
+            assert!(c.listing_incomplete());
+            assert_eq!(c.av_verdict(0), AvVerdict::Clean(1), "{other}");
+        }
+        assert_eq!(unit_of_note("unit 1:0: x"), Some(256));
+        assert_eq!(unit_of_note("unit 3: x"), Some(3));
+        assert_eq!(unit_of_note("unit 3 and the units after it: not read"), Some(3));
+        assert_eq!(unit_of_note("units: x"), None);
+        assert_eq!(unit_of_note("unit 99999: x"), None);
+    }
+
+    /// The kept detection list is capped; the count is not.
+    #[test]
+    fn detections_past_the_cap_still_count() {
+        let mut c = view(&[("DISK", "0\tA\tB\t1\t100\t512\t0\ttrue\t")]);
+        for i in 0..(MAX_AV + 5) {
+            c.apply_line("AV", &format!("0\t0\t\\f{i}.exe\tTrojan:Win32/Test"));
+        }
+        assert_eq!(c.av.len(), MAX_AV);
+        assert_eq!(c.av_verdict(0), AvVerdict::Found(MAX_AV + 5));
+        // A unit whose detections were all lost on the way, but whose AVDONE counted them.
+        let c = view(&[
+            ("DISK", "1\tA\tB\t1\t100\t512\t0\ttrue\t"),
+            ("FILE", "1\t0\t\\a.txt\tfalse\t1\tfalse\tfalse\t\t\t\t\t\tfalse"),
+            ("AVOK", "1\t0\t\\a.txt"),
+            ("AVDONE", "1\t2\t3\tcomplete\ttrue\t1\t1\t0\t"),
+        ]);
+        assert_eq!(c.av_verdict(1), AvVerdict::Found(3));
+        // Another unit's detections dropped past the cap: no unit is called clean.
+        let mut c = view(&[
+            ("DISK", "0\tA\tB\t1\t100\t512\t0\ttrue\t"),
+            ("FILE", "0\t0\t\\a.txt\tfalse\t1\tfalse\tfalse\t\t\t\t\t\tfalse"),
+            ("AVOK", "0\t0\t\\a.txt"),
+            ("AVDONE", "0\t1\t0\tcomplete\ttrue\t1\t1\t0\t"),
+        ]);
+        assert_eq!(c.av_verdict(0), AvVerdict::Clean(1));
+        c.av_dropped = 1;
+        assert!(matches!(c.av_verdict(0), AvVerdict::Partly { .. }));
     }
 
     #[test]
