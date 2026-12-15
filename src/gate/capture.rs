@@ -210,11 +210,21 @@ fn bind(instance: &str, dn: u32, rec: &reg::Key, report: &mut Vec<String>, log: 
     }
     report.push(format!("E2 pass: WinUSB installed without a policy sync (reboot needed: {})", reboot != 0));
 
-    // E3b: it must still be off.
-    if problem(instance) != Some(CM_PROB_DISABLED) {
-        return Err(format!("E3b FAIL: after the install the device is not disabled (problem {:?})", problem(instance)));
+    // E3b: whatever runs now must be WinUSB alone. DiInstallDevice clears the disabled flag
+    // and starts the device (seen on Windows 11 Home 26300), which is safe only because the
+    // driver is WinUSB: it passes nothing to Windows' input stack. So: the service must be
+    // WinUSB (checked above) and no child device may exist (a HID driver would create HID
+    // collections under it). Anything else: switch it off and stop.
+    let children = cfg::locate(instance, false).map(cfg::children).unwrap_or_default();
+    if !children.is_empty() {
+        if let Some(n) = cfg::locate(instance, false) {
+            unsafe { CM_Disable_DevNode(n, CM_DISABLE_PERSIST | 0x4) };
+        }
+        let ids: Vec<String> = children.iter().filter_map(|c| cfg::device_id(*c)).collect();
+        return Err(format!("E3b FAIL: child devices appeared under it ({}); switched it off", ids.join(", ")));
     }
-    report.push("E3b pass: still switched off after the install (it never ran)".into());
+    let state = if problem(instance) == Some(CM_PROB_DISABLED) { "still switched off" } else { "running under WinUSB only, no child devices" };
+    report.push(format!("E3b pass: {state}"));
     Ok(())
 }
 
@@ -465,7 +475,7 @@ pub fn session(instance: &str, fingerprint: &str, out: &Out, stop: &std::sync::a
         // The fail-safe holds: WinUSB is installed and the device has never run. Switch on.
         let _ = rec.set_sz("Phase", "Live");
         rec.flush();
-        if unsafe { CM_Enable_DevNode(dn, 0) } != 0 {
+        if problem(instance) == Some(CM_PROB_DISABLED) && unsafe { CM_Enable_DevNode(dn, 0) } != 0 {
             return Err("could not switch the device on under WinUSB".into());
         }
         // Bound and verified: no gate change may wait on a capture that runs for minutes.

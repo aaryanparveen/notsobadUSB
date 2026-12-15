@@ -595,14 +595,28 @@ impl eframe::App for App {
             let waiting = self.model.devices.iter().find(|d| {
                 d.present && !self.model.gate_announced.contains(&d.id) && d.report.as_ref().map(|r| r.driverless).unwrap_or(false)
             });
+            // With a keyboard or mouse in it, start capturing straight away (setting, on by
+            // default): it shows what the device tries to type while it stays quarantined.
+            let auto = waiting.and_then(|d| d.report.clone()).filter(|r| self.settings.auto_capture && crate::gate::has_hid(r) && crate::gate::is_elevated());
             if let Some(id) = waiting.map(|d| d.id.clone()) {
                 self.model.gate_announced.insert(id.clone());
-                self.model.selected = Some(id);
+                self.model.selected = Some(id.clone());
                 tray::show_main();
                 ctx.send_viewport_cmd(ViewportCommand::Visible(true));
                 ctx.send_viewport_cmd(ViewportCommand::Minimized(false));
                 ctx.send_viewport_cmd(ViewportCommand::Focus);
+                if let Some(r) = auto {
+                    if self.capture_proc.is_none() {
+                        let fp = crate::gate::fingerprint(&r);
+                        self.capture_start(&id, &fp);
+                    }
+                }
             }
+        }
+        // Unplugged devices can be announced (and captured) again when they come back.
+        {
+            let present: std::collections::BTreeSet<String> = self.model.devices.iter().filter(|d| d.present).map(|d| d.id.clone()).collect();
+            self.model.gate_announced.retain(|id| present.contains(id));
         }
 
         // Close → tray (unless quitting from the tray menu). Never close during a hold.
