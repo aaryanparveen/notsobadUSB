@@ -1,0 +1,6 @@
+[build]
+target = "x86_64-pc-windows-msvc"
+
+[target.x86_64-pc-windows-msvc]
+# self-contained exe: no vcruntime140.dll dependency
+rustflags = ["-C", "target-feature=+crt-static"]
