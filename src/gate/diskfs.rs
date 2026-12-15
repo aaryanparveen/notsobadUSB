@@ -298,7 +298,35 @@ const FAT12_BAND: std::ops::RangeInclusive<u64> = 4080..=4095;
 /// its subdirectories (NTFS: sorted by depth, then path), so the entry limit cannot hide
 /// root-level files behind a deep tree. Never panics and never fails hard.
 pub fn scan(dev: &mut dyn Blocks, limits: &Limits, emit: &mut dyn FnMut(Found)) {
-    run_scan(dev, limits, limits.max_read_bytes, None, emit);
+    run_scan(dev, limits, limits.max_read_bytes, None, None, emit);
+}
+
+/// Where a listed file's data starts on the device, in device blocks: its first cluster (at
+/// most [`READ_CHUNK_BYTES`]), or for NTFS data kept inside the MFT record (`resident`), that
+/// record.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Located {
+    pub lba: u64,
+    /// 1 ..= max(1, READ_CHUNK_BYTES / block size), never past the end of the device.
+    pub count: u32,
+    pub resident: bool,
+}
+
+/// Lists exactly like [`scan`] (same volumes, entries, flags and notes) and, for every live
+/// non-directory entry `pick` returns true for, also says where its data starts through
+/// `located` (nothing when it has none: empty, broken first cluster, data in an extension
+/// record). Finding that reads nothing more on FAT and exFAT; on NTFS it reads the file's MFT
+/// record once more (uncached, counted against the read budget like any read; a failure there
+/// only leaves the file unlocated). Deleted entries are never located.
+pub fn scan_locating(
+    dev: &mut dyn Blocks,
+    limits: &Limits,
+    pick: &mut dyn FnMut(&Entry) -> bool,
+    located: &mut dyn FnMut(&Entry, Located),
+    emit: &mut dyn FnMut(Found),
+) {
+    let loc = Locator { pick, located };
+    run_scan(dev, limits, limits.max_read_bytes, None, Some(loc), emit);
 }
 
 /// Walks exactly like [`scan`] (same volumes, entries, flags and notes) and, for every
@@ -331,7 +359,7 @@ pub fn extract(
         stopped: false,
     };
     let budget = limits.max_read_bytes.saturating_add(x.max_read_bytes);
-    run_scan(dev, limits, budget, Some(ex), emit);
+    run_scan(dev, limits, budget, Some(ex), None, emit);
 }
 
 fn run_scan<'a>(
@@ -339,6 +367,7 @@ fn run_scan<'a>(
     limits: &Limits,
     budget: u64,
     ex: Option<Extractor<'a>>,
+    loc: Option<Locator<'a>>,
     emit: &mut dyn FnMut(Found),
 ) {
     let bs = u64::from(dev.block_size());
@@ -375,6 +404,7 @@ fn run_scan<'a>(
         fs_bytes: None,
         sampled: 0,
         ex,
+        loc,
     };
     let (parts, layout) = partitions(&mut ctx);
     for (start, len, kind) in table_gaps(total, bs, &parts, &layout) {
@@ -942,6 +972,13 @@ struct Ctx<'a> {
     sampled: u64,
     /// extract(): the caller's filter and sink, and what has been streamed.
     ex: Option<Extractor<'a>>,
+    /// scan_locating(): which files to locate, and where their locations go.
+    loc: Option<Locator<'a>>,
+}
+
+struct Locator<'a> {
+    pick: &'a mut dyn FnMut(&Entry) -> bool,
+    located: &'a mut dyn FnMut(&Entry, Located),
 }
 
 struct Extractor<'a> {
@@ -1055,6 +1092,14 @@ impl Ctx<'_> {
             Some(d) if self.ex.is_some() && !e.dir => Some((e.clone(), d)),
             _ => None,
         };
+        // scan_locating(): where the data of a file the caller picked starts.
+        let find = match (data, self.loc.as_mut()) {
+            (Some(d), Some(l)) if !dup && !e.dir => (l.pick)(&e).then(|| (e.clone(), d)),
+            _ => None,
+        };
+        if let Some((entry, d)) = find {
+            locate_file(self, &entry, d);
+        }
         if !dup {
             self.entries += 1;
             self.out.push(Found::Entry(e));
@@ -4690,6 +4735,83 @@ fn walk_ntfs(ctx: &mut Ctx, b: &[u8], vol_off: u64) -> Option<String> {
 }
 
 // ------------------------------------------------------------------------------------------
+// Where file data starts (scan_locating)
+
+/// Tells the locator where `entry`'s data starts, when it has any. Silent: a file that cannot
+/// be located is simply not reported (the listing's own notes are unchanged).
+fn locate_file(ctx: &mut Ctx, entry: &Entry, d: FileData<'_>) {
+    let Some((off, len, resident)) = first_data(ctx, d) else {
+        return;
+    };
+    let (bs, total) = (ctx.disk.bs, ctx.disk.total);
+    let lba = off / bs;
+    let end = off.saturating_add(len.max(1)).div_ceil(bs).min(total);
+    let count = end.saturating_sub(lba).min((READ_CHUNK_BYTES / bs).max(1));
+    let Ok(count) = u32::try_from(count) else {
+        return;
+    };
+    if lba >= total || count == 0 {
+        return;
+    }
+    if let Some(l) = ctx.loc.as_mut() {
+        (l.located)(
+            entry,
+            Located {
+                lba,
+                count,
+                resident,
+            },
+        );
+    }
+}
+
+/// Device byte offset and length of the first piece of a file's data, and whether that is
+/// the MFT record itself (resident NTFS data). `None` for an empty file or one whose data
+/// can't be placed.
+fn first_data(ctx: &mut Ctx, d: FileData<'_>) -> Option<(u64, u64, bool)> {
+    match d {
+        FileData::Clusters(s) => {
+            if s.len == 0 || !s.cl.valid(s.first) {
+                return None;
+            }
+            Some((s.cl.off(s.first)?, s.cl.cluster_bytes.min(s.len), false))
+        }
+        FileData::Mft { vol, rec, stream } => {
+            let vofs = rec.checked_mul(vol.rs)?;
+            let mut raw = read_virtual(&mut ctx.disk, &vol.exts, vofs, vol.rs).ok()?;
+            let mut m = parse_mft_record(&mut raw).ok()?;
+            let (size, resident, runs) = match stream {
+                None => (m.data_size?, m.data_res.is_some(), m.data_runs.take()),
+                Some((i, name)) => match m.streams.get_mut(i) {
+                    Some((n, a)) if n == name => (a.size, a.res.is_some(), a.runs.take()),
+                    _ => return None,
+                },
+            };
+            if size == 0 {
+                return None;
+            }
+            if resident {
+                // The data is in the record: where the record sits on the device.
+                let x = vol
+                    .exts
+                    .iter()
+                    .find(|x| x.vstart <= vofs && vofs - x.vstart < x.len)?;
+                let at = x.phys?.checked_add(vofs - x.vstart)?;
+                return Some((at, vol.rs, true));
+            }
+            let runs = decode_runs(runs.as_deref()?).ok()?;
+            let (exts, _) = runs_to_extents(&runs, vol.cluster, vol.vol_off);
+            // The first cluster that is really on the device (a sparse start holds nothing).
+            let x = exts
+                .iter()
+                .find(|x| x.phys.is_some() && x.len > 0 && x.vstart < size)?;
+            let len = vol.cluster.min(x.len).min(size - x.vstart);
+            Some((x.phys?, len, false))
+        }
+    }
+}
+
+// ------------------------------------------------------------------------------------------
 // File contents (extract)
 
 /// Per-file and remaining-total byte caps for one file.
@@ -5055,7 +5177,7 @@ fn extract_mft(
 // ------------------------------------------------------------------------------------------
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     // ---- in-memory device -----------------------------------------------------------------
@@ -5362,10 +5484,10 @@ mod tests {
     }
 
     const FAT32_PART: usize = 1 << 20;
-    const FAT32_DATA: usize = FAT32_PART + (32 + 128) * 512;
+    pub(crate) const FAT32_DATA: usize = FAT32_PART + (32 + 128) * 512;
 
     /// MBR + one FAT32 partition at 1 MiB (4 MiB, 512-byte clusters); DOCS spans clusters 3 and 5.
-    fn fat32_mbr_image(bs: usize) -> Vec<u8> {
+    pub(crate) fn fat32_mbr_image(bs: usize) -> Vec<u8> {
         let vol_secs = 8192usize;
         let mut img = vec![0u8; FAT32_PART + vol_secs * 512];
         img[446] = 0x80;
@@ -5502,7 +5624,7 @@ mod tests {
     }
 
     /// exFAT superfloppy: 512-byte clusters, root at cluster 4, NoFatChain subdir at cluster 5.
-    fn exfat_image() -> Vec<u8> {
+    pub(crate) fn exfat_image() -> Vec<u8> {
         let mut img = vec![0u8; 96 * 512];
         put(&mut img, 0, &[0xEB, 0x76, 0x90]);
         put(&mut img, 3, b"EXFAT   ");
@@ -5764,7 +5886,7 @@ mod tests {
     const NT_INV_RUNS: [u8; 10] = [0x21, 2, 0xDC, 0x00, 0x01, 2, 0x11, 2, 4, 0];
     const NT_RUN2_LCN: usize = 120;
 
-    fn nt_rec_off(n: usize) -> usize {
+    pub(crate) fn nt_rec_off(n: usize) -> usize {
         if n < 20 {
             NT_MFT_LCN * 512 + n * 1024
         } else {
@@ -5773,7 +5895,7 @@ mod tests {
     }
 
     /// NTFS superfloppy, 512-byte clusters, 1 KiB records, $MFT in two runs (records 0-19, 20-39).
-    fn ntfs_image() -> Vec<u8> {
+    pub(crate) fn ntfs_image() -> Vec<u8> {
         let mut img = vec![0u8; 256 * 512];
         put(&mut img, 0, &[0xEB, 0x52, 0x90]);
         put(&mut img, 3, b"NTFS    ");
@@ -7973,5 +8095,91 @@ mod tests {
         let (p, c) = stream_paths("\\f", &["a", "a<2>", "a"]);
         assert!(c);
         assert_eq!(p, ["\\f:a", "\\f:a<2>", "\\f:a<3>"]);
+    }
+
+    // ---- scan_locating ---------------------------------------------------------------------
+
+    fn locate_with(
+        img: Vec<u8>,
+        pick: &dyn Fn(&Entry) -> bool,
+    ) -> (Vec<Found>, Vec<(String, Located)>) {
+        let mut found = Vec::new();
+        let mut at = Vec::new();
+        {
+            let mut p = |e: &Entry| {
+                assert!(!e.dir && !e.deleted, "{e:?}");
+                pick(e)
+            };
+            let mut l = |e: &Entry, x: Located| at.push((e.path.clone(), x));
+            let mut dev = Mem::new(img, 512);
+            scan_locating(&mut dev, &Limits::default(), &mut p, &mut l, &mut |f| {
+                found.push(f)
+            });
+        }
+        (found, at)
+    }
+
+    fn at(lba: usize, count: u32, resident: bool) -> Located {
+        Located {
+            lba: lba as u64,
+            count,
+            resident,
+        }
+    }
+
+    #[test]
+    fn scan_locating_lists_like_scan_and_finds_first_clusters() {
+        // FAT32, 512-byte clusters: README.TXT at cluster 6, photo.jpg.lnk at 7 (then 10).
+        // Everything else is empty or has no valid first cluster.
+        let img = fat32_mbr_image(512);
+        let (f, got) = locate_with(img.clone(), &|_| true);
+        assert_eq!(f, run(img.clone()), "lists exactly like scan");
+        let cl = |c: usize| (FAT32_DATA + (c - 2) * 512) / 512;
+        let mut got_sorted = got.clone();
+        got_sorted.sort_by(|a, b| a.0.cmp(&b.0));
+        assert_eq!(
+            got_sorted,
+            [
+                ("\\README.TXT".to_string(), at(cl(6), 1, false)),
+                ("\\photo.jpg.lnk".to_string(), at(cl(7), 1, false)),
+            ]
+        );
+        // Only what pick() wants.
+        let (_, got) = locate_with(img, &|e| e.path.ends_with(".lnk"));
+        assert_eq!(got, [("\\photo.jpg.lnk".to_string(), at(cl(7), 1, false))]);
+
+        // exFAT: cluster c at block 32 + c - 2; NoFatChain files too; deleted gone.exe never.
+        let (f, got) = locate_with(exfat_image(), &|_| true);
+        assert_eq!(f, run(exfat_image()));
+        for (path, c) in [
+            ("\\hello.txt", 6),
+            ("\\after.lnk", 9),
+            ("\\dir\\run.ps1", 7),
+        ] {
+            assert!(
+                got.contains(&(path.to_string(), at(32 + c - 2, 1, false))),
+                "{path}: {got:?}"
+            );
+        }
+        assert!(got.iter().all(|(p, _)| !p.contains("gone")));
+
+        // NTFS: invoice.pdf.exe's first run is at LCN 220; doc.txt and desktop.ini are
+        // resident, so their data is their 1 KiB MFT record; orphan.txt has no $DATA.
+        let (f, got) = locate_with(ntfs_image(), &|_| true);
+        assert_eq!(f, run(ntfs_image()));
+        let find_at = |p: &str| got.iter().find(|(x, _)| x == p).map(|x| x.1);
+        assert_eq!(
+            find_at("\\folder\\invoice.pdf.exe"),
+            Some(at(220, 1, false))
+        );
+        assert_eq!(
+            find_at("\\folder\\doc.txt"),
+            Some(at(nt_rec_off(31) / 512, 2, true))
+        );
+        assert_eq!(
+            find_at("\\desktop.ini"),
+            Some(at(nt_rec_off(32) / 512, 2, true))
+        );
+        assert_eq!(find_at("\\<orphaned>\\orphan.txt"), None);
     }
 }
