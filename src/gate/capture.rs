@@ -604,6 +604,9 @@ pub fn session(instance: &str, fingerprint: &str, out: &Out, stop: &std::sync::a
             }
         };
         stop.store(true, Ordering::Release);
+        // Close the queue first: a reader blocked on a full queue then gets an error and exits,
+        // so joining can never hang and the teardown always runs.
+        drop(rx);
         for hif in &hids {
             unsafe { WinUsb_AbortPipe(hif.handle as _, hif.pipe) };
         }

@@ -116,6 +116,8 @@ pub struct GateState {
     /// None = intact (or off); Some(reason) = the live policy no longer matches what we wrote.
     pub integrity: Option<String>,
     pub foreign_policy: bool,
+    /// The gate's own policy is still in force but its records are gone (see orphaned_ours).
+    pub orphaned: bool,
     pub allow_count: usize,
     pub self_test: Option<String>,
     pub since: Option<String>,
@@ -133,7 +135,8 @@ pub fn state() -> GateState {
         enabled,
         phase: format!("{ph:?}"),
         integrity: if enabled { policy::integrity().err() } else { None },
-        foreign_policy: !enabled && reg::exists(RESTRICTIONS),
+        foreign_policy: !enabled && reg::exists(RESTRICTIONS) && !policy::policy_empty(),
+        orphaned: policy::orphaned_ours(),
         allow_count: reg::read_list(&policy::list_path(policy::ALLOW_IDS)).len(),
         self_test: ours.as_ref().and_then(|k| k.sz("SelfTest")),
         since: ours.as_ref().and_then(|k| k.sz("Since")),

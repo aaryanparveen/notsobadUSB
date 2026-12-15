@@ -515,6 +515,10 @@ fn install_new() -> Result<*mut core::ffi::c_void, u32> {
 }
 
 fn install_mouse() {
+    // The mouse is never blocked any more, so no mouse hook (no cost on every mouse move).
+    if !Shared::MOUSE_HOOK {
+        return;
+    }
     let h = unsafe { SetWindowsHookExW(WH_MOUSE_LL, Some(mouse_proc), GetModuleHandleW(std::ptr::null()), 0) };
     if !h.is_null() {
         let old = MHOOK.swap(h, AcqRel);

@@ -274,8 +274,19 @@ pub fn remove_all() -> Result<(), String> {
         const DETACHED_PROCESS: u32 = 0x0000_0008;
         let sys = super::system32();
         let ping = sys.join("PING.EXE");
-        let cmdline = format!("/d /s /c \"\"{}\" -n 3 127.0.0.1 >nul & rd /s /q \"{}\"\"", ping.display(), dir.display());
-        return match std::process::Command::new(sys.join("cmd.exe")).raw_arg(cmdline).creation_flags(CREATE_NO_WINDOW | DETACHED_PROCESS).spawn() {
+        let regx = sys.join("reg.exe");
+        // Skip the delete if the gate was turned on again meanwhile (its key exists again):
+        // the folder then holds the fresh helper.
+        let cmdline = format!(
+            "/d /s /c \"\"{}\" -n 3 127.0.0.1 >nul & \"{}\" query HKLM\\{} >nul 2>&1 || rd /s /q \"{}\"\"",
+            ping.display(),
+            regx.display(),
+            super::GATE_KEY,
+            dir.display()
+        );
+        // CREATE_NO_WINDOW only: with DETACHED_PROCESS, ping gets a console window of its own.
+        let _ = DETACHED_PROCESS;
+        return match std::process::Command::new(sys.join("cmd.exe")).raw_arg(cmdline).creation_flags(CREATE_NO_WINDOW).spawn() {
             Ok(_) => Ok(()),
             Err(e) => {
                 use windows_sys::Win32::Storage::FileSystem::{MOVEFILE_DELAY_UNTIL_REBOOT, MoveFileExW};

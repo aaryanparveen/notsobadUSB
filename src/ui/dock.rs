@@ -269,12 +269,18 @@ fn wrapped(ctx: &Context, p: &Painter, pos: egui::Pos2, j: egui::text::LayoutJob
 
 pub fn takeover(app: &mut App, ctx: &Context, ui: &mut Ui, area: Rect) {
     let p = ui.painter().clone();
-    // Block clicks to everything below.
-    let _ = ui.interact(area, ui.id().with("takeover-block"), Sense::click_and_drag());
+    // Block clicks to everything below; a click outside the alarm card closes the alarm
+    // (and silences it). The hold itself keeps going.
+    let scrim = ui.interact(area, ui.id().with("takeover-block"), Sense::click_and_drag());
     app.gfx.field(ctx, &p, area, Pattern::Bayer { m: 4, k: 12 }, SCRIM, None, 1.0);
     let w = (area.width() - 80.0).min(1040.0);
     let h = (area.height() - 40.0).min(672.0);
     let r = Rect::from_center_size(area.center(), vec2(w, h));
+    if scrim.clicked() && scrim.interact_pointer_pos().is_some_and(|pos| !r.contains(pos)) {
+        app.model.takeover = false;
+        app.model.muted = true;
+        return;
+    }
     p.rect_filled(r, 0.0, hex(0x110A08));
     p.rect_stroke(r, 0.0, Stroke::new(2.0, VERM), StrokeKind::Inside);
     let sh = app.sh;

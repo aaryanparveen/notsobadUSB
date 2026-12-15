@@ -395,6 +395,9 @@ impl Model {
                 self.armed_clock = None;
                 self.unlock_code = None;
                 self.takeover = false;
+                for d in self.devices.iter_mut() {
+                    d.held_keyboard = false;
+                }
                 self.push_row(&s, RowIcon::Info, "Shield off", "", 1);
             }
             Event::HookInstalled { ok, err } => {

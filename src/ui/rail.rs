@@ -145,6 +145,8 @@ fn layers(app: &mut App, ctx: &Context, ui: &mut Ui, r: Rect) -> f32 {
                 "answer the admin prompt".into()
             } else if app.model.gate.enabled {
                 format!("{} allowed", app.model.gate.allow_count)
+            } else if app.model.gate.orphaned {
+                "left on by a failed switch · click to clear".into()
             } else if app.model.gate.installed {
                 "helper left over".into()
             } else {
@@ -197,7 +199,7 @@ fn layers(app: &mut App, ctx: &Context, ui: &mut Ui, r: Rect) -> f32 {
                 }
                 1 => {
                     // A left-over helper (gate off) is removed by "disable".
-                    let action = if app.model.gate.enabled || app.model.gate.installed { "disable" } else { "enable" };
+                    let action = if app.model.gate.enabled || app.model.gate.installed || app.model.gate.orphaned { "disable" } else { "enable" };
                     let mut args = format!("--gate {action}");
                     if action == "enable" {
                         // Kept (not forgotten): keyboards you trusted with their code, and devices
@@ -239,7 +241,7 @@ pub fn status_badge(app: &App, dev: &super::state::DeviceEntry) -> Badge {
         Badge::Disconnected
     } else if dev.switched_off {
         Badge::SwitchedOff
-    } else if dev.held_keyboard {
+    } else if dev.held_keyboard && app.sh.armed && app.sh.keyboard_held {
         Badge::Held
     } else if app.model.gate.enabled && report.is_some_and(|r| r.driverless) {
         Badge::Waiting

@@ -392,6 +392,12 @@ pub fn enable(o: &EnableOptions, log: Log) -> Result<String, String> {
     if phase() == Phase::On {
         return Ok("already on".into());
     }
+    if orphaned_ours() {
+        remove_orphan(log)?;
+    }
+    if !reg::exists(GATE_KEY) && policy_empty() {
+        reg::delete_tree(RESTRICTIONS);
+    }
     let p = plan(o.hid_friendly);
     if !p.foreign.is_empty() && !o.consent_foreign {
         return Err(format!("another tool set device-install policy that would weaken the gate: {}. Enable again with consent to keep it.", p.foreign.join("; ")));
@@ -454,8 +460,49 @@ pub fn enable(o: &EnableOptions, log: Log) -> Result<String, String> {
     }
 }
 
+/// The gate's own policy, left in force with no gate state (its records were lost, e.g. a
+/// cleanup that raced a quick off-and-on). Recognised by our exact deny list, so a policy
+/// another tool wrote is never mistaken for it.
+/// The policy key exists but holds no value anywhere (an empty shell): enforces nothing.
+pub fn policy_empty() -> bool {
+    reg::exists(RESTRICTIONS) && reg::snapshot(RESTRICTIONS).is_some_and(|v| v.is_empty())
+}
+
+pub fn orphaned_ours() -> bool {
+    if reg::exists(GATE_KEY) || !reg::exists(RESTRICTIONS) {
+        return false;
+    }
+    let deny: BTreeSet<String> = reg::read_list(&list_path(DENY_IDS)).into_iter().map(|s| s.to_uppercase()).collect();
+    super::DENY_DEVICE_IDS.iter().all(|d| deny.contains(&d.to_uppercase())) && DENY_EXTRA.iter().all(|d| deny.contains(&d.to_uppercase()))
+}
+
+/// Removes an orphaned gate policy (see `orphaned_ours`). Its backup was lost with the
+/// records; the gate only ever writes this policy over none or over a backed-up one, and a
+/// backed-up one would have kept the records, so the state before it is "no policy".
+fn remove_orphan(log: Log) -> Result<(), String> {
+    log("found the gate's own policy left behind without its records; removing it");
+    if let Some(k) = reg::open(RESTRICTIONS, true) {
+        for flag in ["DenyRemovableDevices", DENY_CLS, DENY_IDS] {
+            k.delete_value(flag);
+        }
+        k.flush();
+    }
+    if !reg::delete_tree(RESTRICTIONS) {
+        return Err("could not remove the left-over gate policy".into());
+    }
+    sync(log);
+    Ok(())
+}
+
 pub fn disable(log: Log) -> Result<(), String> {
     recover(log)?;
+    if orphaned_ours() {
+        return remove_orphan(log);
+    }
+    if !reg::exists(GATE_KEY) && policy_empty() {
+        reg::delete_tree(RESTRICTIONS); // an empty shell enforces nothing; just tidy it away
+        return Ok(());
+    }
     if phase() == Phase::Off && !reg::exists(GATE_KEY) {
         return Ok(());
     }

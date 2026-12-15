@@ -246,6 +246,10 @@ pub fn append_list(path: &str, items: &[String]) -> Result<usize, u32> {
 
 /// Removes items from a policy list by rewriting it in place.
 pub fn remove_from_list(path: &str, items: &[String]) -> Result<(), u32> {
+    // Never create a list (or the policy key above it) just to remove from it.
+    if !exists(path) {
+        return Ok(());
+    }
     let gone: std::collections::HashSet<String> = items.iter().map(|s| s.to_uppercase()).collect();
     let keep: Vec<String> = read_list(path).into_iter().filter(|s| !gone.contains(&s.to_uppercase())).collect();
     write_list(path, &keep)

@@ -67,6 +67,9 @@ pub fn elevation_for(action: &str, args: &str) -> Result<(std::path::PathBuf, St
             Some(p) => (p, args.to_string()),
             None => (me, install_then()),
         },
+        // From an app already running as admin, this exe removes the helper folder at once.
+        // Otherwise the installed copy (it schedules removing its own folder).
+        "disable" if super::is_elevated() => (me, args.to_string()),
         "disable" => (installed_exe().unwrap_or(me), args.to_string()),
         _ => (me, args.to_string()),
     })
@@ -91,6 +94,9 @@ pub fn relaunch_elevated(args: &[String]) -> bool {
 }
 
 pub fn run_elevated(exe: &std::path::Path, args: &str) -> Result<u32, String> {
+    // The helper's confirmation dialogs must be able to come to the front (Windows keeps a
+    // background process from stealing focus; the app is in front and lets it).
+    unsafe { windows_sys::Win32::UI::WindowsAndMessaging::AllowSetForegroundWindow(u32::MAX /* ASFW_ANY */) };
     // Already admin (Run as administrator): start the helper directly, no prompt.
     if super::is_elevated() {
         use std::os::windows::process::CommandExt;
@@ -241,7 +247,9 @@ pub fn cli(args: &[String]) -> u32 {
                 s.self_test.clone().unwrap_or_else(|| "never run".into()),
                 s.integrity.as_ref().map(|i| format!(" · INTEGRITY: {i}")).unwrap_or_default()
             );
-            if s.foreign_policy {
+            if s.orphaned {
+                println!("note: the gate's own policy is still in force but its records are gone; turning the gate on or off clears it");
+            } else if s.foreign_policy {
                 println!("note: a device-install policy that notsobadUSB did not write is present");
             }
             EXIT_OK

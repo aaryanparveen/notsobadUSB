@@ -334,9 +334,14 @@ impl Shared {
     }
 
     /// Mouse input is blocked while an untrusted keyboard/mouse is held or a threat hold runs.
+    /// Whether the low-level mouse hook is installed at all.
+    pub const MOUSE_HOOK: bool = false;
+
     #[inline]
     pub fn mouse_blocked(&self) -> bool {
-        self.keyboard_held() || (tick_ms() < self.block_until.load(Acquire) && self.threat.load(Acquire))
+        // The mouse is never blocked (user decision): an untrusted mouse device is switched
+        // off as a device instead, which leaves your own mouse working.
+        false
     }
 
     #[inline]
