@@ -91,7 +91,8 @@ pub fn assess(r: &DeviceReport, b: &Behaviour) -> Risk {
     let kb_has_led = r.hid.iter().any(|h| h.is_keyboard() && h.has_led_output);
     let macro_mouse = kb && mouse && !kb_has_led && !disk && !net && !serial;
     if macro_mouse {
-        add(15, "Mouse with programmable keys: its macro buttons are a keyboard, so it can type".into());
+        // Wording only: the score must not drop on attacker-controlled descriptors.
+        add(20, "Mouse with programmable keys (or something imitating one): its keyboard interface can type".into());
     } else if kb {
         add(20, "Presents a keyboard: it can type commands into any window".into());
     }
@@ -143,7 +144,7 @@ pub fn assess(r: &DeviceReport, b: &Behaviour) -> Risk {
             add(5, "Miscellaneous/IAD device class with a keyboard function".into());
         }
     }
-    for h in r.hid.iter().filter(|h| h.is_keyboard() && !macro_mouse) {
+    for h in r.hid.iter().filter(|h| h.is_keyboard()) {
         if !h.has_led_output {
             add(15, "Keyboard has no LED output report (Caps/Num Lock): common in injection firmware".into());
             break;
@@ -195,7 +196,7 @@ pub fn assess(r: &DeviceReport, b: &Behaviour) -> Risk {
     } else if net {
         "Adds a network adapter. Unplug unless you expected one.".into()
     } else if macro_mouse {
-        "A mouse with programmable keys. Its macro buttons act as a keyboard. Fine if it is yours: trust it once.".into()
+        "A mouse with programmable keys, or an implant imitating one. It can type. Trust it only if you know where it came from.".into()
     } else if kb {
         "A keyboard. Make sure it is one you just plugged in on purpose.".into()
     } else if level == Level::Clean {

@@ -8,6 +8,10 @@ fn main() {
     let (engine, rx) = Engine::start(Box::new(|| {}));
     std::thread::sleep(std::time::Duration::from_millis(300));
     engine.arm();
+    let internal = engine.shared.internal.read().unwrap();
+    println!("internal (kept on unplug): {} of {}", internal.len(), engine.shared.baseline.read().unwrap().len());
+    for id in internal.iter().filter(|i| i.starts_with("USB\\") || i.starts_with("HID\\")).take(8) { println!("  {id}"); }
+    drop(internal);
     let end = std::time::Instant::now() + std::time::Duration::from_secs(secs);
     while std::time::Instant::now() < end {
         if let Ok(s) = rx.recv_timeout(std::time::Duration::from_millis(200)) {

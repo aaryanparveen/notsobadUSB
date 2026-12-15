@@ -225,6 +225,9 @@ pub struct Shared {
     pub hook_ok: AtomicBool,
     pub cfg: Config,
     pub baseline: RwLock<HashSet<String>>,
+    /// Baseline entries that belong to the machine itself (internal keyboard, webcam...):
+    /// kept across unplug/replug events caused by sleep and resume.
+    pub internal: RwLock<HashSet<String>>,
     pub trusted: RwLock<HashSet<String>>,
     pub new_keyboards: Mutex<HashSet<String>>,
     /// Lock-free mirror of `new_keyboards.len()`. While non-zero the keyboard stays
@@ -265,6 +268,7 @@ impl Shared {
                 selftest_every_s: AtomicU32::new(120),
             },
             baseline: RwLock::new(HashSet::new()),
+            internal: RwLock::new(HashSet::new()),
             trusted: RwLock::new(HashSet::new()),
             new_keyboards: Mutex::new(HashSet::new()),
             held_keyboards: AtomicU32::new(0),
@@ -452,6 +456,16 @@ impl Shared {
         }
     }
 
+    /// Drops a removable device's interface from the baseline when it is unplugged.
+    pub fn forget_baseline(&self, instance_upper: &str) {
+        if self.internal.read().map(|i| i.contains(instance_upper)).unwrap_or(false) {
+            return;
+        }
+        if let Ok(mut b) = self.baseline.write() {
+            b.remove(instance_upper);
+        }
+    }
+
     pub fn is_known(&self, instance_upper: &str) -> bool {
         self.baseline.read().map(|b| b.contains(instance_upper)).unwrap_or(false)
             || self.trusted.read().map(|t| t.contains(instance_upper)).unwrap_or(false)
@@ -538,8 +552,12 @@ impl Engine {
         }
         let ids = crate::device::cfg::present_device_ids();
         let n = ids.len();
+        let internal: HashSet<String> = ids.iter().filter(|id| crate::device::cfg::is_internal(id)).map(|s| s.to_uppercase()).collect();
         if let Ok(mut b) = self.shared.baseline.write() {
             *b = ids.into_iter().map(|s| s.to_uppercase()).collect();
+        }
+        if let Ok(mut i) = self.shared.internal.write() {
+            *i = internal;
         }
         self.shared.release_keyboards();
         self.shared.armed.store(true, Release);

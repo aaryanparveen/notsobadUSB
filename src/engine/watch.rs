@@ -107,10 +107,11 @@ fn on_interface(arrival: bool, class_guid: GUID, path: String) {
     };
     let upper = instance.to_uppercase();
     let on_usb = usb_root.is_some() || usb_ish(&upper);
-    // Known = in the arm-time baseline, or trusted by the user. Trust is stored per USB
-    // device (`USB\\VID_..\\serial`), so a trusted mouse stays trusted when it re-enumerates
-    // or adds collections.
-    let is_new = !shared.is_known(&upper) && !usb_root.as_deref().map(|r| shared.is_known(&r.to_uppercase())).unwrap_or(false);
+    // Known = this exact interface instance was in the arm-time baseline or was trusted by the
+    // user. Never inherited from a parent: a known device that grows a new keyboard
+    // collection must still be held. (Child IDs of serial-numbered devices are stable across
+    // ports, so a trusted mouse stays trusted on any port.)
+    let is_new = !shared.is_known(&upper);
     let armed = shared.armed.load(Acquire);
 
     let _ = ctx.tx.send(Event::Iface(IfaceEvent {
@@ -158,7 +159,12 @@ fn on_interface(arrival: bool, class_guid: GUID, path: String) {
         } else if is_new && class.is_attack_surface() {
             let _ = ctx.tx.send(Event::Alert { level: AlertLevel::Warning, class, instance: instance.clone() });
         }
-    } else if class == IfaceClass::Keyboard {
+    } else {
+        // Unplugged: a removable device leaves the baseline, so a clone on the same port (or
+        // the same device later) is treated as new. Internal devices stay (sleep/resume).
+        shared.forget_baseline(&upper);
+    }
+    if !arrival && class == IfaceClass::Keyboard {
         if shared.unhold_keyboard(&upper) {
             let _ = ctx.tx.send(Event::KeyboardGone { instance });
             shared.end_reason(BlockReason::NewKeyboard, 3_000);

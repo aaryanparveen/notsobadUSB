@@ -328,3 +328,11 @@ pub fn devnode_reg_string(dn: u32, software: bool, name: &str) -> Option<String>
     unsafe { RegCloseKey(hk) };
     (r == 0).then(|| from_wide(&buf[..(cb as usize / 2).min(buf.len())]))
 }
+
+/// True if the device belongs to the computer itself (the "local machine" container),
+/// e.g. a laptop's built-in keyboard, touchpad or webcam.
+pub fn is_internal(instance: &str) -> bool {
+    use windows_sys::Win32::Devices::Properties::DEVPKEY_Device_InLocalMachineContainer;
+    let Some(dn) = locate(instance, false) else { return false };
+    matches!(prop(dn, &DEVPKEY_Device_InLocalMachineContainer), Some(PropValue::Bool(true)))
+}
