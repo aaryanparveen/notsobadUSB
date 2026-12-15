@@ -114,7 +114,11 @@ fn layers(app: &mut App, ctx: &Context, ui: &mut Ui, r: Rect) -> f32 {
     let hr = app.gfx.ptext(ctx, &p, r.min + vec2(20.0, 9.0), "LAYERS", 2.0, T2, Pt::default());
     p.text(pos2(hr.max.x + 10.0, r.min.y + 16.0), Align2::LEFT_CENTER, format!("{active} of 4"), monof(11.0), T3);
     let svc_state = app.model.gate.service;
-    let svc = if svc_state == crate::gate::service::SvcState::NotInstalled { "NO SERVICE".to_string() } else { format!("SERVICE {}", svc_state.label().to_uppercase()) };
+    let svc = match (app.model.gate.enabled, svc_state) {
+        (false, crate::gate::service::SvcState::NotInstalled) => "NOTHING INSTALLED".to_string(),
+        (true, crate::gate::service::SvcState::NotInstalled) => "SERVICE MISSING".to_string(),
+        (_, s) => format!("SERVICE {}", s.label().to_uppercase()),
+    };
     let svc = svc.as_str();
     let sw = widgets::job_w(ctx, micro(svc, T3));
     widgets::job_at(ctx, &p, pos2(r.max.x - 20.0 - sw, r.min.y + 10.0), micro(svc, T3), 200.0);
@@ -133,7 +137,7 @@ fn layers(app: &mut App, ctx: &Context, ui: &mut Ui, r: Rect) -> f32 {
         L {
             name: "QUARANTINE GATE",
             sub: if app.model.gate_busy {
-                "waiting for the admin prompt…".into()
+                "admin helper running · see its prompts…".into()
             } else if app.model.gate.enabled {
                 format!("on · {} allowed · new devices wait", app.model.gate.allow_count)
             } else if app.model.gate.installed {
@@ -164,8 +168,10 @@ fn layers(app: &mut App, ctx: &Context, ui: &mut Ui, r: Rect) -> f32 {
         widgets::clip(ctx, &p, lr.min + vec2(42.0, 21.0), &l.sub, monof(11.0), T3, 220.0);
         let tg = Rect::from_min_size(pos2(lr.max.x - 56.0, lr.min.y + 11.0), vec2(36.0, 18.0));
         let resp = widgets::toggle(ui, &p, tg, l.on, l.enabled, MINT, ("layer", i));
-        if !l.enabled {
-            resp.clone().on_hover_text("Coming next: a one-time admin service that keeps new devices driverless until you approve them.");
+        if i == 1 && app.model.gate_busy {
+            resp.clone().on_hover_text("The admin helper is running: approve the UAC prompt, then answer its own dialogs.");
+        } else if i == 2 {
+            resp.clone().on_hover_text("Not built yet.");
         }
         if resp.clicked() && l.enabled {
             match i {

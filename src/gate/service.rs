@@ -86,8 +86,10 @@ pub fn ensure_install_dir() -> Result<std::path::PathBuf, String> {
     Ok(dir)
 }
 
-/// Copies the exe to Program Files and registers + starts the service. Elevated only.
-pub fn install() -> Result<(), String> {
+/// Copies the exe to Program Files and registers the service; starts it only when `start`
+/// (the gate must already be on: a service that starts while the gate is off unregisters
+/// itself as a crash leftover). Elevated only.
+pub fn install(start: bool) -> Result<(), String> {
     let dir = ensure_install_dir()?;
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let target = dir.join("notsobadusb.exe");
@@ -146,7 +148,7 @@ pub fn install() -> Result<(), String> {
         let mut actions = [SC_ACTION { Type: SC_ACTION_RESTART, Delay: 5_000 }, SC_ACTION { Type: SC_ACTION_RESTART, Delay: 30_000 }, SC_ACTION { Type: SC_ACTION_RESTART, Delay: 60_000 }];
         let fa = SERVICE_FAILURE_ACTIONSW { dwResetPeriod: 86_400, lpRebootMsg: std::ptr::null_mut(), lpCommand: std::ptr::null_mut(), cActions: 3, lpsaActions: actions.as_mut_ptr() };
         ChangeServiceConfig2W(s.0, SERVICE_CONFIG_FAILURE_ACTIONS, &fa as *const _ as *const core::ffi::c_void);
-        if StartServiceW(s.0, 0, std::ptr::null()) == 0 {
+        if start && StartServiceW(s.0, 0, std::ptr::null()) == 0 {
             let e = GetLastError();
             if e != 1056 {
                 // 1056 = already running
@@ -155,6 +157,34 @@ pub fn install() -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+/// Starts the registered service (no-op when already running).
+pub fn start() -> Result<(), String> {
+    unsafe {
+        let m = Sc(OpenSCManagerW(std::ptr::null(), std::ptr::null(), SC_MANAGER_CONNECT));
+        let n = wide(SERVICE_NAME);
+        let s = Sc(OpenServiceW(m.0, n.as_ptr(), SERVICE_START));
+        if s.0.is_null() {
+            return Err(format!("the service is not registered (error {})", GetLastError()));
+        }
+        if StartServiceW(s.0, 0, std::ptr::null()) == 0 && GetLastError() != 1056 {
+            return Err(format!("StartService: error {}", GetLastError()));
+        }
+    }
+    Ok(())
+}
+
+/// Takes the gate lock in 1 s slices so a stop request is never ignored while waiting.
+fn lock_or_stop() -> Option<super::GateLock> {
+    loop {
+        if STOP.load(Ordering::Acquire) {
+            return None;
+        }
+        if let Some(l) = super::lock(1_000) {
+            return Some(l);
+        }
+    }
 }
 
 fn stop() -> Result<(), String> {
@@ -297,15 +327,22 @@ unsafe extern "system" fn service_main(_argc: u32, _argv: *mut windows_sys::core
     report(SERVICE_RUNNING);
     let mut log = |s: &str| super::elevate::log_line(&format!("service: {s}"));
     use super::policy::{self, Phase};
-    // Finish a change a crash interrupted (restores the previous policy).
-    let _ = policy::recover(&mut log);
-    if policy::phase() == Phase::Off {
-        // Left over from a crash while the gate is off: unregister so it does not come back
-        // at the next boot. The app offers to remove the files.
-        log("gate is off: unregistering the left-over service");
-        delete_self();
-        report(SERVICE_STOPPED);
-        return;
+    {
+        // Never while an enable/approve/disable is running (they hold the lock).
+        let Some(_g) = lock_or_stop() else {
+            report(SERVICE_STOPPED);
+            return;
+        };
+        // Finish a change a crash interrupted (restores the previous policy).
+        let _ = policy::recover(&mut log);
+        if policy::phase() == Phase::Off {
+            // Left over from a crash while the gate is off: unregister so it does not come
+            // back at the next boot. The app offers to remove the files.
+            log("gate is off: unregistering the left-over service");
+            delete_self();
+            report(SERVICE_STOPPED);
+            return;
+        }
     }
     let started = crate::win::tick_ms();
     let mut boot_test_done = false;
@@ -313,17 +350,24 @@ unsafe extern "system" fn service_main(_argc: u32, _argv: *mut windows_sys::core
     let mut last_integrity = 0u64;
     while !STOP.load(Ordering::Acquire) {
         // Poll cheaply: one CfgMgr lookup per one-time approval every 3 s.
-        for root in policy::unplugged_once() {
-            policy::revoke_once(&root, &mut log);
+        let gone = policy::unplugged_once();
+        if !gone.is_empty() {
+            if let Some(_g) = super::lock(500) {
+                for root in gone {
+                    policy::revoke_once(&root, &mut log);
+                }
+            }
         }
         let now = crate::win::tick_ms();
         // Windows updates can change enforcement: prove it again after every boot, once the
         // system has settled.
         if !boot_test_done && now - started > 90_000 && policy::phase() == Phase::On {
-            boot_test_done = true;
-            match super::selftest::run(&mut log) {
-                Ok(m) => log(&format!("boot self-test PASS: {m}")),
-                Err(e) => log(&format!("boot self-test FAIL: {e}")),
+            if let Some(_g) = super::lock(500) {
+                boot_test_done = true;
+                match super::selftest::run(&mut log) {
+                    Ok(m) => log(&format!("boot self-test PASS: {m}")),
+                    Err(e) => log(&format!("boot self-test FAIL: {e}")),
+                }
             }
         }
         // Tamper evidence: log when the policy stops (or starts again) matching what we wrote.

@@ -138,7 +138,9 @@ pub fn state() -> GateState {
         service: service::status(),
         once: reg::open(ONCE_KEY, false).map(|k| k.values().len()).unwrap_or(0),
         hid_friendly: ours.as_ref().and_then(|k| k.dword("HidFriendly")) == Some(1),
-        installed: service::install_dir().join("notsobadusb.exe").exists(),
+        // Anything of ours under Program Files or a registered service counts: while the gate
+        // is off there should be nothing, and the UI offers to remove what is left.
+        installed: service::existing_install_dir().is_some() || service::status() != service::SvcState::NotInstalled,
     }
 }
 
@@ -195,6 +197,41 @@ pub fn fingerprint(r: &crate::device::DeviceReport) -> String {
         eat(&u.config_raw);
     }
     format!("{h:016x}")
+}
+
+/// Serialises every gate change across processes (the elevated helper, its install-then
+/// parent and the service): none of them may act while another is half-way through.
+/// Global\ objects can only be created by admins/services, so a standard user cannot squat
+/// the name. An abandoned lock (holder crashed) is taken over; recover() repairs the state.
+pub struct GateLock(windows_sys::Win32::Foundation::HANDLE);
+
+impl Drop for GateLock {
+    fn drop(&mut self) {
+        unsafe {
+            windows_sys::Win32::System::Threading::ReleaseMutex(self.0);
+            windows_sys::Win32::Foundation::CloseHandle(self.0);
+        }
+    }
+}
+
+pub fn lock(timeout_ms: u32) -> Option<GateLock> {
+    use windows_sys::Win32::Foundation::{CloseHandle, WAIT_ABANDONED, WAIT_OBJECT_0};
+    use windows_sys::Win32::System::Threading::{CreateMutexW, OpenMutexW, SYNCHRONIZATION_SYNCHRONIZE, WaitForSingleObject};
+    let name = crate::win::wide(r"Global\notsobadUSB.gate");
+    let mut h = unsafe { CreateMutexW(std::ptr::null(), 0, name.as_ptr()) };
+    if h.is_null() {
+        h = unsafe { OpenMutexW(SYNCHRONIZATION_SYNCHRONIZE, 0, name.as_ptr()) };
+    }
+    if h.is_null() {
+        return None;
+    }
+    match unsafe { WaitForSingleObject(h, timeout_ms) } {
+        WAIT_OBJECT_0 | WAIT_ABANDONED => Some(GateLock(h)),
+        _ => {
+            unsafe { CloseHandle(h) };
+            None
+        }
+    }
 }
 
 /// A name the device gives itself, for display next to security decisions: quoted, capped

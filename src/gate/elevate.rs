@@ -238,7 +238,10 @@ pub fn cli(args: &[String]) -> u32 {
             if !matches!(args.get(1).map(String::as_str), Some("enable" | "approve")) {
                 return fail("install-then only runs enable or approve");
             }
-            if let Err(e) = super::service::install() {
+            // Start the service now only if the gate is already on (approve); after an
+            // enable it is started once the gate is on (below).
+            let on = policy::phase() == policy::Phase::On;
+            if let Err(e) = super::service::install(on) {
                 let _ = cleanup_if_off(&mut log);
                 return fail(&format!("install failed: {e}"));
             }
@@ -250,7 +253,12 @@ pub fn cli(args: &[String]) -> u32 {
                     EXIT_ERROR
                 }
             };
-            if let Err(e) = cleanup_if_off(&mut log) {
+            let _g = super::lock(120_000);
+            if policy::phase() == policy::Phase::On {
+                if let Err(e) = super::service::start() {
+                    show("notsobadUSB gate", &format!("the gate is on, but its service did not start: {e}"), true);
+                }
+            } else if let Err(e) = cleanup_if_off(&mut log) {
                 show("notsobadUSB gate", &e, true);
             }
             code
@@ -258,6 +266,7 @@ pub fn cli(args: &[String]) -> u32 {
         // Off: normally from the installed copy (removes itself after exit); also from the
         // app's exe, so a missing helper never blocks turning the gate off.
         "disable" | "uninstall" => {
+            let Some(_g) = super::lock(120_000) else { return fail("another gate change is still running; try again in a minute") };
             log_line("disable requested");
             if let Err(e) = policy::disable(&mut log) {
                 return fail(&e);
@@ -270,6 +279,7 @@ pub fn cli(args: &[String]) -> u32 {
         }
         // Leaves nothing behind (minimal policy, verified restore, no log folder).
         "selftest" => {
+            let Some(_g) = super::lock(120_000) else { return fail("another gate change is still running; try again in a minute") };
             match super::selftest::standalone(&mut log) {
                 Ok(m) => {
                     console(&format!("RESULT: PASS: {m}"));
@@ -282,6 +292,7 @@ pub fn cli(args: &[String]) -> u32 {
         // Everything below loosens or sets security state: only from the installed copy.
         _ if !running_installed() => fail("refused: enable and approve run only from the installed copy in Program Files"),
         "enable" => {
+            let Some(_g) = super::lock(120_000) else { return fail("another gate change is still running; try again in a minute") };
             log_line("enable requested");
             let keep: Vec<String> = args.windows(2).filter(|w| w[0] == "--keep").map(|w| w[1].clone()).filter(|k| super::safe_instance_id(k)).collect();
             let o = policy::EnableOptions { hid_friendly: has(args, "--hid-friendly"), consent_foreign: has(args, "--consent-foreign"), keep_phantoms: keep };
@@ -306,6 +317,15 @@ pub fn cli(args: &[String]) -> u32 {
             }
         }
         "approve" => {
+            // The revoking service must run while the gate is on (it may be missing after a
+            // crash); start it before taking the lock, since it takes the lock at start.
+            if policy::phase() == policy::Phase::On && super::service::status() != super::service::SvcState::Running {
+                if let Err(e) = super::service::install(true) {
+                    console(&format!("could not start the service: {e}"));
+                }
+                std::thread::sleep(std::time::Duration::from_millis(500));
+            }
+            let Some(_g) = super::lock(120_000) else { return fail("another gate change is still running; try again in a minute") };
             let (Some(id), Some(mode)) = (args.get(1), args.get(2).and_then(|m| Mode::parse(m))) else {
                 console("usage: --gate approve <USB instance id> <full|storage|hid> <once|always> <fingerprint>");
                 return EXIT_ERROR;
