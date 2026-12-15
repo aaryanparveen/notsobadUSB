@@ -305,6 +305,8 @@ pub struct Preview {
     pub unit: u16,
     pub volume: usize,
     pub path: String,
+    /// The deleted entry of that path.
+    pub deleted: bool,
     pub bytes: Vec<u8>,
     /// The file's size as listed.
     pub size: u64,

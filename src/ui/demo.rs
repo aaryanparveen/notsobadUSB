@@ -553,6 +553,7 @@ fn stick_capture(mut m: Model) -> (Model, Shield) {
         b.resize(1024, 0);
         c.preview = Some(super::state::Preview {
             id: "demo".into(),
+            deleted: false,
             unit: 0,
             volume: 0,
             path: "\\invoice_2026.pdf.exe".into(),

@@ -72,6 +72,15 @@ pub struct ExportItem {
     pub rel: String,
     /// It came from a folder you picked (so it goes into a folder even if it is alone).
     pub in_folder: bool,
+    /// The deleted entry of that path.
+    pub deleted: bool,
+}
+
+impl ExportItem {
+    /// "l" or "d": which entry of the path the helper should read.
+    fn which(&self) -> &'static str {
+        if self.deleted { "d" } else { "l" }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -583,6 +592,7 @@ impl App {
         unit: u16,
         volume: usize,
         path: &str,
+        deleted: bool,
     ) -> Result<(), String> {
         use std::io::Write;
         let hex: String = path.bytes().map(|b| format!("{b:02x}")).collect();
@@ -596,7 +606,13 @@ impl App {
         let stdin = child.stdin.as_mut().ok_or("no channel to the helper")?;
         let rid = fileexport::new_id();
         stdin
-            .write_all(format!("READ {rid} {unit} {volume} {hex}\n").as_bytes())
+            .write_all(
+                format!(
+                    "READ {rid} {unit} {volume} {hex} {}\n",
+                    if deleted { "d" } else { "l" }
+                )
+                .as_bytes(),
+            )
             .and_then(|_| stdin.flush())
             .map_err(|e| format!("the helper did not take it: {e}"))?;
         if let Some(c) = self.model.device_mut(id).and_then(|d| d.capture.as_mut()) {
@@ -605,6 +621,7 @@ impl App {
                 unit,
                 volume,
                 path: path.to_string(),
+                deleted,
                 ..Default::default()
             });
         }
@@ -729,7 +746,12 @@ impl App {
             let hex: String = it.path.bytes().map(|b| format!("{b:02x}")).collect();
             if let Err(e) = self.helper_line(
                 device,
-                &format!("EXPORT {rid} {} {} {hex}\n", it.unit, it.volume),
+                &format!(
+                    "EXPORT {rid} {} {} {hex} {}\n",
+                    it.unit,
+                    it.volume,
+                    it.which()
+                ),
             ) {
                 fileexport::abandon(&rid, &e);
                 if let Some(c) = self
@@ -769,9 +791,10 @@ impl App {
     pub fn send_scan(&mut self, device: &str, items: &[ExportItem]) {
         for it in items {
             let hex: String = it.path.bytes().map(|b| format!("{b:02x}")).collect();
-            if let Err(e) =
-                self.helper_line(device, &format!("SCAN {} {} {hex}\n", it.unit, it.volume))
-            {
+            if let Err(e) = self.helper_line(
+                device,
+                &format!("SCAN {} {} {hex} {}\n", it.unit, it.volume, it.which()),
+            ) {
                 if let Some(c) = self
                     .model
                     .device_mut(device)

@@ -283,7 +283,7 @@ pub fn scan_files(
     unit: u16,
     out: &Out,
     stop: &AtomicBool,
-    only: Option<&std::collections::HashSet<(usize, String)>>,
+    only: Option<&std::collections::HashSet<(usize, String, bool)>>,
 ) {
     let name = unit_name(unit);
     let skip = |why: &str| out.fields("AVSKIP", &[unit.to_string(), why.to_string()]);
@@ -352,7 +352,7 @@ pub fn scan_files(
             if e.dir {
                 return false;
             }
-            if only.is_some_and(|o| !o.contains(&(e.volume, e.path.clone()))) {
+            if only.is_some_and(|o| !o.contains(&(e.volume, e.path.clone(), e.deleted))) {
                 return false;
             }
             if stop.load(Ordering::Acquire) {
@@ -405,8 +405,10 @@ pub fn scan_files(
             Found::Incomplete(r) => notes.push(r),
             Found::Entry(e)
                 if !e.dir
-                    && !e.deleted
-                    && only.is_none_or(|o| o.contains(&(e.volume, e.path.clone()))) =>
+                    && match only {
+                        Some(o) => o.contains(&(e.volume, e.path.clone(), e.deleted)),
+                        None => !e.deleted,
+                    } =>
             {
                 listed += 1
             }

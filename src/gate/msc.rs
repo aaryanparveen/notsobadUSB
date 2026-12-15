@@ -1315,6 +1315,8 @@ pub struct ReadRequest {
     unit: u16,
     volume: usize,
     path: String,
+    /// The deleted entry of that path (a live and a deleted one can share it).
+    deleted: bool,
 }
 
 /// At most this much of a file is read for a preview.
@@ -1333,11 +1335,16 @@ fn unhex_path(hex: &str) -> Option<String> {
 
 pub fn parse_read(line: &str) -> Option<ReadRequest> {
     let f: Vec<&str> = line.split(' ').collect();
-    let (kind, id, unit, volume, hex) = match f.as_slice() {
-        ["READ", id, u, v, h] => (ReadKind::Preview, *id, *u, *v, *h),
-        ["EXPORT", id, u, v, h] => (ReadKind::Export, *id, *u, *v, *h),
-        ["SCAN", u, v, h] => (ReadKind::Scan, "0000000000000000", *u, *v, *h),
-        ["SCANUNIT", u] => (ReadKind::ScanUnit, "0000000000000000", *u, "0", "2f"),
+    let (kind, id, unit, volume, hex, which) = match f.as_slice() {
+        ["READ", id, u, v, h, w] => (ReadKind::Preview, *id, *u, *v, *h, *w),
+        ["EXPORT", id, u, v, h, w] => (ReadKind::Export, *id, *u, *v, *h, *w),
+        ["SCAN", u, v, h, w] => (ReadKind::Scan, "0000000000000000", *u, *v, *h, *w),
+        ["SCANUNIT", u] => (ReadKind::ScanUnit, "0000000000000000", *u, "0", "2f", "l"),
+        _ => return None,
+    };
+    let deleted = match which {
+        "l" => false,
+        "d" => true,
         _ => return None,
     };
     if id.len() != 16 || !id.bytes().all(|b| b.is_ascii_hexdigit()) {
@@ -1353,6 +1360,7 @@ pub fn parse_read(line: &str) -> Option<ReadRequest> {
         unit: unit.parse().ok()?,
         volume,
         path: unhex_path(hex)?,
+        deleted,
     })
 }
 
@@ -1396,7 +1404,7 @@ fn run_read(m: Msc, req: &ReadRequest, out: &Out, stop: &AtomicBool) {
         ReadKind::Preview => PREVIEW_BYTES as u64,
         _ => u64::MAX,
     };
-    let (vol, path) = (req.volume, req.path.clone());
+    let (vol, path, del) = (req.volume, req.path.clone(), req.deleted);
     let mut sent = 0u64;
     let mut size = 0u64;
     let mut found = false;
@@ -1411,7 +1419,7 @@ fn run_read(m: Msc, req: &ReadRequest, out: &Out, stop: &AtomicBool) {
         max_files: 1,
         max_read_bytes: u64::MAX / 4,
     };
-    let mut want = |e: &Entry| e.volume == vol && e.path == path && !e.deleted && !e.dir;
+    let mut want = |e: &Entry| e.volume == vol && e.path == path && e.deleted == del && !e.dir;
     let mut sink = |e: &Entry, chunk: &[u8], _last: bool| {
         found = true;
         size = e.size;
@@ -1573,8 +1581,10 @@ fn serve_formats(m: Msc, out: &Out, stop: &AtomicBool, defender: bool) {
                 }
             } else if batch[0].kind == ReadKind::Scan {
                 let unit = batch[0].unit;
-                let only: std::collections::HashSet<(usize, String)> =
-                    batch.iter().map(|q| (q.volume, q.path.clone())).collect();
+                let only: std::collections::HashSet<(usize, String, bool)> = batch
+                    .iter()
+                    .map(|q| (q.volume, q.path.clone(), q.deleted))
+                    .collect();
                 let mut d = Disk::new(m, (unit & 0xFF) as u8, out, stop);
                 if d.open().is_ok() {
                     super::defender::scan_files(&mut d, unit, out, stop, Some(&only));
@@ -1749,29 +1759,35 @@ mod format_request_tests {
     #[test]
     fn reads_parse_strictly() {
         let id = "00112233aabbccdd";
-        let r = parse_read(&format!("READ {id} 256 1 5c612e747874")).unwrap();
+        let r = parse_read(&format!("READ {id} 256 1 5c612e747874 l")).unwrap();
         assert_eq!(
-            (r.kind, r.unit, r.volume, r.path.as_str()),
-            (ReadKind::Preview, 256, 1, "\\a.txt")
+            (r.kind, r.unit, r.volume, r.path.as_str(), r.deleted),
+            (ReadKind::Preview, 256, 1, "\\a.txt", false)
         );
-        assert_eq!(
-            parse_read(&format!("EXPORT {id} 0 0 5c61")).unwrap().kind,
-            ReadKind::Export
-        );
-        assert_eq!(parse_read("SCAN 0 0 5c61").unwrap().kind, ReadKind::Scan);
+        let e = parse_read(&format!("EXPORT {id} 0 0 5c61 d")).unwrap();
+        assert!(e.kind == ReadKind::Export && e.deleted);
+        assert_eq!(parse_read("SCAN 0 0 5c61 l").unwrap().kind, ReadKind::Scan);
         assert_eq!(parse_read("SCANUNIT 256").unwrap().kind, ReadKind::ScanUnit);
         assert!(parse_read("SCANUNIT x").is_none());
         assert!(
-            parse_read(&format!("READ {id} 0 0 5c6")).is_none(),
+            parse_read(&format!("READ {id} 0 0 5c61 x")).is_none(),
+            "which one"
+        );
+        assert!(
+            parse_read(&format!("READ {id} 0 0 5c61")).is_none(),
+            "which one is needed"
+        );
+        assert!(
+            parse_read(&format!("READ {id} 0 0 5c6 l")).is_none(),
             "odd hex"
         );
         assert!(
-            parse_read(&format!("READ {id} 0 9999 5c61")).is_none(),
+            parse_read(&format!("READ {id} 0 9999 5c61 l")).is_none(),
             "volume too big"
         );
-        assert!(parse_read(&format!("READ {id} 0 0 5c61 extra")).is_none());
-        assert!(parse_read("READ short 0 0 5c61").is_none(), "bad id");
-        assert!(parse_read(&format!("read {id} 0 0 5c61")).is_none());
+        assert!(parse_read(&format!("READ {id} 0 0 5c61 l extra")).is_none());
+        assert!(parse_read("READ short 0 0 5c61 l").is_none(), "bad id");
+        assert!(parse_read(&format!("read {id} 0 0 5c61 l")).is_none());
     }
 
     #[test]

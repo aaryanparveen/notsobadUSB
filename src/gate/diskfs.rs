@@ -1071,8 +1071,9 @@ impl Ctx<'_> {
         }
     }
 
-    /// Emits a deleted entry: never extracted, counted against MAX_DELETED, not max_entries.
-    fn push_deleted(&mut self, mut e: Entry) {
+    /// Emits a deleted entry, counted against MAX_DELETED, not max_entries; under extract(),
+    /// streams what is still where its data was (it may since have been reused).
+    fn push_deleted(&mut self, mut e: Entry, data: Option<FileData<'_>>) {
         if self.deleted >= MAX_DELETED {
             if self.deleted == MAX_DELETED {
                 self.deleted += 1;
@@ -1094,7 +1095,14 @@ impl Ctx<'_> {
             }
         }
         self.deleted += 1;
+        let job = match data {
+            Some(d) if self.ex.is_some() && !e.dir => Some((e.clone(), d)),
+            _ => None,
+        };
         self.out.push(Found::Entry(e));
+        if let Some((entry, d)) = job {
+            extract_file(self, &entry, d);
+        }
     }
 
     fn flush(&mut self, emit: &mut dyn FnMut(Found)) {
@@ -2842,14 +2850,18 @@ fn fat_list(
         if ctx.disk.dead() {
             return;
         }
-        let entry = entry_at(
-            ctx,
-            format!("{path}\\{}", g.name),
-            &g.name,
-            depth,
-            &g.meta(),
-        );
-        ctx.push_deleted(entry);
+        let m = g.meta();
+        let entry = entry_at(ctx, format!("{path}\\{}", g.name), &g.name, depth, &m);
+        // Deleting clears its FAT chain: what is left is read as one run from its first
+        // cluster, the way it was most likely written.
+        let data = (!m.dir).then_some(FileData::Clusters(Span {
+            cl,
+            first: g.cluster,
+            len: m.size,
+            valid: m.size,
+            contiguous: true,
+        }));
+        ctx.push_deleted(entry, data);
     }
 }
 
@@ -3270,8 +3282,17 @@ fn exfat_list(
             return;
         }
         let name = clean_name(&g.name);
-        let entry = entry_at(ctx, format!("{path}\\{name}"), &name, depth, &g.meta());
-        ctx.push_deleted(entry);
+        let m = g.meta();
+        let entry = entry_at(ctx, format!("{path}\\{name}"), &name, depth, &m);
+        // exFAT leaves a deleted file's FAT chain as it was (only its bitmap bits clear).
+        let data = (!m.dir).then_some(FileData::Clusters(Span {
+            cl,
+            first: g.first,
+            len: g.len,
+            valid: g.valid.min(g.len),
+            contiguous: g.nofat,
+        }));
+        ctx.push_deleted(entry, data);
     }
 }
 
@@ -4458,7 +4479,7 @@ fn walk_ntfs(ctx: &mut Ctx, b: &[u8], vol_off: u64) -> Option<String> {
                 name: l.name.clone(),
                 meta: m,
                 extra: flag.into_iter().collect(),
-                rec: (!r.deleted).then_some(no),
+                rec: Some(no),
                 stream: None,
             };
             if r.deleted {
@@ -4593,7 +4614,12 @@ fn walk_ntfs(ctx: &mut Ctx, b: &[u8], vol_off: u64) -> Option<String> {
         let depth = it.path.matches('\\').count();
         let mut e = entry_at(ctx, it.path, &it.name, depth, &it.meta);
         e.flags.extend(it.extra);
-        ctx.push_deleted(e);
+        let data = it.rec.map(|rec| FileData::Mft {
+            vol: &vol,
+            rec,
+            stream: it.stream.as_ref().map(|(k, raw)| (*k, raw.as_str())),
+        });
+        ctx.push_deleted(e, data);
     }
     multi.sort_unstable_by_key(|(no, _)| *no);
     for (no, paths) in multi.iter().take(16) {
@@ -7768,7 +7794,7 @@ mod tests {
     }
 
     #[test]
-    fn deleted_entries_listed_never_extracted() {
+    fn deleted_entries_are_listed_and_read() {
         let mut img = fat12_image();
         // A deleted file with a long name, after the HID entry (root entry 8).
         let mut del = [
@@ -7800,22 +7826,24 @@ mod tests {
         assert_eq!(g.len(), 1);
         assert_eq!(g[0].path, "\\deleted.exe");
         assert_eq!(g[0].flags, ["executable", "deleted"]);
-        // extract() never streams them.
-        for img in [img, exfat_image(), ntfs_image()] {
+        // extract() streams what is still where their data was: FAT as one run from the
+        // first cluster (its chain is gone), exFAT and NTFS as their entries say.
+        let (_, got) = extract_with(
+            &mut Mem::new(img, 512),
+            Limits::default(),
+            ExtractLimits::default(),
+            &|e| e.deleted,
+        );
+        assert_eq!(got["\\Secret Payload.exe"].data.len(), 321);
+        assert_eq!(got["\\Secret Payload.exe"].lasts, 1);
+        for (img, path) in [(exfat_image(), "\\dir\\gone.exe"), (ntfs_image(), "\\deleted.exe")] {
             let (_, got) = extract_with(
                 &mut Mem::new(img, 512),
                 Limits::default(),
                 ExtractLimits::default(),
-                &|_| true,
+                &|e| e.deleted,
             );
-            assert!(
-                !got.keys().any(|k| k.contains("ELETED")
-                    || k.contains("Secret")
-                    || k.contains("gone")
-                    || k.contains("deleted")),
-                "{:?}",
-                got.keys()
-            );
+            assert!(got.contains_key(path), "{path}: {:?}", got.keys());
         }
     }
 

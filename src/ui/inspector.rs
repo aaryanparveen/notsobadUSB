@@ -1092,16 +1092,8 @@ pub fn show(app: &mut App, ctx: &Context, ui: &mut Ui, r: Rect) {
             let cap = app.model.device(&id).and_then(|d| d.capture.as_ref())?;
             Some(super::files::expand(cap, vol, &here, &paths))
         });
-        if let Some((items, skipped)) = picked.filter(|_| !paths.is_empty()) {
-            if items.is_empty() {
-                if let Some(c) = app.model.device_mut(&id).and_then(|d| d.capture.as_mut()) {
-                    c.status = if skipped > 0 {
-                        "nothing to read: deleted entries are not read".into()
-                    } else {
-                        "nothing to read: no files there".into()
-                    };
-                }
-            } else if export {
+        if let Some(items) = picked.filter(|i| !paths.is_empty() && !i.is_empty()) {
+            if export {
                 app.ask_save(super::SaveFor::Files { device: id, items });
             } else {
                 app.send_scan(&id, &items);
@@ -1109,14 +1101,15 @@ pub fn show(app: &mut App, ctx: &Context, ui: &mut Ui, r: Rect) {
         }
     }
     // The Files tab asked for a file's first bytes: sent down the capture helper's pipe.
-    if let Some((unit, vol, path)) = app.files_view.want_read.take() {
+    if let Some((unit, vol, path, deleted)) = app.files_view.want_read.take() {
         let id = rep.instance.clone();
-        if let Err(e) = app.send_read(&id, unit, vol, &path) {
+        if let Err(e) = app.send_read(&id, unit, vol, &path, deleted) {
             if let Some(c) = app.model.device_mut(&id).and_then(|d| d.capture.as_mut()) {
                 c.preview = Some(super::state::Preview {
                     unit,
                     volume: vol,
                     path,
+                    deleted,
                     done: true,
                     status: e,
                     ..Default::default()

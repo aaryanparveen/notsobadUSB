@@ -34,8 +34,10 @@ pub struct FilesView {
     index: Option<Index>,
     /// The file opened in the detail view (its properties left, its content right).
     pub open: Option<String>,
+    /// The open file is the deleted entry of that path (a live one can share it).
+    pub open_deleted: bool,
     /// A content read to send to the helper: (unit, volume, path). Sent by the inspector.
-    pub want_read: Option<(u16, usize, String)>,
+    pub want_read: Option<(u16, usize, String, bool)>,
     /// Content shown as hex (else as text); None: chosen from what the bytes look like.
     pub hex: Option<bool>,
     /// Entries picked with Ctrl or Shift (paths in the folder shown), and where Shift starts.
@@ -306,7 +308,7 @@ pub fn tab(
     let open_i = v.open.clone().and_then(|o| {
         files
             .iter()
-            .position(|f| (f.unit, f.volume) == vol && f.path == o)
+            .position(|f| (f.unit, f.volume) == vol && f.path == o && f.deleted == v.open_deleted)
     });
     if open_i.is_none() {
         v.open = None;
@@ -344,25 +346,31 @@ pub fn tab(
         .map(|x| (label_of(&x.2, x.3), x.3))
         .unwrap_or_default();
     let many = vols.len() > 1;
-    let chip_text = if many {
-        format!("{}  ▾", cur.0)
-    } else {
-        cur.0.clone()
-    };
-    let cw = widgets::text_w(cx.ctx, &chip_text, monof(12.0)) + 20.0;
+    // The drive's name goes to its root; ▾ beside it picks another volume.
+    let cw = widgets::text_w(cx.ctx, &cur.0, monof(12.0)) + 20.0;
     let chip = Rect::from_min_size(pos2(lx, mid - 13.0), vec2(cw, 26.0));
-    let resp = ui.interact(chip, ui.id().with("vol-menu"), Sense::click());
-    p.rect_filled(chip, 0.0, if resp.hovered() && many { RAISED } else { PANEL });
+    let resp = ui.interact(chip, ui.id().with("vol-root"), Sense::click());
+    p.rect_filled(chip, 0.0, if resp.hovered() { RAISED } else { PANEL });
     p.text(
         chip.center(),
         Align2::CENTER_CENTER,
-        &chip_text,
+        &cur.0,
         monof(12.0),
         if cur.1 { AMBER } else { T1 },
     );
+    if resp.clicked() {
+        v.dir.clear();
+        v.open = None;
+        v.query.clear();
+        v.selected = None;
+    }
     let mut pick: Option<(u16, usize)> = None;
     if many {
-        egui::Popup::menu(&resp).show(|ui| {
+        let mr = Rect::from_min_size(pos2(chip.max.x + 2.0, chip.min.y), vec2(24.0, 26.0));
+        let mresp = ui.interact(mr, ui.id().with("vol-menu"), Sense::click());
+        p.rect_filled(mr, 0.0, if mresp.hovered() { RAISED } else { PANEL });
+        p.text(mr.center(), Align2::CENTER_CENTER, "▾", monof(12.0), T2);
+        egui::Popup::menu(&mresp).show(|ui| {
             ui.set_min_width(cw.max(220.0));
             for (l, i, text, hidden) in &vols {
                 let on = v.volume == Some((*l, *i));
@@ -375,7 +383,7 @@ pub fn tab(
             }
         });
     }
-    lx = chip.max.x + 10.0;
+    lx = chip.max.x + if many { 26.0 } else { 0.0 } + 10.0;
     // Hidden partitions are worth seeing at once: a hint when one isn't the volume shown.
     let hidden_other: Vec<(u16, usize)> = vols
         .iter()
@@ -409,7 +417,7 @@ pub fn tab(
     if let Some(i) = open_i {
         let f = &files[i];
         if !f.dir {
-            let can = can_read && !f.deleted;
+            let can = can_read;
             let col = if can { T2 } else { T3 };
             if right_link(ui, "Scan with Defender", col, "d-scan") && can {
                 action = Some(FileAction::Scan(vec![f.path.clone()]));
@@ -439,7 +447,13 @@ pub fn tab(
         // The whole stick, only when you ask.
         let unit = vol.0;
         let can = can_read && !cap.av_units_pending.contains(&unit);
-        if right_link(ui, "Scan with Defender", if can { T2 } else { T3 }, "scan-unit") && can {
+        if right_link(
+            ui,
+            "Scan with Defender",
+            if can { T2 } else { T3 },
+            "scan-unit",
+        ) && can
+        {
             action = Some(FileAction::ScanUnit(unit));
         }
         // View ▾: what to show.
@@ -523,7 +537,14 @@ pub fn tab(
     let last_dir = crumbs.len() - 1;
     for (n, (t, target)) in crumbs.iter().enumerate().skip(first) {
         let here = n == last_dir && file_name.is_none();
-        let (c, cw) = link(ui, p, pos2(bx, mid - 9.0), t, if here { T1 } else { T2 }, ("crumb", n));
+        let (c, cw) = link(
+            ui,
+            p,
+            pos2(bx, mid - 9.0),
+            t,
+            if here { T1 } else { T2 },
+            ("crumb", n),
+        );
         if c {
             v.dir = target.clone();
             v.open = None;
@@ -705,7 +726,7 @@ pub fn tab(
         y += 24.0;
     }
     let mut enter: Option<String> = None;
-    let mut select: Option<String> = None;
+    let mut select: Option<(String, bool)> = None;
     let mut toggle: Option<String> = None;
     let mut range_to: Option<usize> = None;
     let mut menu_on: Option<String> = None;
@@ -823,7 +844,7 @@ pub fn tab(
             } else if dir {
                 enter = Some(path.clone());
             } else {
-                select = Some(path.clone());
+                select = Some((path.clone(), f.is_some_and(|f| f.deleted)));
             }
         }
         if resp.secondary_clicked() && !v.sel.contains(&path) {
@@ -843,17 +864,15 @@ pub fn tab(
                 if dir {
                     enter = Some(path.clone());
                 } else {
-                    select = Some(path.clone());
+                    select = Some((path.clone(), deleted));
                 }
                 ui.close();
             }
-            let ok = can_read && !(n_sel == 1 && deleted);
+            let ok = can_read;
             let why = if cap.sandbox {
                 "Not in sandbox runs."
-            } else if !cap.live {
-                "The capture has stopped: capture the device again."
             } else {
-                "Deleted: only listed files are read."
+                "The capture has stopped: capture the device again."
             };
             let label = if n_sel > 1 {
                 format!("Export {n_sel} items…")
@@ -912,17 +931,15 @@ pub fn tab(
         v.query.clear();
         v.selected = None;
     }
-    if let Some(s) = select {
-        // Open it: properties left, content right (asked from the stick through the capture).
-        let readable = files
-            .iter()
-            .find(|f| (f.unit, f.volume) == vol && f.path == s)
-            .is_some_and(|f| !f.deleted && !f.dir);
-        if readable && cap.live && !cap.sandbox {
-            v.want_read = Some((vol.0, vol.1, s.clone()));
+    if let Some((s, deleted)) = select {
+        // Open it: properties left, content right (asked from the stick through the capture;
+        // a deleted file too: what is still where its data was).
+        if cap.live && !cap.sandbox {
+            v.want_read = Some((vol.0, vol.1, s.clone(), deleted));
         }
         v.selected = Some(s.clone());
         v.open = Some(s);
+        v.open_deleted = deleted;
         v.hex = None;
     }
 
@@ -1039,16 +1056,15 @@ fn progress(
     }
 }
 
-/// The listed files behind what was picked: a folder stands for every file under it. Deleted
-/// entries are left out (only listed files are read) and counted.
+/// The listed files behind what was picked: a folder stands for every file under it, deleted
+/// ones included.
 pub fn expand(
     cap: &CaptureView,
     vol: (u16, usize),
     here: &str,
     picked: &[String],
-) -> (Vec<super::ExportItem>, usize) {
-    let mut out: std::collections::BTreeMap<String, super::ExportItem> = Default::default();
-    let mut skipped = 0;
+) -> Vec<super::ExportItem> {
+    let mut out: std::collections::BTreeMap<(String, bool), super::ExportItem> = Default::default();
     let on_vol = || cap.files.iter().filter(move |f| (f.unit, f.volume) == vol);
     let rel = |path: &str| -> String {
         let r = if here.is_empty() {
@@ -1058,39 +1074,30 @@ pub fn expand(
         };
         r.trim_start_matches('\\').to_string()
     };
+    let item = |f: &CapFile, rel: String, in_folder: bool| super::ExportItem {
+        unit: vol.0,
+        volume: vol.1,
+        path: f.path.clone(),
+        rel,
+        in_folder,
+        deleted: f.deleted,
+    };
     for pk in picked {
-        let entry = on_vol().find(|f| f.path == *pk);
-        let is_dir = entry.is_none_or(|f| f.dir);
-        if is_dir {
+        let entries: Vec<&CapFile> = on_vol().filter(|f| f.path == *pk).collect();
+        if entries.is_empty() || entries.iter().any(|f| f.dir) {
             let pre = format!("{pk}\\");
             for f in on_vol().filter(|f| f.path.starts_with(&pre) && !f.dir) {
-                if f.deleted {
-                    skipped += 1;
-                    continue;
-                }
-                out.entry(f.path.clone()).or_insert(super::ExportItem {
-                    unit: vol.0,
-                    volume: vol.1,
-                    path: f.path.clone(),
-                    rel: rel(&f.path),
-                    in_folder: true,
-                });
+                out.entry((f.path.clone(), f.deleted))
+                    .or_insert_with(|| item(f, rel(&f.path), true));
             }
-        } else if let Some(f) = entry {
-            if f.deleted {
-                skipped += 1;
-                continue;
+        } else {
+            for f in entries {
+                out.entry((f.path.clone(), f.deleted))
+                    .or_insert_with(|| item(f, leaf(&f.path).to_string(), false));
             }
-            out.entry(f.path.clone()).or_insert(super::ExportItem {
-                unit: vol.0,
-                volume: vol.1,
-                path: f.path.clone(),
-                rel: leaf(&f.path).to_string(),
-                in_folder: false,
-            });
         }
     }
-    (out.into_values().collect(), skipped)
+    out.into_values().collect()
 }
 
 fn size_of(files: &[CapFile], r: &Row) -> u64 {
@@ -1313,13 +1320,11 @@ fn detail(
         return 40.0;
     }
     let name = leaf(&f.path);
-    let mut y = top;
-    p.rect_filled(Rect::from_min_size(pos2(x0, y), vec2(w, 1.0)), 0.0, RULE);
-    y += 14.0;
+    let y = top + 6.0;
 
-    // Columns: properties | content.
-    let lw = (w * 0.38).clamp(280.0, 420.0);
-    let rx = x0 + lw + 24.0;
+    // Columns: properties | content, laid out like the Properties tab.
+    let lw = (w * 0.38).clamp(300.0, 460.0);
+    let rx = x0 + lw + 32.0;
     let rw = (x0 + w - rx).max(200.0);
     let bottom = a.max.y.max(y + 300.0) - 16.0;
 
@@ -1327,32 +1332,50 @@ fn detail(
     let pv = cap
         .preview
         .as_ref()
-        .filter(|pv| (pv.unit, pv.volume) == vol && pv.path == f.path);
+        .filter(|pv| (pv.unit, pv.volume) == vol && pv.path == f.path && pv.deleted == f.deleted);
     let kind = pv
         .filter(|pv| !pv.bytes.is_empty())
         .and_then(|pv| sniff(&pv.bytes));
-    let mut ly = y;
-    let mut kv = |k: &str, val: &str, color: egui::Color32| {
-        p.text(pos2(x0, ly + 9.0), Align2::LEFT_CENTER, k, uif(12.0), T3);
-        let mut j = job(val, monof(12.0), color, 0.0, Some(17.0));
-        j.wrap.max_width = lw - 112.0;
-        let g = cx.ctx.fonts(|fo| fo.layout_job(j));
-        let h = g.size().y.max(18.0);
-        p.galley(pos2(x0 + 112.0, ly), g, color);
-        ly += h + 3.0;
+    let mut c_y = y + widgets::section(cx, p, pos2(x0, y), lw, "PROPERTIES", None);
+    let label_w = 112.0;
+    let mut n_row = 0usize;
+    let mut row = |cx: &mut Cx, k: &str, val: &str, color: egui::Color32, tip: Option<&str>| {
+        let (resp, h) = widgets::kv(
+            cx,
+            ui,
+            p,
+            pos2(x0, c_y),
+            lw,
+            label_w,
+            k,
+            val,
+            color,
+            ("file-prop", n_row),
+        );
+        n_row += 1;
+        let resp = match tip {
+            Some(t) => resp.on_hover_text(t),
+            None => resp,
+        };
+        if resp.clicked() {
+            widgets::copy(cx.ctx, val.to_string());
+        }
+        c_y += h;
     };
-    kv("Path", &super::inspector::shown_path(&f.path), T2);
+    row(cx, "Path", &super::inspector::shown_path(&f.path), T1, None);
     if !f.dir {
-        kv(
+        row(
+            cx,
             "Size",
             &format!("{} ({} bytes)", crate::win::human_bytes(f.size), f.size),
-            T2,
+            T1,
+            None,
         );
     }
     if let Some(k) = kind {
-        kv("Content", k, T1);
+        row(cx, "Content", k, T1, None);
         if let Some(d) = disguise(name, k) {
-            kv("Disguised", &show_line(&d), VERM);
+            row(cx, "Disguised", &show_line(&d), VERM, None);
         }
     }
     for (k, t) in [
@@ -1361,29 +1384,34 @@ fn detail(
         ("Accessed", &f.accessed),
     ] {
         if !t.is_empty() {
-            kv(k, t, T2);
+            row(cx, k, t, T1, None);
         }
     }
     if !f.attrs.is_empty() {
-        kv(
+        row(
+            cx,
             "Attributes",
             &format!("{}  ({})", f.attrs, attrs_words(&f.attrs)),
-            T2,
+            T1,
+            None,
         );
     }
     if f.deleted {
-        kv("Deleted", "yes", AMBER);
+        row(cx, "Deleted", "yes", AMBER, None);
     }
-    for fl in &f.flags {
-        let e = explain(fl);
-        kv(
-            fl,
-            if e.is_empty() { "-" } else { e },
-            if INFO.contains(&fl.as_str()) {
-                T2
-            } else {
-                VERM
-            },
+    if !f.flags.is_empty() {
+        let bad = f.flags.iter().any(|fl| !INFO.contains(&fl.as_str()));
+        let tip: Vec<String> = f
+            .flags
+            .iter()
+            .map(|fl| format!("{fl}: {}", explain(fl)))
+            .collect();
+        row(
+            cx,
+            "Flags",
+            &f.flags.join(" · "),
+            if bad { VERM } else { T1 },
+            Some(&tip.join("\n")),
         );
     }
     let prefix = format!("{}:", f.path);
@@ -1391,59 +1419,75 @@ fn detail(
         .iter()
         .filter(|g| (g.unit, g.volume) == vol && g.path.starts_with(&prefix))
     {
-        kv(
+        row(
+            cx,
             "Stream",
             &format!(
                 "{}  {}",
                 show_line(&st.path[prefix.len()..]),
                 crate::win::human_bytes(st.size)
             ),
-            if risky(st) { VERM } else { T2 },
+            if risky(st) { VERM } else { T1 },
+            None,
         );
     }
-    let hits: Vec<&String> = cap
+    let hits: Vec<String> = cap
         .av
         .iter()
         .filter(|(l, vv, pth, _)| (*l, *vv) == vol && *pth == f.path)
-        .map(|x| &x.3)
+        .map(|x| x.3.clone())
         .collect();
     for t in &hits {
-        kv("Defender", t, VERM);
+        row(cx, "Defender", t, VERM, None);
     }
     let key = (vol.0, vol.1, f.path.clone());
     if hits.is_empty() && !f.dir {
         if cap.av_pending.contains(&key) {
-            kv("Defender", "scanning…", T2);
+            row(cx, "Defender", "scanning…", T2, None);
         } else if cap.av_ok.contains(&key) {
-            kv("Defender", "nothing found", T2);
+            row(cx, "Defender", "nothing found", T1, None);
         } else if cap.av_done.contains_key(&vol.0) || cap.av_sel.contains_key(&vol.0) {
-            kv("Defender", "not scanned", AMBER);
+            row(cx, "Defender", "not scanned", AMBER, None);
         }
     }
+    let ly = c_y;
 
-    // ---- right: content, only what fits
-    p.text(
-        pos2(rx, y + 9.0),
-        Align2::LEFT_CENTER,
-        "CONTENT",
-        lbf(10.5),
-        T3,
-    );
+    // ---- right: content, only the lines that fit
     let hex = v
         .hex
         .unwrap_or_else(|| pv.is_some_and(|pv| !looks_text(&pv.bytes)));
+    let status = match pv {
+        Some(pv) if !pv.done => "reading…".to_string(),
+        Some(pv) if pv.status != "ok" => show_line(&pv.status),
+        Some(pv) => format!(
+            "{} of {}",
+            crate::win::human_bytes(pv.bytes.len() as u64),
+            crate::win::human_bytes(pv.size)
+        ),
+        None if cap.live && !cap.sandbox && !f.dir => "reading…".to_string(),
+        None => String::new(),
+    };
+    let toggles_w = 80.0;
+    widgets::section(
+        cx,
+        p,
+        pos2(rx, y),
+        rw - toggles_w,
+        "CONTENT",
+        (!status.is_empty()).then_some(status.as_str()),
+    );
     for (n, (label, on)) in [("text", !hex), ("hex", hex)].into_iter().enumerate() {
-        let tw = widgets::text_w(cx.ctx, label, monof(11.5));
+        let tw = widgets::text_w(cx.ctx, label, monof(12.0));
         let r = Rect::from_min_size(
-            pos2(rx + rw - 90.0 + n as f32 * 46.0, y),
-            vec2(tw + 8.0, 18.0),
+            pos2(rx + rw - toggles_w + 18.0 + n as f32 * 38.0, y - 1.0),
+            vec2(tw + 4.0, 18.0),
         );
         let resp = ui.interact(r, ui.id().with(("view", label)), Sense::click());
         p.text(
             r.left_center(),
             Align2::LEFT_CENTER,
             label,
-            monof(11.5),
+            monof(12.0),
             if on {
                 T1
             } else if resp.hovered() {
@@ -1456,47 +1500,20 @@ fn detail(
             v.hex = Some(label == "hex");
         }
     }
-    let box_r = Rect::from_min_max(pos2(rx, y + 22.0), pos2(rx + rw, bottom));
+    let box_r = Rect::from_min_max(pos2(rx, y + 24.0), pos2(rx + rw, bottom));
     p.rect_filled(box_r, 0.0, GROUND);
     let line_h = 16.0;
-    let fit = (((box_r.height() - 28.0) / line_h).floor().max(1.0)) as usize;
-    let note: String;
+    let fit = (((box_r.height() - 16.0) / line_h).floor().max(1.0)) as usize;
     let mut lines: Vec<String> = Vec::new();
-    match pv {
-        None if f.dir => note = "a folder".into(),
-        None if f.deleted => note = "deleted: its content is not read".into(),
-        None if cap.sandbox => note = "content is not read in sandbox runs".into(),
-        None if !cap.live => {
-            note = "the capture has stopped; capture the device again to read its content".into()
-        }
-        None => note = "reading its first 64 KiB…".into(),
-        Some(pv) if !pv.done => {
-            note = format!(
-                "reading… {} so far",
-                crate::win::human_bytes(pv.bytes.len() as u64)
-            )
-        }
-        Some(pv) if pv.status != "ok" => note = pv.status.clone(),
-        Some(pv) => {
-            if hex {
-                for (n, chunk) in pv.bytes.chunks(16).take(fit).enumerate() {
-                    lines.push(hex_line(chunk, n * 16));
-                }
-            } else {
-                for l in text_of(&pv.bytes).lines().take(fit) {
-                    lines.push(show_line(l));
-                }
+    if let Some(pv) = pv.filter(|pv| pv.done && pv.status == "ok") {
+        if hex {
+            for (n, chunk) in pv.bytes.chunks(16).take(fit).enumerate() {
+                lines.push(hex_line(chunk, n * 16));
             }
-            note = format!(
-                "first {} of {}{}",
-                crate::win::human_bytes(pv.bytes.len() as u64),
-                crate::win::human_bytes(pv.size),
-                if pv.bytes.len() as u64 >= pv.size {
-                    " (all of it)"
-                } else {
-                    ""
-                }
-            );
+        } else {
+            for l in text_of(&pv.bytes).lines().take(fit) {
+                lines.push(show_line(l));
+            }
         }
     }
     let clip = p.with_clip_rect(box_r.shrink(1.0));
@@ -1511,13 +1528,6 @@ fn detail(
             box_r.width() - 20.0,
         );
     }
-    p.text(
-        pos2(box_r.min.x + 10.0, box_r.max.y - 12.0),
-        Align2::LEFT_CENTER,
-        &note,
-        uif(11.5),
-        T3,
-    );
     (bottom - a.min.y + 16.0).max(ly - a.min.y + 16.0)
 }
 
