@@ -165,6 +165,8 @@ pub enum Event {
     Burst { rule: TimingRule, ms: u32 },
     /// The on-screen unlock code was typed correctly (hook thread).
     CodeAccepted,
+    /// Too many wrong digits: the hook voided the code; the bus locks and re-issues.
+    CodeExhausted,
     /// The keyboards that were held have been trusted by unlock code.
     KeyboardsTrusted(Vec<String>),
     /// Request (from the hook) or report (from the bus) of a workstation lock.
@@ -229,8 +231,10 @@ pub struct Shared {
     /// blocked regardless of deadlines: an attached unknown keyboard is never released
     /// silently (a `DELAY 300000` payload would otherwise just wait out the cap).
     pub held_keyboards: AtomicU32,
-    /// 6-digit code that releases held keyboards when typed (0 = none).
+    /// 6-digit code that releases held keyboards when typed (0 = none/void).
     pub unlock_code: AtomicU32,
+    /// The held keyboards the current code was issued for. Acceptance trusts only these.
+    pub code_set: Mutex<Vec<String>>,
 }
 
 impl Shared {
@@ -260,6 +264,7 @@ impl Shared {
             new_keyboards: Mutex::new(HashSet::new()),
             held_keyboards: AtomicU32::new(0),
             unlock_code: AtomicU32::new(0),
+            code_set: Mutex::new(Vec::new()),
         }
     }
 
@@ -278,19 +283,53 @@ impl Shared {
         self.deadlines[r as usize].load(Acquire)
     }
 
-    /// Adds a held keyboard and issues a fresh unlock code if none is pending.
+    /// Adds a held keyboard and issues a fresh code bound to the full held set: a code shown
+    /// for keyboard A must never also release keyboard B that arrived afterwards.
     pub fn hold_keyboard(&self, instance_upper: String) -> u32 {
         if let Ok(mut k) = self.new_keyboards.lock() {
             k.insert(instance_upper);
             self.held_keyboards.store(k.len() as u32, Release);
         }
-        let cur = self.unlock_code.load(Acquire);
-        if cur != 0 {
-            return cur;
+        self.rotate_code()
+    }
+
+    /// Issues a new code for the keyboards held right now (voids any previous code).
+    pub fn rotate_code(&self) -> u32 {
+        let set: Vec<String> = self.new_keyboards.lock().map(|k| k.iter().cloned().collect()).unwrap_or_default();
+        if set.is_empty() {
+            self.unlock_code.store(0, Release);
+            return 0;
         }
         let code = random_code();
+        if let Ok(mut c) = self.code_set.lock() {
+            *c = set;
+        }
         self.unlock_code.store(code, Release);
         code
+    }
+
+    /// The code was typed: releases exactly the keyboards it was issued for. Returns
+    /// (trusted, new code if other keyboards are still held).
+    pub fn accept_code(&self) -> (Vec<String>, Option<u32>) {
+        let issued: Vec<String> = self.code_set.lock().map(|mut c| std::mem::take(&mut *c)).unwrap_or_default();
+        let mut trusted = Vec::new();
+        let remaining = match self.new_keyboards.lock() {
+            Ok(mut k) => {
+                for id in &issued {
+                    if k.remove(id) {
+                        trusted.push(id.clone());
+                    }
+                }
+                self.held_keyboards.store(k.len() as u32, Release);
+                k.len()
+            }
+            Err(_) => 0,
+        };
+        let next = if remaining > 0 { Some(self.rotate_code()) } else {
+            self.unlock_code.store(0, Release);
+            None
+        };
+        (trusted, next)
     }
 
     /// Removes a held keyboard; returns true when none are left.
@@ -299,10 +338,17 @@ impl Shared {
             Ok(mut k) => {
                 let removed = k.remove(instance_upper);
                 self.held_keyboards.store(k.len() as u32, Release);
-                if k.is_empty() {
+                let empty = k.is_empty();
+                drop(k);
+                if empty {
                     self.unlock_code.store(0, Release);
+                    if let Ok(mut c) = self.code_set.lock() {
+                        c.clear();
+                    }
+                } else if removed {
+                    self.rotate_code(); // the held set changed: re-bind the code
                 }
-                removed && k.is_empty()
+                removed && empty
             }
             Err(_) => false,
         }
@@ -316,6 +362,9 @@ impl Shared {
         };
         self.held_keyboards.store(0, Release);
         self.unlock_code.store(0, Release);
+        if let Ok(mut c) = self.code_set.lock() {
+            c.clear();
+        }
         ids
     }
 
@@ -388,12 +437,25 @@ impl Shared {
     }
 }
 
-/// Six random digits (100000..=999999) from the OS-seeded SipHash keys std uses for HashMap.
+/// Six random digits (100000..=999999) from the system CSPRNG.
 fn random_code() -> u32 {
-    use std::hash::{BuildHasher, Hasher};
-    let mut h = std::collections::hash_map::RandomState::new().build_hasher();
-    h.write_u64(tick_ms());
-    100_000 + (h.finish() % 900_000) as u32
+    use windows_sys::Win32::Security::Cryptography::{BCRYPT_USE_SYSTEM_PREFERRED_RNG, BCryptGenRandom};
+    loop {
+        let mut b = [0u8; 4];
+        let st = unsafe { BCryptGenRandom(std::ptr::null_mut(), b.as_mut_ptr(), 4, BCRYPT_USE_SYSTEM_PREFERRED_RNG) };
+        if st < 0 {
+            // CSPRNG unavailable (should never happen): fall back to OS-keyed SipHash.
+            use std::hash::{BuildHasher, Hasher};
+            let mut h = std::collections::hash_map::RandomState::new().build_hasher();
+            h.write_u64(tick_ms());
+            return 100_000 + (h.finish() % 900_000) as u32;
+        }
+        let v = u32::from_le_bytes(b);
+        // Rejection sampling: no modulo bias.
+        if v < u32::MAX - (u32::MAX % 900_000) {
+            return 100_000 + v % 900_000;
+        }
+    }
 }
 
 fn reason_code(r: BlockReason) -> u32 {
@@ -518,5 +580,42 @@ impl Engine {
     pub fn shutdown(&self) {
         self.disarm();
         self.send(Event::Quit);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn code_releases_only_the_keyboards_it_was_issued_for() {
+        let s = Shared::new();
+        let c1 = s.hold_keyboard("USB\\A".into());
+        assert!((100_000..1_000_000).contains(&c1));
+        let c2 = s.hold_keyboard("USB\\B".into());
+        assert_ne!(s.unlock_code.load(Acquire), 0);
+        let _ = (c1, c2);
+        // Code now bound to {A, B}; a third keyboard arriving re-binds to {A, B, C}.
+        s.hold_keyboard("USB\\C".into());
+        let (trusted, next) = s.accept_code();
+        assert_eq!(trusted.len(), 3);
+        assert!(next.is_none());
+        assert!(!s.keyboard_held());
+    }
+
+    #[test]
+    fn removal_rebinds_code() {
+        let s = Shared::new();
+        s.hold_keyboard("USB\\A".into());
+        let before = s.unlock_code.load(Acquire);
+        s.hold_keyboard("USB\\B".into());
+        assert!(!s.unhold_keyboard("USB\\A"));
+        let after = s.unlock_code.load(Acquire);
+        assert_ne!(after, 0);
+        assert_eq!(s.code_set.lock().unwrap().as_slice(), &["USB\\B".to_string()]);
+        let _ = before;
+        assert!(s.unhold_keyboard("USB\\B"));
+        assert_eq!(s.unlock_code.load(Acquire), 0);
+        assert!(!s.blocking() || s.block_until.load(Acquire) > tick_ms());
     }
 }

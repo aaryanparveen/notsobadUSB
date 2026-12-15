@@ -96,6 +96,7 @@ fn to_json(ev: &Event, record_keys: bool) -> Option<String> {
         }
         Event::Burst { rule, ms } => format!("\"event\":\"TYPING_RULE\",\"rule\":\"{rule:?}\",\"ms\":{ms},\"why\":{}", json_str(rule.label())),
         Event::CodeAccepted => "\"event\":\"UNLOCK_CODE_ACCEPTED\"".into(),
+        Event::CodeExhausted => "\"event\":\"UNLOCK_CODE_EXHAUSTED\"".into(),
         Event::KeyboardsTrusted(ids) => format!("\"event\":\"KEYBOARDS_TRUSTED\",\"instances\":[{}]", ids.iter().map(|i| json_str(i)).collect::<Vec<_>>().join(",")),
         Event::LockWorkstation { why } => format!("\"event\":\"WORKSTATION_LOCKED\",\"why\":{}", json_str(why)),
         // The code itself is never written anywhere.
@@ -203,13 +204,27 @@ pub fn spawn(engine: Engine, rx: Receiver<Event>, ui: Sender<Stamped>, wake: Box
                         lock_ws(&mut last_lock);
                     }
                     Event::CodeAccepted => {
-                        let ids = shared.release_keyboards();
-                        shared.end_reason(super::BlockReason::NewKeyboard, 0);
+                        let (ids, next) = shared.accept_code();
+                        if next.is_none() {
+                            shared.end_reason(super::BlockReason::NewKeyboard, 0);
+                        }
                         if let Ok(mut t) = shared.trusted.write() {
                             t.extend(ids.iter().cloned());
                         }
                         outgoing.push(ev);
                         outgoing.push(Event::KeyboardsTrusted(ids));
+                        if let Some(c) = next {
+                            outgoing.push(Event::UnlockCode(c));
+                        }
+                        continue;
+                    }
+                    Event::CodeExhausted => {
+                        let c = shared.rotate_code();
+                        lock_ws(&mut last_lock);
+                        outgoing.push(Event::LockWorkstation { why: "too many wrong unlock digits; new code issued" });
+                        if c != 0 {
+                            outgoing.push(Event::UnlockCode(c));
+                        }
                         continue;
                     }
                     _ => {}

@@ -220,8 +220,12 @@ unsafe extern "system" fn hook_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -
                     }
                 }
                 if d.digits_total > 40 {
+                    // Void the code for good (not just reset a counter); the bus locks the
+                    // workstation and issues a new one, so guessing progress is lost.
                     d.digits_total = 0;
-                    send(Event::LockWorkstation { why: "too many wrong unlock digits" });
+                    d.code_len = 0;
+                    shared.unlock_code.store(0, Release);
+                    send(Event::CodeExhausted);
                 }
             });
         }
