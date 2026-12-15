@@ -69,7 +69,8 @@ pub struct CtlReport {
 
 // ------------------------------------------------------------------ report field map
 
-/// Report descriptors are read up to this size; a transfer is never decoded past it either.
+/// Report descriptors are read up to this size (and the longest report a transfer is
+/// gathered for is capped at it).
 pub const MAX_DESCRIPTOR: usize = 4096;
 /// Most keys decoded as held at once in one report (an NKRO bitmap has about 110 real keys);
 /// more is flagged in [`Keys::overflow`].
@@ -246,7 +247,8 @@ impl ReportMap {
     /// decoded as far as it goes. The flag is set when more than [`MAX_PIECES`] reports were
     /// in it (the rest are not decoded).
     pub fn split(&self, data: &[u8]) -> (Vec<Piece>, bool) {
-        let mut rest = &data[..data.len().min(MAX_DESCRIPTOR)];
+        // Bounded by the transfer (a few KiB at most) and MAX_PIECES; nothing is cut unflagged.
+        let mut rest = data;
         let mut out = Vec::new();
         while !rest.is_empty() {
             if out.len() >= MAX_PIECES {
@@ -2162,6 +2164,22 @@ mod tests {
         let t: Vec<u8> = (0..4096).map(|i| if i % 2 == 0 { 1 } else { 0 }).collect();
         let (p, cut) = map.split(&t);
         assert!(cut && p.len() == MAX_PIECES);
+        // Past 4 KiB nothing is cut: a 4500-byte vendor report, then a key.
+        let mut d = d.to_vec();
+        d.extend_from_slice(&[
+            0x06, 0x00, 0xFF, 0x09, 0x01, 0xA1, 0x01, 0x85, 0x02, 0x09, 0x01, 0x75, 0x08, 0x96,
+            0x94, 0x11, 0x81, 0x02, 0xC0,
+        ]);
+        let map = report_map(&d);
+        let mut t = vec![2u8];
+        t.resize(4501, 0);
+        t.extend_from_slice(&[1, 0x04]);
+        let (p, cut) = map.split(&t);
+        assert!(!cut && p.len() == 2 && p[0].decoded.is_none());
+        assert_eq!(
+            p[1].decoded.as_ref().unwrap().keys.as_ref().unwrap().held,
+            vec![0x04]
+        );
     }
 
     #[test]
