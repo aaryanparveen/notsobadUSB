@@ -264,6 +264,64 @@ pub fn show(app: &mut App, ctx: &Context, ui: &mut Ui, r: Rect) {
     }
 
     let mut content_top = ty + 40.0;
+    // ---- a trusted device came back with other descriptors: say so, offer to accept it
+    let changed = app.model.selected.clone().and_then(|id| {
+        app.model
+            .device(&id)
+            .and_then(|d| d.identity_changed.filter(|_| d.present))
+            .map(|w| (id, w))
+    });
+    if let Some((id, why)) = changed {
+        let bar = Rect::from_min_size(pos2(r.min.x, content_top), vec2(r.width(), 44.0));
+        p.rect_filled(bar, 0.0, VERM_FIELD);
+        p.rect_filled(
+            Rect::from_min_size(bar.min, vec2(3.0, bar.height())),
+            0.0,
+            VERM,
+        );
+        app.gfx.icon(
+            ctx,
+            &p,
+            pos2(bar.min.x + 24.0, bar.center().y - 6.0),
+            "lock",
+            1.0,
+            VERM,
+            2,
+        );
+        let t = p.text(
+            pos2(bar.min.x + 44.0, bar.center().y),
+            Align2::LEFT_CENTER,
+            "Not the device you trusted",
+            ui_strong(14.0),
+            T1,
+        );
+        let label = "Trust it again";
+        let w = widgets::button_w(ctx, label, false, true);
+        let br = Rect::from_min_size(pos2(bar.max.x - 24.0 - w, bar.min.y + 8.0), vec2(w, 28.0));
+        p.text(
+            pos2(t.max.x + 14.0, bar.center().y),
+            Align2::LEFT_CENTER,
+            format!("Same IDs and serial, but {why}."),
+            ui_f(12.5),
+            T2,
+        );
+        let mut cx = Cx {
+            ctx,
+            gfx: &mut app.gfx,
+        };
+        if widgets::button(&mut cx, ui, &p, br, label, None, Btn::Ghost, "retrust")
+            .on_hover_text("Accepts the descriptors it has now, for example after a firmware update. Only if this is really your device.")
+            .clicked()
+        {
+            if let Some(e) = &app.engine {
+                e.trust_root(&id);
+            }
+            if let Some(d) = app.model.device_mut(&id) {
+                d.identity_changed = None;
+            }
+        }
+        content_top += 44.0;
+    }
     // ---- switched off by the keyboard shield: one click to allow (the device itself is
     // off, so it cannot click this for itself)
     let sel_id = app.model.selected.clone();

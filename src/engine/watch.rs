@@ -214,8 +214,14 @@ fn on_interface(arrival: bool, class_guid: GUID, path: String) {
             }
         }
     }
-    let is_new =
-        !shared.is_known(&upper) && !root_up.as_deref().is_some_and(|r| shared.root_allowed(r));
+    // A trusted device whose descriptor pin failed (or is still being checked after 1.5 s) is
+    // not the device you trusted: its functions are new.
+    let pin_suspect = arrival
+        && root_up
+            .as_deref()
+            .is_some_and(|r| shared.pin_suspect(r, 1_500));
+    let is_new = (!shared.is_known(&upper) || pin_suspect)
+        && !root_up.as_deref().is_some_and(|r| shared.root_allowed(r));
     let armed = shared.armed.load(Acquire);
 
     let _ = ctx.tx.send(Event::Iface(IfaceEvent {
@@ -252,6 +258,7 @@ fn on_interface(arrival: bool, class_guid: GUID, path: String) {
             if let Ok(mut p) = shared.trust_pending.lock() {
                 p.remove(&upper);
             }
+            shared.set_pin_check(&upper, None);
         }
     }
     if !armed || !on_usb {
@@ -404,6 +411,23 @@ unsafe extern "system" fn on_instance(
     }
     if !shared.armed.load(Acquire) {
         return 0;
+    }
+    // A pinned (trusted) device: check its descriptors now, before its functions get drivers.
+    // Its functions count as new until the check passes (see on_interface).
+    let up = id.to_uppercase();
+    if shared.pin_of(&up).is_some() {
+        shared.set_pin_check(&up, Some(super::PinCheck::Checking));
+        let tx = ctx.tx.clone();
+        std::thread::spawn(move || {
+            let Some(ctx) = CTX.get() else { return };
+            match super::check_pin(&ctx.shared, &up) {
+                Some(Err(why)) => {
+                    ctx.shared.set_pin_check(&up, Some(super::PinCheck::Failed));
+                    let _ = tx.send(Event::IdentityChanged { root: up, why });
+                }
+                _ => ctx.shared.set_pin_check(&up, None),
+            }
+        });
     }
     if !usb_ish(&id) || shared.is_known(&id.to_uppercase()) {
         return 0;

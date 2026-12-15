@@ -38,6 +38,8 @@ pub struct DeviceEntry {
     pub gone_at: Option<String>,
     /// The keyboard shield switched the device off (it cannot type or click).
     pub switched_off: bool,
+    /// Same IDs and serial as a device you trusted, other descriptors (why).
+    pub identity_changed: Option<&'static str>,
     /// A live capture of this device (WinUSB in place of its real driver).
     pub capture: Option<CaptureView>,
 }
@@ -144,6 +146,7 @@ impl DeviceEntry {
             report: None,
             inspecting: false,
             dirty_since: Some(dirty_since),
+            identity_changed: None,
             keys_while_held: 0,
             burst: None,
             held_keyboard: false,
@@ -616,6 +619,7 @@ impl Model {
                             d.dirty_since = Some(tick_ms());
                         } else if unplugged {
                             d.present = false;
+                            d.identity_changed = None;
                             d.held_keyboard = false;
                             d.gone_at = Some(clock);
                         }
@@ -767,6 +771,11 @@ impl Model {
                 self.unlock_code = None;
                 self.push_row(&s, RowIcon::Check, "Keyboard allowed with its code", "", 3);
             }
+            Event::Pinned { root, .. } => {
+                if let Some(d) = self.device_mut(root) {
+                    d.identity_changed = None;
+                }
+            }
             Event::KeyboardsTrusted(ids) => {
                 self.trusted_now.extend(ids.iter().cloned());
                 for d in self.devices.iter_mut() {
@@ -865,6 +874,14 @@ impl Model {
                 for d in self.devices.iter_mut().filter(|d| d.present) {
                     d.dirty_since = Some(tick_ms());
                 }
+            }
+            Event::IdentityChanged { root, why } => {
+                if let Some(d) = self.device_mut(root) {
+                    d.identity_changed = Some(why);
+                    d.dirty_since = Some(tick_ms());
+                }
+                self.selected = Some(root.clone());
+                self.push_row(&s, RowIcon::Danger, "Not the device you trusted", *why, 2);
             }
             Event::SwitchedOff { root, class } => {
                 if let Some(d) = self.device_mut(root) {

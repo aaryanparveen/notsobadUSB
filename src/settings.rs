@@ -33,6 +33,8 @@ pub struct Settings {
     pub auto_capture: bool,
     /// Device instance IDs the user trusts (upper-case).
     pub trusted: BTreeSet<String>,
+    /// Descriptor pins of trusted devices: root instance ID -> SHA-256.
+    pub pins: std::collections::BTreeMap<String, String>,
 }
 
 impl Default for Settings {
@@ -56,6 +58,7 @@ impl Default for Settings {
             run_as_admin: true,
             auto_capture: true,
             trusted: BTreeSet::new(),
+            pins: Default::default(),
         }
     }
 }
@@ -74,10 +77,14 @@ fn b(v: &str) -> Option<bool> {
 
 impl Settings {
     pub fn load() -> Settings {
+        match std::fs::read_to_string(path()) {
+            Ok(text) => Settings::parse(&text),
+            Err(_) => Settings::default(),
+        }
+    }
+
+    fn parse(text: &str) -> Settings {
         let mut s = Settings::default();
-        let Ok(text) = std::fs::read_to_string(path()) else {
-            return s;
-        };
         for line in text.lines() {
             let line = line.trim();
             if line.is_empty() || line.starts_with('#') {
@@ -113,6 +120,14 @@ impl Settings {
                 "trusted" if !v.is_empty() => {
                     s.trusted.insert(v.to_uppercase());
                 }
+                "pin" => {
+                    if let Some((root, h)) = v.rsplit_once(' ') {
+                        if h.len() == 64 && h.bytes().all(|b| b.is_ascii_hexdigit()) {
+                            s.pins
+                                .insert(root.trim().to_uppercase(), h.to_ascii_lowercase());
+                        }
+                    }
+                }
                 _ => {}
             }
         }
@@ -120,6 +135,18 @@ impl Settings {
     }
 
     pub fn save(&self) -> std::io::Result<()> {
+        let out = self.to_text();
+        let p = path();
+        if let Some(dir) = p.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
+        // Write-then-rename so a crash never leaves a half-written file.
+        let tmp = p.with_extension("ini.tmp");
+        std::fs::write(&tmp, out)?;
+        std::fs::rename(tmp, p)
+    }
+
+    fn to_text(&self) -> String {
         let mut out = String::from("# notsobadUSB settings\n");
         let mut kv = |k: &str, v: String| {
             out.push_str(k);
@@ -150,14 +177,10 @@ impl Settings {
         for t in &self.trusted {
             kv("trusted", t.clone());
         }
-        let p = path();
-        if let Some(dir) = p.parent() {
-            std::fs::create_dir_all(dir)?;
+        for (root, h) in &self.pins {
+            kv("pin", format!("{root} {h}"));
         }
-        // Write-then-rename so a crash never leaves a half-written file.
-        let tmp = p.with_extension("ini.tmp");
-        std::fs::write(&tmp, out)?;
-        std::fs::rename(tmp, p)
+        out
     }
 
     /// Pushes the shield tunables into the running engine.
@@ -175,12 +198,23 @@ impl Settings {
         c.selftest_every_s.store(self.selftest_every_s, Relaxed);
         c.lock_on_burst.store(self.lock_on_burst, Relaxed);
         engine.set_trusted(self.trusted.iter().cloned());
+        engine.set_pins(self.pins.clone());
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn pins_round_trip_and_reject_junk() {
+        let mut s = Settings::default();
+        s.pins
+            .insert("USB\\VID_046D&PID_C08B\\0F72".into(), "ab".repeat(32));
+        let mut text = s.to_text();
+        text.push_str("pin = USB\\X nothex\npin = garbage\n");
+        assert_eq!(Settings::parse(&text).pins, s.pins);
+    }
+
     #[test]
     fn values_are_clamped() {
         let s = Settings::default();

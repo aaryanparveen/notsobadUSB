@@ -172,6 +172,14 @@ fn to_json(ev: &Event, record_keys: bool) -> Option<String> {
             "\"event\":\"KEYS_SLIPPED\",\"count\":{}",
             keys.iter().filter(|k| !k.up).count()
         ),
+        Event::IdentityChanged { root, why } => format!(
+            "\"event\":\"IDENTITY_CHANGED\",\"root\":{},\"why\":{}",
+            json_str(root),
+            json_str(why)
+        ),
+        Event::Pinned { root, .. } => {
+            format!("\"event\":\"PINNED\",\"root\":{}", json_str(root))
+        }
         Event::SwitchedOff { root, class } => format!(
             "\"event\":\"SWITCHED_OFF\",\"root\":{},\"class\":{}",
             json_str(root),

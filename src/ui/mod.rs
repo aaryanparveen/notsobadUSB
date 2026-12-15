@@ -567,6 +567,10 @@ impl App {
                     }
                     let _ = self.settings.save();
                 }
+                Event::Pinned { root, pin } => {
+                    self.settings.pins.insert(root.to_uppercase(), pin.clone());
+                    let _ = self.settings.save();
+                }
                 _ => {}
             }
             self.model.apply(s);

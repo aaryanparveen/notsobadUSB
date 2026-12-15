@@ -670,3 +670,88 @@ mod tests {
         assert!(!Config::parse(&b2, false).unwrap().anomalies.is_empty());
     }
 }
+
+/// SHA-256 over `data`, hex (Windows' built-in implementation).
+pub fn sha256_hex(data: &[u8]) -> Option<String> {
+    use windows_sys::Win32::Security::Cryptography::{BCRYPT_SHA256_ALG_HANDLE, BCryptHash};
+    let mut out = [0u8; 32];
+    let st = unsafe {
+        BCryptHash(
+            BCRYPT_SHA256_ALG_HANDLE,
+            std::ptr::null(),
+            0,
+            data.as_ptr(),
+            data.len() as u32,
+            out.as_mut_ptr(),
+            32,
+        )
+    };
+    (st >= 0).then(|| out.iter().map(|b| format!("{b:02x}")).collect())
+}
+
+/// The identity a device presents, pinned: SHA-256 over its device and configuration
+/// descriptors, read from the hub (works before any driver
+/// loads). A clone that copies the IDs and serial but not every descriptor byte differs.
+/// Retries for a moment: right at enumeration the hub may not answer yet.
+pub fn pin(device_instance: &str) -> Option<String> {
+    for attempt in 0..8 {
+        if let Some(h) = pin_once(device_instance) {
+            return Some(h);
+        }
+        if attempt < 7 {
+            std::thread::sleep(std::time::Duration::from_millis(125));
+        }
+    }
+    None
+}
+
+/// Device + configuration descriptors only (the serial number is in the instance ID the pin
+/// is stored under; strings can fail to read now and then, and a pin must not flap).
+fn pin_once(device_instance: &str) -> Option<String> {
+    let (hub_path, port) = hub_and_port(device_instance)?;
+    let hub = open_device(&hub_path)?;
+    // The port must still hold this devnode (unplug and swap between calls).
+    let want = cfg::locate(device_instance, false).and_then(|dn| {
+        cfg::prop_str(dn, &windows_sys::Win32::Devices::Properties::DEVPKEY_Device_Driver)
+    });
+    if let (Some(want), Some(got)) = (want.as_deref(), driver_key_name(&hub, port).as_deref()) {
+        if !want.eq_ignore_ascii_case(got) {
+            return None;
+        }
+    }
+    let mut ci = vec![0u8; 35 + 30 * 11];
+    ci[0..4].copy_from_slice(&port.to_le_bytes());
+    let n = ioctl_inplace(&hub, IOCTL_USB_GET_NODE_CONNECTION_INFORMATION_EX, &mut ci).ok()?;
+    if n < 22 {
+        return None;
+    }
+    let head = descriptor(&hub, port, 0x80, DT_CONFIG, 0, 0, 9).ok()?;
+    let total = (le16(&head, 2) as usize).clamp(9, 4096);
+    let config = descriptor(&hub, port, 0x80, DT_CONFIG, 0, 0, total).ok()?;
+    let mut buf = Vec::with_capacity(18 + 4 + config.len());
+    buf.extend(&ci[4..22]);
+    buf.extend((config.len() as u32).to_le_bytes());
+    buf.extend(&config);
+    sha256_hex(&buf)
+}
+
+#[cfg(test)]
+mod pin_tests {
+    /// Hardware check: every present USB device's pin is the same when read twice.
+    #[test]
+    #[ignore]
+    fn pin_is_stable_on_present_devices() {
+        let roots: Vec<String> = crate::device::cfg::present_device_ids()
+            .into_iter()
+            .filter(|i| i.to_uppercase().starts_with("USB\\VID_") && !i.to_uppercase().contains("&MI_"))
+            .filter(|i| crate::device::cfg::usb_root(i).as_deref() == Some(i.as_str()))
+            .collect();
+        assert!(!roots.is_empty());
+        for r in roots {
+            let a = super::pin(&r);
+            let b = super::pin(&r);
+            println!("{r}: {}", a.as_deref().unwrap_or("unreadable"));
+            assert_eq!(a, b, "{r}");
+        }
+    }
+}

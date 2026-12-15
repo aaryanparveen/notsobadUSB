@@ -213,6 +213,17 @@ pub enum Event {
         root: String,
         class: IfaceClass,
     },
+    /// A trusted device came back with the same IDs and serial but other descriptors (or ones
+    /// that could not be read): it is treated as a new device.
+    IdentityChanged {
+        root: String,
+        why: &'static str,
+    },
+    /// A device's descriptor pin, to save with its trust.
+    Pinned {
+        root: String,
+        pin: String,
+    },
     /// A switched-off device was unplugged, or you allowed it (`allowed`).
     SwitchedOffEnded {
         root: String,
@@ -331,6 +342,11 @@ pub struct Shared {
     /// Roots you trusted while they were switched off: the functions that appear when they
     /// come back on are trusted (saved only with a unique serial), and nothing after that.
     pub trust_pending: Mutex<HashMap<String, u64>>,
+    /// Descriptor pins of trusted devices (root instance ID -> SHA-256 of its device and
+    /// configuration descriptors). A trusted serial can be cloned; its descriptors rarely are.
+    pub pins: RwLock<HashMap<String, String>>,
+    /// Roots whose pin is being checked right now, or that failed the check (until unplugged).
+    pub pin_check: Mutex<HashMap<String, PinCheck>>,
     pub new_keyboards: Mutex<HashSet<String>>,
     /// Lock-free mirror of `new_keyboards.len()`. While non-zero the keyboard stays
     /// blocked regardless of deadlines: an attached unknown keyboard is never released
@@ -381,6 +397,8 @@ impl Shared {
             switched_off: Mutex::new(HashSet::new()),
             allowed_roots: RwLock::new(HashSet::new()),
             trust_pending: Mutex::new(HashMap::new()),
+            pins: RwLock::new(HashMap::new()),
+            pin_check: Mutex::new(HashMap::new()),
             new_keyboards: Mutex::new(HashSet::new()),
             held_keyboards: AtomicU32::new(0),
             unlock_code: AtomicU32::new(0),
@@ -757,6 +775,47 @@ impl Shared {
         gone
     }
 
+    pub fn pin_of(&self, root_upper: &str) -> Option<String> {
+        self.pins
+            .read()
+            .ok()
+            .and_then(|p| p.get(root_upper).cloned())
+    }
+
+    pub fn set_pin_check(&self, root_upper: &str, state: Option<PinCheck>) {
+        if let Ok(mut m) = self.pin_check.lock() {
+            match state {
+                Some(st) => {
+                    m.insert(root_upper.to_string(), st);
+                }
+                None => {
+                    m.remove(root_upper);
+                }
+            }
+        }
+    }
+
+    /// True if the device under `root_upper` must not count as the one you trusted: its pin
+    /// check failed, or is still running after `wait_ms` (fail closed).
+    pub fn pin_suspect(&self, root_upper: &str, wait_ms: u64) -> bool {
+        let t0 = tick_ms();
+        loop {
+            let st = self
+                .pin_check
+                .lock()
+                .ok()
+                .and_then(|m| m.get(root_upper).copied());
+            match st {
+                None => return false,
+                Some(PinCheck::Failed) => return true,
+                Some(PinCheck::Checking) if tick_ms().saturating_sub(t0) >= wait_ms => return true,
+                Some(PinCheck::Checking) => {
+                    std::thread::sleep(std::time::Duration::from_millis(15))
+                }
+            }
+        }
+    }
+
     pub fn is_known(&self, instance_upper: &str) -> bool {
         self.baseline
             .read()
@@ -768,6 +827,25 @@ impl Shared {
                 .map(|t| t.contains(instance_upper))
                 .unwrap_or(false)
     }
+}
+
+/// State of a pinned device's identity check.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PinCheck {
+    Checking,
+    Failed,
+}
+
+/// Checks a pinned device's descriptors against its pin. Runs off the notification thread.
+/// `None` = no pin for it; `Some(Ok(()))` = same descriptors; `Some(Err(why))` = not the
+/// device you trusted, or it could not be verified (treated the same).
+pub fn check_pin(shared: &Shared, root_upper: &str) -> Option<Result<(), &'static str>> {
+    let want = shared.pin_of(root_upper)?;
+    Some(match crate::device::usb::pin(root_upper) {
+        Some(got) if got == want => Ok(()),
+        Some(_) => Err("its descriptors differ from when you trusted it"),
+        None => Err("its descriptors could not be read to verify it"),
+    })
 }
 
 fn descendants(dn: u32, out: &mut Vec<String>) {
@@ -938,7 +1016,26 @@ impl Engine {
                 .read()
                 .map(|t| t.contains(&upper))
                 .unwrap_or(false);
-            if trusted || crate::device::cfg::is_internal(&inst) || root.is_none() {
+            // A trusted keyboard is only exempt while its descriptors match its pin. Trusted
+            // before pins existed: pinned now (trust on first use).
+            let mut clone_of_trusted = false;
+            if trusted {
+                if let Some(r) = root.as_deref().map(str::to_uppercase) {
+                    match check_pin(&self.shared, &r) {
+                        Some(Err(why)) => {
+                            self.shared.set_pin_check(&r, Some(PinCheck::Failed));
+                            self.send(Event::IdentityChanged { root: r, why });
+                            clone_of_trusted = true;
+                        }
+                        Some(Ok(())) => {}
+                        None => self.learn_pin(r),
+                    }
+                }
+            }
+            if (trusted && !clone_of_trusted)
+                || crate::device::cfg::is_internal(&inst)
+                || root.is_none()
+            {
                 continue;
             }
             held.push((inst, upper));
@@ -1041,6 +1138,36 @@ impl Engine {
         self.send(Event::RunSelfTest);
     }
 
+    pub fn set_pins(&self, pins: impl IntoIterator<Item = (String, String)>) {
+        if let Ok(mut p) = self.shared.pins.write() {
+            *p = pins
+                .into_iter()
+                .map(|(r, h)| (r.to_uppercase(), h))
+                .collect();
+        }
+    }
+
+    /// Pins `root` now (its descriptors as they are) and sends the pin to be saved. Only for a
+    /// device with a unique serial: without one its trust is never saved either.
+    fn learn_pin(&self, root_upper: String) {
+        if !crate::device::cfg::has_unique_serial(&root_upper) {
+            return;
+        }
+        let shared = self.shared.clone();
+        let tx = self.tx.clone();
+        std::thread::spawn(move || {
+            if let Some(pin) = crate::device::usb::pin(&root_upper) {
+                if let Ok(mut p) = shared.pins.write() {
+                    p.insert(root_upper.clone(), pin.clone());
+                }
+                let _ = tx.send(Event::Pinned {
+                    root: root_upper,
+                    pin,
+                });
+            }
+        });
+    }
+
     pub fn set_trusted(&self, ids: impl IntoIterator<Item = String>) {
         if let Ok(mut t) = self.shared.trusted.write() {
             *t = ids.into_iter().map(|s| s.to_uppercase()).collect();
@@ -1062,6 +1189,9 @@ impl Engine {
         if let Some(save) = self.shared.trust_functions(&up, &functions) {
             self.send(Event::KeyboardsTrusted(save));
         }
+        // Trusting it again accepts the identity it has now (firmware update, new config).
+        self.shared.set_pin_check(&up, None);
+        self.learn_pin(up.clone());
         if self.shared.is_switched_off(&up) {
             // Its functions are gone while it is off: trust the ones that appear in the next
             // 10 s, when it comes back on (the watcher completes it), then switch it on.
@@ -1113,6 +1243,24 @@ impl Engine {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pin_check_fails_closed() {
+        let s = Shared::new();
+        let r = "USB\\VID_1234&PID_ABCD\\SER1";
+        assert!(!s.pin_suspect(r, 0), "no check running: not suspect");
+        s.set_pin_check(r, Some(PinCheck::Checking));
+        assert!(
+            s.pin_suspect(r, 30),
+            "still checking after the wait: suspect"
+        );
+        s.set_pin_check(r, Some(PinCheck::Failed));
+        assert!(s.pin_suspect(r, 0));
+        s.set_pin_check(r, None);
+        assert!(!s.pin_suspect(r, 0));
+        // A device with no pin is never checked.
+        assert!(check_pin(&s, r).is_none());
+    }
 
     #[test]
     fn code_releases_only_the_keyboards_it_was_issued_for() {
