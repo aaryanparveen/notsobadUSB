@@ -6,6 +6,7 @@ pub mod demo;
 pub mod dock;
 pub mod gfx;
 pub mod inspector;
+pub mod packets;
 pub mod pixdata;
 pub mod png;
 pub mod rail;
@@ -13,6 +14,7 @@ pub mod settings_view;
 pub mod shot;
 pub mod state;
 pub mod theme;
+pub mod usbdecode;
 pub mod widgets;
 
 use std::sync::mpsc::Receiver;
@@ -117,7 +119,18 @@ pub struct App {
     /// The bottom dock (timeline, last hold) folded to its header; kept for the session.
     pub dock_collapsed: bool,
     /// The running capture helper (device ID, process), if any. Only one at a time.
-    pub capture_proc: Option<(String, std::process::Child)>,
+    /// Running capture helpers by device ID (one per captured device).
+    pub capture_procs: std::collections::HashMap<String, std::process::Child>,
+    /// The packet view (bottom-left button) is open in place of the inspector.
+    pub show_packets: bool,
+    pub packet_scope_all: bool,
+    pub packet_filter: String,
+    pub packet_sel: Option<u64>,
+    pub packet_cache: packets::PacketCache,
+    /// Packet list share of the packet view (the rest is the detail pane); dragged.
+    pub packet_split: f32,
+    /// Height of the live capture panel in the inspector; dragged (small = collapsed).
+    pub cap_h: f32,
     /// When each device's last capture ended (tick ms): no automatic restart right after.
     pub capture_ended: std::collections::HashMap<String, u64>,
     /// The shield as read at the start of this frame.
@@ -171,7 +184,14 @@ impl App {
             last_alarm: 0,
             prop_filter: String::new(),
             dock_collapsed: false,
-            capture_proc: None,
+            capture_procs: Default::default(),
+            show_packets: false,
+            packet_scope_all: true,
+            packet_filter: String::new(),
+            packet_sel: None,
+            packet_cache: Default::default(),
+            packet_split: 0.56,
+            cap_h: 168.0,
             capture_ended: Default::default(),
             sh,
             dev: None,
@@ -210,12 +230,19 @@ impl App {
             dump_focus: false,
             new_only: false,
             show_settings: dev.view == shot::View::Settings,
+            show_packets: dev.view == shot::View::Packets,
             quitting: false,
             was_takeover: false,
             last_alarm: 0,
             prop_filter: String::new(),
             dock_collapsed: dev.fold,
-            capture_proc: None,
+            capture_procs: Default::default(),
+            packet_scope_all: true,
+            packet_filter: String::new(),
+            packet_sel: None,
+            packet_cache: Default::default(),
+            packet_split: 0.56,
+            cap_h: 168.0,
             capture_ended: Default::default(),
             sh,
             dev: Some(dev),
@@ -274,7 +301,7 @@ impl App {
     pub fn capture_start(&mut self, id: &str, fingerprint: &str) {
         use std::io::BufRead;
         use std::os::windows::process::CommandExt;
-        if self.capture_proc.is_some() {
+        if self.capture_procs.contains_key(id) {
             return;
         }
         let Some(engine) = self.engine.clone() else {
@@ -351,16 +378,41 @@ impl App {
                         text: String::new(),
                     });
                 });
-                self.capture_proc = Some((id.to_string(), child));
+                self.capture_procs.insert(id.to_string(), child);
             }
             Err(e) => say("ERROR", &format!("could not start the helper: {e}")),
         }
     }
 
     /// Asks the capture to stop; the helper tears down (the device is blocked again) and exits.
-    pub fn capture_stop(&mut self) {
-        if let Some((_, c)) = &mut self.capture_proc {
+    pub fn capture_stop(&mut self, id: &str) {
+        if let Some(c) = self.capture_procs.get_mut(id) {
             drop(c.stdin.take());
+        }
+    }
+
+    pub fn capture_stop_all(&mut self) {
+        for c in self.capture_procs.values_mut() {
+            drop(c.stdin.take());
+        }
+    }
+
+    /// Captures every device the gate is holding right now (or just `only`).
+    pub fn capture_all(&mut self, only: Option<String>) {
+        let targets: Vec<(String, String)> = self
+            .model
+            .devices
+            .iter()
+            .filter(|d| d.present && only.as_ref().is_none_or(|o| o == &d.id))
+            .filter_map(|d| {
+                d.report
+                    .as_ref()
+                    .filter(|r| r.driverless)
+                    .map(|r| (d.id.clone(), crate::gate::fingerprint(r)))
+            })
+            .collect();
+        for (id, fp) in targets {
+            self.capture_start(&id, &fp);
         }
     }
 
@@ -492,7 +544,7 @@ impl App {
                     }
                 }
                 Event::Capture { root, kind, .. } if kind == "END" => {
-                    if let Some((_, mut c)) = self.capture_proc.take() {
+                    if let Some(mut c) = self.capture_procs.remove(root) {
                         let _ = c.wait();
                     }
                     // Its teardown re-detects the device; don't start another capture of it
@@ -800,7 +852,7 @@ impl eframe::App for App {
                 ctx.send_viewport_cmd(ViewportCommand::Minimized(false));
                 ctx.send_viewport_cmd(ViewportCommand::Focus);
                 if let Some(r) = auto {
-                    if self.capture_proc.is_none() {
+                    if !self.capture_procs.contains_key(&id) {
                         let fp = crate::gate::fingerprint(&r);
                         self.capture_start(&id, &fp);
                     }
@@ -858,9 +910,13 @@ impl eframe::App for App {
                     rail_r.y_range(),
                     egui::Stroke::new(1.0, RULE),
                 );
-                inspector::show(self, ctx, ui, insp_r);
-                dock::show(self, ctx, ui, dock_r);
-                dock::toast(self, ctx, ui, insp_r);
+                if self.show_packets {
+                    packets::show(self, ctx, ui, Rect::from_min_max(insp_r.min, dock_r.max));
+                } else {
+                    inspector::show(self, ctx, ui, insp_r);
+                    dock::show(self, ctx, ui, dock_r);
+                    dock::toast(self, ctx, ui, insp_r);
+                }
                 if self.show_settings {
                     settings_view::show(
                         self,
@@ -904,14 +960,18 @@ impl eframe::App for App {
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         // A running capture must tear down (uninstall WinUSB, back to blocked): ask it to stop
         // and give it time, never kill it mid-way.
-        if let Some((_, mut c)) = self.capture_proc.take() {
+        for c in self.capture_procs.values_mut() {
             drop(c.stdin.take());
-            for _ in 0..150 {
-                if c.try_wait().ok().flatten().is_some() {
-                    break;
-                }
-                std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        for _ in 0..150 {
+            if self
+                .capture_procs
+                .values_mut()
+                .all(|c| c.try_wait().ok().flatten().is_some())
+            {
+                break;
             }
+            std::thread::sleep(std::time::Duration::from_millis(100));
         }
         let Some(engine) = &self.engine else { return };
         engine.shutdown();

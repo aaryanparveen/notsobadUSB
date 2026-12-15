@@ -271,7 +271,115 @@ pub fn build(ctx: Context, view: View) -> (Model, Shield) {
             ..Shield::OFF
         }
     };
+    if view == View::Packets {
+        demo_packets(&mut m);
+    }
     (m, sh)
+}
+
+/// A capture as a Flipper in BadUSB mode would produce it: the descriptor reads, then the
+/// keyboard reports for WIN+R, "notepad", ENTER (report ID 1, 9-byte reports). Demo bytes.
+fn demo_packets(m: &mut Model) {
+    use super::state::Packet;
+    let dev = m.devices.first().map(|d| d.id.clone()).unwrap_or_default();
+    let mut t = 1_000_000u64;
+    let mut push = |m: &mut Model,
+                    dir_in: bool,
+                    ep: u8,
+                    kind: &'static str,
+                    class: u8,
+                    setup: Option<[u8; 8]>,
+                    data: Vec<u8>,
+                    dt: u64| {
+        t += dt;
+        m.packets_total += 1;
+        m.packets.push_back(Packet {
+            no: m.packets_total,
+            device: dev.clone(),
+            t_us: t,
+            dir_in,
+            ep,
+            kind,
+            class,
+            setup,
+            len: data.len() as u32,
+            data,
+        });
+    };
+    let dev_desc = vec![
+        18, 1, 0x00, 0x02, 0, 0, 0, 64, 0x6D, 0x04, 0x29, 0xC5, 0x00, 0x01, 1, 2, 0, 1,
+    ];
+    let mut cfg = vec![9, 2, 34, 0, 1, 1, 0, 0xA0, 50];
+    cfg.extend([9, 4, 0, 0, 1, 3, 1, 1, 0]);
+    cfg.extend([9, 0x21, 0x11, 0x01, 0, 1, 0x22, 63, 0]);
+    cfg.extend([7, 5, 0x81, 3, 9, 0, 10]);
+    let s = |t: u8, i: u8, len: u16| [0x80, 6, i, t, 0x09, 0x04, len as u8, (len >> 8) as u8];
+    let utf16 = |txt: &str| {
+        let mut v = vec![0u8, 3];
+        for c in txt.encode_utf16() {
+            v.extend(c.to_le_bytes());
+        }
+        v[0] = v.len() as u8;
+        v
+    };
+    for (setup, data) in [
+        ([0x80, 6, 0, 1, 0, 0, 18, 0], dev_desc),
+        ([0x80, 6, 0, 2, 0, 0, 9, 0], cfg[..9].to_vec()),
+        ([0x80, 6, 0, 2, 0, 0, 34, 0], cfg.clone()),
+        ([0x80, 6, 0, 3, 0, 0, 255, 0], vec![4, 3, 0x09, 0x04]),
+        (s(3, 1, 255), utf16("Logitech")),
+        (s(3, 2, 255), utf16("USB Receiver")),
+    ] {
+        push(m, false, 0x00, "ctrl", 0, Some(setup), Vec::new(), 400);
+        push(m, true, 0x80, "ctrl", 0, Some(setup), data, 900);
+    }
+    let rd: Vec<u8> = vec![
+        0x05, 0x01, 0x09, 0x06, 0xA1, 0x01, 0x85, 0x01, 0x05, 0x07, 0x19, 0xE0, 0x29, 0xE7, 0x15,
+        0x00, 0x25, 0x01, 0x75, 0x01, 0x95, 0x08, 0x81, 0x02, 0xC0,
+    ];
+    push(
+        m,
+        false,
+        0x00,
+        "ctrl",
+        3,
+        Some([0x81, 6, 0, 0x22, 0, 0, 0, 4]),
+        Vec::new(),
+        600,
+    );
+    push(
+        m,
+        true,
+        0x80,
+        "ctrl",
+        3,
+        Some([0x81, 6, 0, 0x22, 0, 0, 0, 4]),
+        rd,
+        1_100,
+    );
+    let mut key = |m: &mut Model, mods: u8, k: u8, dt: u64| {
+        let mut down = vec![1u8, mods, 0, k, 0, 0, 0, 0, 0];
+        if k == 0 {
+            down[3] = 0;
+        }
+        push(m, true, 0x81, "intr", 3, None, down, dt);
+        push(
+            m,
+            true,
+            0x81,
+            "intr",
+            3,
+            None,
+            vec![1, 0, 0, 0, 0, 0, 0, 0, 0],
+            8_000,
+        );
+    };
+    key(m, 0x08, 0x15, 1_480_000);
+    for k in [0x11u8, 0x12, 0x17, 0x08, 0x13, 0x04, 0x07] {
+        key(m, 0, k, 9_000);
+    }
+    key(m, 0, 0x28, 9_000);
+    m.packets_total = m.packets.len() as u64;
 }
 
 fn entry(id: &str, origin: Origin, seen: &str, report: Arc<DeviceReport>) -> DeviceEntry {

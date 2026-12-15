@@ -491,7 +491,7 @@ pub fn show(app: &mut App, ctx: &Context, ui: &mut Ui, r: Rect) {
                     ctx,
                     gfx: &mut app.gfx,
                 };
-                let busy_cap = app.capture_proc.is_some();
+                let busy_cap = app.capture_procs.contains_key(&rep.instance);
                 if widgets::button(&mut cx, ui, &p, br, label, None, Btn::Secondary, "gate-capture")
                     .on_hover_text("Puts Microsoft's WinUSB driver on it in place of its own and shows what it types. Nothing it sends reaches Windows. Stop puts it back.")
                     .clicked()
@@ -557,8 +557,11 @@ pub fn show(app: &mut App, ctx: &Context, ui: &mut Ui, r: Rect) {
         .and_then(|id| app.model.device(id))
         .and_then(|d| d.capture.clone());
     if let Some(c) = cap {
-        const CAP_H: f32 = 168.0;
-        let bar = Rect::from_min_size(pos2(r.min.x, content_top), vec2(r.width(), CAP_H));
+        // Height is dragged by its bottom edge; at the minimum it is just its header bar.
+        let max_h = ((r.max.y - content_top) * 0.75).max(80.0);
+        let cap_h = app.cap_h.clamp(40.0, max_h);
+        let collapsed = cap_h < 60.0;
+        let bar = Rect::from_min_size(pos2(r.min.x, content_top), vec2(r.width(), cap_h));
         let accent = if c.failed {
             VERM
         } else if c.live {
@@ -608,7 +611,9 @@ pub fn show(app: &mut App, ctx: &Context, ui: &mut Ui, r: Rect) {
         };
         if widgets::button(&mut cx, ui, &p, br, label, None, kind, "cap-btn").clicked() {
             if c.live {
-                app.capture_stop();
+                if let Some(id) = app.model.selected.clone() {
+                    app.capture_stop(&id);
+                }
             } else if let Some(id) = app.model.selected.clone() {
                 if let Some(d) = app.model.device_mut(&id) {
                     d.capture = None;
@@ -616,9 +621,11 @@ pub fn show(app: &mut App, ctx: &Context, ui: &mut Ui, r: Rect) {
             }
         }
         // What it typed: the last lines, monospace, special keys in brackets.
+        let tb_h = cap_h - 52.0;
+        let keep = ((tb_h - 16.0) / 18.0).floor().max(1.0) as usize;
         let shown: String = {
             let lines: Vec<&str> = c.typed.lines().collect();
-            let tail = lines.len().saturating_sub(5);
+            let tail = lines.len().saturating_sub(keep);
             let t = lines[tail..].join("\n");
             if t.is_empty() {
                 if c.live {
@@ -632,36 +639,62 @@ pub fn show(app: &mut App, ctx: &Context, ui: &mut Ui, r: Rect) {
         };
         let tb = Rect::from_min_size(
             pos2(bar.min.x + 24.0, bar.min.y + 40.0),
-            vec2(bar.width() - 48.0, CAP_H - 52.0),
+            vec2(bar.width() - 48.0, tb_h.max(0.0)),
         );
-        p.rect_filled(tb, 0.0, GROUND);
-        let mut j = job(
-            &shown,
-            monof(13.0),
-            if c.typed.is_empty() { T3 } else { T1 },
-            0.0,
-            Some(18.0),
-        );
-        j.wrap.max_width = tb.width() - 20.0;
-        let g = ctx.fonts(|f| f.layout_job(j));
-        p.with_clip_rect(tb).galley(tb.min + vec2(10.0, 8.0), g, T1);
-        if !c.typed.is_empty() {
-            let cr = Rect::from_min_size(pos2(tb.max.x - 30.0, tb.min.y + 6.0), vec2(24.0, 24.0));
-            let resp = widgets::hit(ui, cr, "cap-copy").on_hover_text("Copy what it typed");
-            app.gfx.icon(
-                ctx,
-                &p,
-                cr.min + vec2(6.0, 6.0),
-                "copy",
-                1.0,
-                if resp.hovered() { T1 } else { T3 },
-                2,
+        if !collapsed && tb_h > 20.0 {
+            p.rect_filled(tb, 0.0, GROUND);
+            let mut j = job(
+                &shown,
+                monof(13.0),
+                if c.typed.is_empty() { T3 } else { T1 },
+                0.0,
+                Some(18.0),
             );
-            if resp.clicked() {
-                widgets::copy(ctx, c.typed.clone());
+            j.wrap.max_width = tb.width() - 20.0;
+            let g = ctx.fonts(|f| f.layout_job(j));
+            p.with_clip_rect(tb).galley(tb.min + vec2(10.0, 8.0), g, T1);
+            if !c.typed.is_empty() {
+                let cr =
+                    Rect::from_min_size(pos2(tb.max.x - 30.0, tb.min.y + 6.0), vec2(24.0, 24.0));
+                let resp = widgets::hit(ui, cr, "cap-copy").on_hover_text("Copy what it typed");
+                app.gfx.icon(
+                    ctx,
+                    &p,
+                    cr.min + vec2(6.0, 6.0),
+                    "copy",
+                    1.0,
+                    if resp.hovered() { T1 } else { T3 },
+                    2,
+                );
+                if resp.clicked() {
+                    widgets::copy(ctx, c.typed.clone());
+                }
             }
         }
-        content_top += CAP_H;
+        // The grip: drag to resize, double-click to fold or unfold.
+        let grip = Rect::from_min_size(pos2(bar.min.x, bar.max.y - 4.0), vec2(bar.width(), 8.0));
+        let g = ui
+            .interact(grip, ui.id().with("cap-grip"), Sense::click_and_drag())
+            .on_hover_cursor(egui::CursorIcon::ResizeVertical);
+        if g.dragged() {
+            app.cap_h = (cap_h + g.drag_delta().y).clamp(40.0, max_h);
+        }
+        if g.double_clicked() {
+            app.cap_h = if collapsed { 168.0 } else { 40.0 };
+        }
+        p.rect_filled(
+            Rect::from_min_size(
+                pos2(bar.center().x - 16.0, bar.max.y - 3.0),
+                vec2(32.0, 2.0),
+            ),
+            0.0,
+            if g.hovered() || g.dragged() {
+                AMBER
+            } else {
+                RULE_STRONG
+            },
+        );
+        content_top += cap_h;
     }
 
     // ---- content

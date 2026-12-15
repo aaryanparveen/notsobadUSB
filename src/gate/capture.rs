@@ -461,7 +461,49 @@ pub fn test(instance: &str, log: Log) -> Result<String, String> {
 /// the gate log).
 pub struct Out(pub std::io::Stdout);
 
+/// Microseconds on the system-wide performance counter (comparable across processes, so
+/// packets from several captured devices line up).
+pub fn qpc_us() -> u64 {
+    use windows_sys::Win32::System::Performance::{
+        QueryPerformanceCounter, QueryPerformanceFrequency,
+    };
+    let (mut c, mut f) = (0i64, 0i64);
+    unsafe {
+        QueryPerformanceCounter(&mut c);
+        QueryPerformanceFrequency(&mut f);
+    }
+    if f <= 0 {
+        0
+    } else {
+        (c as i128 * 1_000_000 / f as i128) as u64
+    }
+}
+
+fn hexs(b: &[u8]) -> String {
+    let mut s = String::with_capacity(b.len() * 2);
+    for x in b {
+        s.push_str(&format!("{x:02X}"));
+    }
+    s
+}
+
 impl Out {
+    /// One transfer: `PKT  t_us  dir(in|out)  endpoint  kind(ctrl|intr|bulk)  class  setup|-  length  data`.
+    /// Data is capped at 4 KiB per packet (the length field keeps the real size).
+    pub fn pkt(&self, dir: &str, ep: u8, kind: &str, class: u8, setup: Option<&[u8]>, data: &[u8]) {
+        use std::io::Write;
+        let setup = setup.map(hexs).unwrap_or_else(|| "-".into());
+        let mut l = self.0.lock();
+        let _ = writeln!(
+            l,
+            "PKT\t{}\t{dir}\t{ep:02X}\t{kind}\t{class:02X}\t{setup}\t{}\t{}",
+            qpc_us(),
+            data.len(),
+            hexs(&data[..data.len().min(4096)])
+        );
+        let _ = l.flush();
+    }
+
     pub fn line(&self, kind: &str, text: &str) {
         use std::io::Write;
         let clean: String = text
@@ -497,13 +539,65 @@ impl Drop for Winusb {
     }
 }
 
-/// One HID interface to read: its WinUSB handle, interrupt IN pipe and report layout.
-struct HidIf {
+/// One IN pipe to read: its interface's WinUSB handle, number and class, the pipe, and (for
+/// HID) the report layout.
+struct InPipe {
     handle: usize,
-    number: u8,
+    class: u8,
     pipe: u8,
     max: u16,
-    layout: super::hidcap::Layout,
+    kind: &'static str,
+    layout: Option<super::hidcap::Layout>,
+}
+
+/// A control transfer we make, logged as request + response packets.
+fn control(
+    out: &Out,
+    h: windows_sys::Win32::Devices::Usb::WINUSB_INTERFACE_HANDLE,
+    class: u8,
+    rt: u8,
+    req: u8,
+    value: u16,
+    index: u16,
+    len: u16,
+) -> Option<Vec<u8>> {
+    use windows_sys::Win32::Devices::Usb::{WINUSB_SETUP_PACKET, WinUsb_ControlTransfer};
+    let setup_bytes = [
+        rt,
+        req,
+        value as u8,
+        (value >> 8) as u8,
+        index as u8,
+        (index >> 8) as u8,
+        len as u8,
+        (len >> 8) as u8,
+    ];
+    out.pkt("out", 0x00, "ctrl", class, Some(&setup_bytes), &[]);
+    let mut buf = vec![0u8; len as usize];
+    let mut got = 0u32;
+    let setup = WINUSB_SETUP_PACKET {
+        RequestType: rt,
+        Request: req,
+        Value: value,
+        Index: index,
+        Length: len,
+    };
+    let ok = unsafe {
+        WinUsb_ControlTransfer(
+            h,
+            setup,
+            buf.as_mut_ptr(),
+            len as u32,
+            &mut got,
+            std::ptr::null(),
+        )
+    } != 0;
+    if !ok {
+        return None;
+    }
+    buf.truncate(got as usize);
+    out.pkt("in", 0x80, "ctrl", class, Some(&setup_bytes), &buf);
+    Some(buf)
 }
 
 fn guid_from(s: &str) -> windows_sys::core::GUID {
@@ -513,7 +607,7 @@ fn guid_from(s: &str) -> windows_sys::core::GUID {
 }
 
 /// Opens the bound device through WinUSB and finds its HID interfaces.
-fn open_winusb(instance: &str, out: &Out) -> Result<(Winusb, Vec<HidIf>), String> {
+fn open_winusb(instance: &str, out: &Out) -> Result<(Winusb, Vec<InPipe>), String> {
     use windows_sys::Win32::Devices::Usb::*;
     use windows_sys::Win32::Storage::FileSystem::{
         CreateFileW, FILE_ATTRIBUTE_NORMAL, FILE_FLAG_OVERLAPPED, FILE_SHARE_READ,
@@ -581,7 +675,27 @@ fn open_winusb(instance: &str, out: &Out) -> Result<(Winusb, Vec<HidIf>), String
         dev.assoc.push(a);
         handles.push(a);
     }
-    let mut hids = Vec::new();
+    // The standard descriptors, read again over EP0 (read-only): they open the packet log the
+    // way an enumeration does.
+    let _ = control(out, dev.main, 0, 0x80, 6, 0x0100, 0, 18);
+    if let Some(head) = control(out, dev.main, 0, 0x80, 6, 0x0200, 0, 9) {
+        let total = head
+            .get(2..4)
+            .map(|t| u16::from_le_bytes([t[0], t[1]]))
+            .unwrap_or(9)
+            .clamp(9, 4096);
+        let _ = control(out, dev.main, 0, 0x80, 6, 0x0200, 0, total);
+    }
+    if let Some(langs) = control(out, dev.main, 0, 0x80, 6, 0x0300, 0, 255) {
+        let lang = langs
+            .get(2..4)
+            .map(|t| u16::from_le_bytes([t[0], t[1]]))
+            .unwrap_or(0x0409);
+        for i in 1..=3u16 {
+            let _ = control(out, dev.main, 0, 0x80, 6, 0x0300 | i, lang, 255);
+        }
+    }
+    let mut pipes = Vec::new();
     for h in handles {
         let mut d: USB_INTERFACE_DESCRIPTOR = unsafe { std::mem::zeroed() };
         if unsafe { WinUsb_QueryInterfaceSettings(h, 0, &mut d) } == 0 {
@@ -598,72 +712,58 @@ fn open_winusb(instance: &str, out: &Out) -> Result<(Winusb, Vec<HidIf>), String
                 d.bNumEndpoints
             ),
         );
-        if d.bInterfaceClass != 0x03 {
-            continue; // other classes are identified only (class speakers come later)
-        }
-        let mut pipe = None;
+        // HID: the report descriptor (to tell the keyboard's report ID from the mouse's).
+        let layout = (d.bInterfaceClass == 0x03).then(|| {
+            match control(out, h, 3, 0x81, 6, 0x2200, d.bInterfaceNumber as u16, 1024) {
+                Some(rd) => super::hidcap::layout(&rd),
+                None => super::hidcap::Layout {
+                    has_keyboard: d.bInterfaceProtocol == 1,
+                    has_mouse: d.bInterfaceProtocol == 2,
+                    ..Default::default()
+                },
+            }
+        });
+        // Every IN pipe, interrupt or bulk: whatever the device sends is logged. Nothing is
+        // ever written to an OUT pipe.
         for p in 0..d.bNumEndpoints.min(16) {
             let mut pi: WINUSB_PIPE_INFORMATION = unsafe { std::mem::zeroed() };
-            if unsafe { WinUsb_QueryPipe(h, 0, p, &mut pi) } != 0
-                && pi.PipeType == UsbdPipeTypeInterrupt
-                && pi.PipeId & 0x80 != 0
-            {
-                pipe = Some((pi.PipeId, pi.MaximumPacketSize));
-                break;
+            if unsafe { WinUsb_QueryPipe(h, 0, p, &mut pi) } == 0 || pi.PipeId & 0x80 == 0 {
+                continue;
             }
-        }
-        let Some((pipe, max)) = pipe else { continue };
-        // The report descriptor (GET_DESCRIPTOR, HID report, to this interface): needed to
-        // tell the keyboard's report ID from the mouse's. Read only; nothing is ever written.
-        let mut buf = vec![0u8; 1024];
-        let mut got = 0u32;
-        let setup = WINUSB_SETUP_PACKET {
-            RequestType: 0x81,
-            Request: 0x06,
-            Value: 0x2200,
-            Index: d.bInterfaceNumber as u16,
-            Length: buf.len() as u16,
-        };
-        let ok = unsafe {
-            WinUsb_ControlTransfer(
-                h,
-                setup,
-                buf.as_mut_ptr(),
-                buf.len() as u32,
-                &mut got,
-                std::ptr::null(),
-            )
-        } != 0;
-        let layout = if ok {
-            super::hidcap::layout(&buf[..got as usize])
-        } else {
-            super::hidcap::Layout {
-                has_keyboard: d.bInterfaceProtocol == 1,
-                has_mouse: d.bInterfaceProtocol == 2,
-                ..Default::default()
+            let kind = match pi.PipeType {
+                t if t == UsbdPipeTypeInterrupt => "intr",
+                t if t == UsbdPipeTypeBulk => "bulk",
+                _ => continue, // isochronous: not read
+            };
+            let timeout = 500u32;
+            unsafe {
+                WinUsb_SetPipePolicy(
+                    h,
+                    pi.PipeId,
+                    PIPE_TRANSFER_TIMEOUT,
+                    4,
+                    &timeout as *const u32 as *const _,
+                );
+                let one = 1u8;
+                WinUsb_SetPipePolicy(
+                    h,
+                    pi.PipeId,
+                    AUTO_CLEAR_STALL,
+                    1,
+                    &one as *const u8 as *const _,
+                );
             }
-        };
-        let timeout = 500u32;
-        unsafe {
-            WinUsb_SetPipePolicy(
-                h,
-                pipe,
-                PIPE_TRANSFER_TIMEOUT,
-                4,
-                &timeout as *const u32 as *const _,
-            );
-            let one = 1u8;
-            WinUsb_SetPipePolicy(h, pipe, AUTO_CLEAR_STALL, 1, &one as *const u8 as *const _);
+            pipes.push(InPipe {
+                handle: h as usize,
+                class: d.bInterfaceClass,
+                pipe: pi.PipeId,
+                max: pi.MaximumPacketSize,
+                kind,
+                layout,
+            });
         }
-        hids.push(HidIf {
-            handle: h as usize,
-            number: d.bInterfaceNumber,
-            pipe,
-            max,
-            layout,
-        });
     }
-    Ok((dev, hids))
+    Ok((dev, pipes))
 }
 
 /// Captures a device the gate is holding: binds WinUSB while it is switched off, verifies,
@@ -732,9 +832,7 @@ pub fn session(
         drop(guard);
         let (dev, hids) = open_winusb(instance, out)?;
         if hids.is_empty() {
-            return Err(
-                "no HID interface to read (only keyboards and mice are captured so far)".into(),
-            );
+            return Err("it has no IN endpoint to read".into());
         }
         out.line(
             "STATUS",
@@ -746,7 +844,15 @@ pub fn session(
         let mut threads = Vec::new();
         for (idx, hif) in hids.iter().enumerate() {
             let tx = tx.clone();
-            let (h, pipe, max) = (hif.handle, hif.pipe, hif.max.clamp(8, 1024) as usize);
+            let (h, pipe, max) = (
+                hif.handle,
+                hif.pipe,
+                if hif.kind == "bulk" {
+                    4096
+                } else {
+                    hif.max.clamp(8, 1024) as usize
+                },
+            );
             let stop_ptr = stop as *const std::sync::atomic::AtomicBool as usize;
             threads.push(std::thread::spawn(move || {
                 let stop = unsafe { &*(stop_ptr as *const std::sync::atomic::AtomicBool) };
@@ -793,7 +899,15 @@ pub fn session(
             }
             match rx.recv_timeout(std::time::Duration::from_millis(250)) {
                 Ok((idx, data)) => {
-                    let l = hids[idx].layout;
+                    out.pkt(
+                        "in",
+                        hids[idx].pipe,
+                        hids[idx].kind,
+                        hids[idx].class,
+                        None,
+                        &data,
+                    );
+                    let Some(l) = hids[idx].layout else { continue };
                     let (id, payload) = if l.uses_ids {
                         (data.first().copied(), &data[1.min(data.len())..])
                     } else {
@@ -836,14 +950,6 @@ pub fn session(
                                 clicks += 1;
                             }
                         }
-                    } else {
-                        let hex: String = data
-                            .iter()
-                            .take(16)
-                            .map(|b| format!("{b:02X}"))
-                            .collect::<Vec<_>>()
-                            .join(" ");
-                        out.line("RAW", &format!("interface {} sent {hex}", hids[idx].number));
                     }
                 }
                 Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}

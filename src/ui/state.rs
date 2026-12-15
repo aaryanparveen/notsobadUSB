@@ -42,6 +42,74 @@ pub struct DeviceEntry {
     pub capture: Option<CaptureView>,
 }
 
+/// One USB transfer between our capture driver (WinUSB) and a quarantined device.
+#[derive(Clone, Debug)]
+pub struct Packet {
+    pub no: u64,
+    pub device: String,
+    /// System-wide microseconds (performance counter): comparable across devices.
+    pub t_us: u64,
+    pub dir_in: bool,
+    pub ep: u8,
+    /// "ctrl", "intr" or "bulk".
+    pub kind: &'static str,
+    /// Interface class the endpoint belongs to (0 for the device's EP0 requests).
+    pub class: u8,
+    pub setup: Option<[u8; 8]>,
+    /// Real length (data is capped at 4 KiB).
+    pub len: u32,
+    pub data: Vec<u8>,
+}
+
+impl Packet {
+    /// Parses the fields of a helper `PKT` line (after the kind).
+    pub fn parse(no: u64, device: &str, f: &str) -> Option<Packet> {
+        let mut it = f.split('\t');
+        let t_us = it.next()?.parse().ok()?;
+        let dir_in = it.next()? == "in";
+        let ep = u8::from_str_radix(it.next()?, 16).ok()?;
+        let kind = match it.next()? {
+            "ctrl" => "ctrl",
+            "intr" => "intr",
+            "bulk" => "bulk",
+            _ => return None,
+        };
+        let class = u8::from_str_radix(it.next()?, 16).ok()?;
+        let setup = match it.next()? {
+            "-" => None,
+            h => {
+                let b = unhex(h);
+                (b.len() == 8).then(|| [b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7]])
+            }
+        };
+        let len = it.next()?.parse().ok()?;
+        let data = unhex(it.next().unwrap_or(""));
+        Some(Packet {
+            no,
+            device: device.to_string(),
+            t_us,
+            dir_in,
+            ep,
+            kind,
+            class,
+            setup,
+            len,
+            data,
+        })
+    }
+}
+
+fn unhex(h: &str) -> Vec<u8> {
+    let b = h.as_bytes();
+    (0..b.len() / 2)
+        .filter_map(|i| {
+            std::str::from_utf8(&b[i * 2..i * 2 + 2])
+                .ok()
+                .and_then(|s| u8::from_str_radix(s, 16).ok())
+        })
+        .collect()
+}
+
 /// What a capture has seen so far. Kept in memory only.
 #[derive(Clone, Default)]
 pub struct CaptureView {
@@ -244,6 +312,9 @@ pub struct Model {
     /// Slipped keys that arrived before their hold's BlockStart event.
     pub pending_slipped: Vec<KeyEvent>,
     pub gate_busy: bool,
+    /// USB transfers seen by captures (newest last, at most 50 000), and how many ever.
+    pub packets: VecDeque<Packet>,
+    pub packets_total: u64,
     pub gate_polled: u64,
     /// Devices the user chose to keep blocked this session (the card collapses).
     pub gate_dismissed: BTreeSet<String>,
@@ -317,6 +388,8 @@ impl Model {
             gate: crate::gate::GateState::default(),
             pending_slipped: Vec::new(),
             gate_busy: false,
+            packets: VecDeque::new(),
+            packets_total: 0,
             gate_polled: tick_ms(),
             gate_dismissed: BTreeSet::new(),
             gate_announced: BTreeSet::new(),
@@ -494,7 +567,12 @@ impl Model {
                 }
             }
             Event::Iface(i) => {
-                let root = i.usb_root.clone();
+                // A device that was already connected when the app started was never seen
+                // arriving, so its removal carries no root: its own USB-device interface names it.
+                let root = i
+                    .usb_root
+                    .clone()
+                    .or_else(|| (i.class == IfaceClass::UsbDevice).then(|| i.instance.clone()));
                 if let Some(root) = root {
                     let unplugged = !i.arrival
                         && i.class == IfaceClass::UsbDevice
@@ -822,6 +900,15 @@ impl Model {
                     vid_pid_of(root),
                     if *allowed { 3 } else { 0 },
                 );
+            }
+            Event::Capture { root, kind, text } if kind == "PKT" => {
+                self.packets_total += 1;
+                if let Some(p) = Packet::parse(self.packets_total, root, text) {
+                    if self.packets.len() >= 50_000 {
+                        self.packets.pop_front();
+                    }
+                    self.packets.push_back(p);
+                }
             }
             Event::Capture { root, kind, text } => {
                 if let Some(d) = self.device_mut(root) {

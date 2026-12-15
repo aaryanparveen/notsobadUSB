@@ -24,6 +24,8 @@ pub enum View {
     Settle,
     /// A keyboard held, without the takeover on top (the rail's code view).
     RailHeld,
+    /// The packet view with a demo capture of a Flipper-like device.
+    Packets,
 }
 
 pub struct Dev {
@@ -89,6 +91,7 @@ pub fn parse(args: &[String]) -> Option<Result<Dev, String>> {
                         "settings" => Some(d.view = View::Settings),
                         "settle" => Some(d.view = View::Settle),
                         "rail-held" => Some(d.view = View::RailHeld),
+                        "packets" => Some(d.view = View::Packets),
                         _ => None,
                     },
                     "--tab" => match v.as_str() {

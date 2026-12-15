@@ -25,15 +25,16 @@ pub fn show(app: &mut App, ctx: &Context, ui: &mut Ui, r: Rect) {
         ui,
         Rect::from_min_size(pos2(r.min.x, y), vec2(r.width() - 1.0, 0.0)),
     );
-    // The self-test only takes room when it has something to say.
+    // Bottom-left: the packet view. Above it, the self-test only when it has something to say.
+    let cap = Rect::from_min_max(pos2(r.min.x, r.max.y - 44.0), pos2(r.max.x - 1.0, r.max.y));
     let foot_h = if selftest_problem(app).is_some() {
         36.0
     } else {
         0.0
     };
     let foot = Rect::from_min_max(
-        pos2(r.min.x, r.max.y - foot_h),
-        pos2(r.max.x - 1.0, r.max.y),
+        pos2(r.min.x, cap.min.y - foot_h),
+        pos2(r.max.x - 1.0, cap.min.y),
     );
     devices(
         app,
@@ -42,6 +43,7 @@ pub fn show(app: &mut App, ctx: &Context, ui: &mut Ui, r: Rect) {
         Rect::from_min_max(pos2(r.min.x, y), pos2(r.max.x - 1.0, foot.min.y)),
     );
     footer(app, ctx, ui, foot);
+    capture_button(app, ctx, ui, cap);
 }
 
 /// The device a held keyboard belongs to (the hook cannot tell keyboards apart; this is the
@@ -826,6 +828,59 @@ fn selftest_problem(app: &App) -> Option<(String, &'static str)> {
             "The hook did not see the test key.",
         )),
         _ => None,
+    }
+}
+
+/// "USB capture": opens the packet view (live captures and how many packets so far).
+fn capture_button(app: &mut App, ctx: &Context, ui: &mut Ui, r: Rect) {
+    let p = ui.painter().clone();
+    widgets::hsep(&p, r.min.x, r.max.x, r.min.y);
+    let resp = widgets::hit(ui, r, "usb-capture")
+        .on_hover_text("Packet view of what quarantined devices send through the capture driver");
+    if app.show_packets || resp.hovered() {
+        p.rect_filled(
+            r.shrink2(vec2(0.0, 1.0)),
+            0.0,
+            if app.show_packets { SELECTED } else { RAISED },
+        );
+    }
+    let live = app.capture_procs.len();
+    app.gfx.icon(
+        ctx,
+        &p,
+        pos2(r.min.x + 18.0, r.center().y - 6.0),
+        "chip",
+        1.0,
+        if live > 0 { AMBER } else { T2 },
+        2,
+    );
+    let t = app.gfx.ptext(
+        ctx,
+        &p,
+        pos2(r.min.x + 40.0, r.center().y - 6.0),
+        "USB CAPTURE",
+        1.0,
+        if app.show_packets { T1 } else { T2 },
+        Default::default(),
+    );
+    let n = app.model.packets.len();
+    let note = if live > 0 {
+        format!("{live} live · {n}")
+    } else if n > 0 {
+        n.to_string()
+    } else {
+        String::new()
+    };
+    p.text(
+        pos2(r.max.x - 18.0, r.center().y),
+        Align2::RIGHT_CENTER,
+        note,
+        monof(11.0),
+        if live > 0 { AMBER } else { T3 },
+    );
+    let _ = t;
+    if resp.clicked() {
+        app.show_packets = !app.show_packets;
     }
 }
 
