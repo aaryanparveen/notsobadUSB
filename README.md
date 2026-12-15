@@ -371,4 +371,23 @@ open on it.
 
 ## TODO
 
+- The sandbox's first real run. The fourth layer, off by default, is written: a device the
+  gate holds goes to a disposable Hyper-V VM, usbipd-win shares it over USB/IP on an
+  internal-only virtual switch, the VM's Linux kernel loads the real drivers, and an agent
+  inside (`sandbox/agent`) records what happens and streams it back over a serial pipe. That
+  is how a vendor-specific chip such as a Wi-Fi card can be watched working, which the
+  capture's class drivers can't do. It hasn't run against a device yet. A Windows guest is
+  the option for payloads that fingerprint the OS before they type.
+- A device that never touches the PC. Controller passthrough (Discrete Device Assignment)
+  would keep Windows from enumerating anything plugged into a dedicated USB controller, but
+  the hypervisor refuses it on every client edition: on this Windows 11 Home it assigns the
+  controller and then stops at `0xC035001E` ("a hypervisor feature is not available to the
+  user"), also with the IOMMU boot policy forced on, and Microsoft documents DDA for Server
+  only. The way around it is off the PC: a Raspberry Pi as the USB host, running the same
+  Linux agent and sending its findings to the app over the network (not USB gadget mode, so
+  a compromised Pi can't become a USB device itself). It also takes any electrical attack in
+  the PC's place.
+- A VirtualBox backend for the sandbox on machines without Hyper-V (Home doesn't officially
+  have it): a catch-all USB filter holds every new device for the VM before any default
+  driver, with the gate keeping class drivers off.
 - An installer.
