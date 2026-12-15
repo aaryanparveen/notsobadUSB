@@ -451,32 +451,63 @@ $dev.BusId
     )
 }
 
-/// The gate lets usbipd's stub through while a run holds the device (it is a new devnode
-/// to Windows like any other). Removed again at the end of the run.
-fn stub_allowed(on: bool, log: Log) {
-    let path = policy::list_path("AllowDeviceIDs");
-    let mut ids = reg::read_list(&path);
-    let had = ids.iter().any(|i| i.eq_ignore_ascii_case(STUB_ID));
-    if on && !had {
-        ids.push(STUB_ID.to_string());
-    } else if !on && had {
-        ids.retain(|i| !i.eq_ignore_ascii_case(STUB_ID));
-    } else {
-        return;
-    }
-    let _ = reg::write_list(&path, &ids);
-    policy::sync(log);
+/// The stub devnode usbipd's capture makes of *this* device: hardware ID 80EE:CAFE, on the
+/// same hub port (same parent, same address) as the device the gate holds.
+fn find_stub(parent: u32, address: Option<u32>) -> Option<String> {
+    use windows_sys::Win32::Devices::Properties::DEVPKEY_Device_Address;
+    let prefix = format!("{STUB_ID}\\");
+    cfg::present_device_ids()
+        .into_iter()
+        .filter(|id| id.to_uppercase().starts_with(&prefix))
+        .find(|id| {
+            cfg::locate(id, false).is_some_and(|dn| {
+                cfg::parent(dn) == Some(parent)
+                    && cfg::prop_u32(dn, &DEVPKEY_Device_Address) == address
+            })
+        })
 }
 
-/// Repairs runs that were interrupted (crash, power loss): their VM, binding, rule, switch
-/// and gate exception are removed. Runs whose helper is still alive are left alone.
+/// Lets exactly one stub instance through the gate (an instance allow, like an approval),
+/// then asks Windows to install it.
+fn allow_stub(stub: &str, log: Log) -> Result<(), String> {
+    use windows_sys::Win32::Devices::DeviceAndDriverInstallation::CM_Reenumerate_DevNode;
+    {
+        let _g = super::lock(30_000);
+        policy::add_allows(&[stub.to_string()])?;
+        policy::sync(log);
+    }
+    if let Some(dn) = cfg::locate(stub, false) {
+        unsafe { CM_Reenumerate_DevNode(dn, 0) };
+    }
+    Ok(())
+}
+
+/// Eight random bytes from the system CSPRNG, as hex: names nobody can guess in advance.
+fn random_tag() -> String {
+    use windows_sys::Win32::Security::Cryptography::{
+        BCRYPT_USE_SYSTEM_PREFERRED_RNG, BCryptGenRandom,
+    };
+    let mut b = [0u8; 8];
+    unsafe {
+        BCryptGenRandom(
+            std::ptr::null_mut(),
+            b.as_mut_ptr(),
+            8,
+            BCRYPT_USE_SYSTEM_PREFERRED_RNG,
+        )
+    };
+    b.iter().map(|x| format!("{x:02x}")).collect()
+}
+
+/// Repairs runs that were interrupted (crash, power loss): their VM, overlay, binding, rule,
+/// switch and gate exception are removed. Runs whose helper is still alive are left alone.
 pub fn recover(log: Log) {
     let Some(root) = reg::open(RECORD, false) else {
         return;
     };
     let keys = root.subkeys();
     drop(root);
-    let mut any = false;
+    let mut synced = false;
     for k in keys {
         let path = format!(r"{RECORD}\{k}");
         let Some(r) = reg::open(&path, false) else {
@@ -490,14 +521,22 @@ pub fn recover(log: Log) {
         }
         let vm = r.sz("Vm").unwrap_or_default();
         let busid = r.sz("BusId");
+        let stub = r.sz("Stub");
+        let overlay = r.sz("Overlay");
         drop(r);
         log(&format!("sandbox run was interrupted: removing {vm}"));
         let _ = ps(&down_script(&vm, busid.as_deref()));
+        if let Some(o) = overlay.filter(|o| o.contains("nsbu-overlay-")) {
+            let _ = std::fs::remove_file(o);
+        }
+        if let Some(stub) = stub {
+            let _ = policy::remove_allows(&[stub]);
+            synced = true;
+        }
         reg::delete_tree(&path);
-        any = true;
     }
-    if any {
-        stub_allowed(false, log);
+    if synced {
+        policy::sync(log);
     }
 }
 
@@ -510,6 +549,7 @@ pub fn session(
     stop: &AtomicBool,
     log: Log,
 ) -> Result<String, String> {
+    use windows_sys::Win32::Devices::Properties::DEVPKEY_Device_Address;
     if policy::phase() != policy::Phase::On {
         return Err("the gate must be on".into());
     }
@@ -525,16 +565,21 @@ pub fn session(
     if super::fingerprint(&r) != fingerprint {
         return Err("refused: the device changed since it was shown".into());
     }
-    let tag = format!("{:08x}", crate::win::tick_ms() as u32 ^ std::process::id());
+    let held_parent = cfg::parent(dn).ok_or("the device has no parent hub")?;
+    let held_address = cfg::prop_u32(dn, &DEVPKEY_Device_Address);
+    let tag = random_tag();
     let vm = format!("nsbu-sbx-{tag}");
     let pipe = format!(r"\\.\pipe\nsbu-sbx-{tag}");
-    let overlay = std::env::temp_dir().join(format!("nsbu-overlay-{tag}.iso"));
+    // In the admin-only sandbox folder, under a name nobody can guess, never over a file
+    // that is already there.
+    let overlay = dir().join(format!("nsbu-overlay-{tag}.iso"));
 
     // The record first: whatever happens next, recover() can undo it.
     let rec_path = record_path(instance);
     let rec = reg::create(&rec_path).map_err(|e| format!("record: error {e}"))?;
     let _ = rec.set_sz("Instance", instance);
     let _ = rec.set_sz("Vm", &vm);
+    let _ = rec.set_sz("Overlay", &overlay.to_string_lossy());
     let _ = rec.set_dword("Pid", std::process::id());
     let _ = rec.set_sz(
         "PidStart",
@@ -544,19 +589,21 @@ pub fn session(
     );
     rec.flush();
 
-    let agent = std::fs::read(dir().join(AGENT_NAME)).map_err(|e| format!("agent: {e}"))?;
-    std::fs::write(&overlay, overlay_iso(&agent)).map_err(|e| format!("overlay: {e}"))?;
-
-    out.line("STATUS", "sandbox: letting usbipd's stub through the gate");
-    {
-        let guard = super::lock(120_000);
-        if guard.busy() {
-            reg::delete_tree(&rec_path);
-            let _ = std::fs::remove_file(&overlay);
-            return Err("another gate change is running; try again in a minute".into());
-        }
-        stub_allowed(true, log);
+    let made = (|| -> Result<(), String> {
+        let agent = std::fs::read(dir().join(AGENT_NAME)).map_err(|e| format!("agent: {e}"))?;
+        let mut f = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&overlay)
+            .map_err(|e| format!("overlay: {e}"))?;
+        f.write_all(&overlay_iso(&agent))
+            .map_err(|e| format!("overlay: {e}"))
+    })();
+    if let Err(e) = made {
+        reg::delete_tree(&rec_path);
+        return Err(e);
     }
+
     out.line(
         "STATUS",
         "sandbox: creating the host-only network and the VM",
@@ -570,19 +617,37 @@ pub fn session(
             "STATUS",
             &format!("sandbox: {vm} is booting; the device is shared as bus {busid}"),
         );
-        relay(&pipe, out, stop)
+        // The stub usbipd makes of this device appears once the VM attaches it: exactly that
+        // instance (found by its hub port) is let through the gate, nothing else.
+        let mut on_attach = || -> Option<String> {
+            let t0 = crate::win::tick_ms();
+            while crate::win::tick_ms() - t0 < 15_000 {
+                if let Some(stub) = find_stub(held_parent, held_address) {
+                    let _ = rec.set_sz("Stub", &stub);
+                    rec.flush();
+                    let mut quiet = |_: &str| {};
+                    return allow_stub(&stub, &mut quiet).ok().map(|_| stub);
+                }
+                std::thread::sleep(std::time::Duration::from_millis(200));
+            }
+            None
+        };
+        relay(&pipe, out, stop, &mut on_attach)
     })();
 
     out.line(
         "STATUS",
         "sandbox: removing the VM, the network and the exception",
     );
-    let busid = reg::open(&rec_path, false).and_then(|k| k.sz("BusId"));
+    let (busid, stub) = reg::open(&rec_path, false)
+        .map(|k| (k.sz("BusId"), k.sz("Stub")))
+        .unwrap_or((None, None));
     let down = ps(&down_script(&vm, busid.as_deref()));
     let _ = std::fs::remove_file(&overlay);
-    {
+    if let Some(stub) = stub {
         let _g = super::lock(120_000);
-        stub_allowed(false, log);
+        let _ = policy::remove_allows(&[stub]);
+        policy::sync(log);
     }
     reg::delete_tree(&rec_path);
     match (result, down) {
@@ -592,9 +657,34 @@ pub fn session(
     }
 }
 
+/// What the VM may say: observations of the device. It can never end the run (DONE) or
+/// speak as the helper: its STATUS lines are marked as its own, its ERRORs become notes.
+const FROM_VM: [&str; 15] = [
+    "KEY",
+    "MOUSE",
+    "PKT",
+    "DISK",
+    "VOL",
+    "FILE",
+    "NOTE",
+    "INCOMPLETE",
+    "NET",
+    "SERIAL",
+    "KMSG",
+    "ATTACHED",
+    "STATUS",
+    "ERROR",
+    "DETACHED",
+];
+
 /// Connects to the VM's serial pipe and passes the agent's lines through as capture lines.
 /// Tells the agent to attach once it is ready, and to stop when we are told to.
-fn relay(pipe: &str, out: &Out, stop: &AtomicBool) -> Result<String, String> {
+fn relay(
+    pipe: &str,
+    out: &Out,
+    stop: &AtomicBool,
+    on_attach: &mut dyn FnMut() -> Option<String>,
+) -> Result<String, String> {
     use std::fs::OpenOptions;
     let t0 = crate::win::tick_ms();
     let file = loop {
@@ -613,7 +703,8 @@ fn relay(pipe: &str, out: &Out, stop: &AtomicBool) -> Result<String, String> {
         let mut buf = Vec::new();
         loop {
             buf.clear();
-            match r.read_until(b'\n', &mut buf) {
+            // A line is capped: a guest can't make us buffer without end.
+            match std::io::Read::take(&mut r, 64 * 1024).read_until(b'\n', &mut buf) {
                 Ok(0) | Err(_) => break,
                 Ok(_) => {
                     let l = String::from_utf8_lossy(&buf)
@@ -643,17 +734,29 @@ fn relay(pipe: &str, out: &Out, stop: &AtomicBool) -> Result<String, String> {
                 let Some(rest) = l.strip_prefix("NSBU\t") else {
                     continue;
                 };
-                seen += 1;
                 let (kind, text) = rest.split_once('\t').unwrap_or((rest, ""));
-                if !kind.bytes().all(|b| b.is_ascii_uppercase()) || kind.len() > 12 {
+                if !FROM_VM.contains(&kind) {
                     continue;
                 }
+                seen += 1;
                 match kind {
                     "STATUS" if text == "ready" && !attached => {
                         attached = true;
                         let _ = writer.write_all(b"ATTACH\n");
                         out.line("STATUS", "sandbox: the VM is up, attaching the device");
+                        match on_attach() {
+                            Some(stub) => out.line(
+                                "STATUS",
+                                &format!("sandbox: let {stub} through the gate"),
+                            ),
+                            None => out.line(
+                                "STATUS",
+                                "sandbox: usbipd's stub did not appear (is the device still there?)",
+                            ),
+                        }
                     }
+                    "STATUS" => out.line("STATUS", &format!("VM: {text}")),
+                    "ERROR" => out.line("NOTE", &format!("VM error: {text}")),
                     "DETACHED" => {
                         out.line("STATUS", "sandbox: the device was detached in the VM");
                         if stopping_since.is_some() {

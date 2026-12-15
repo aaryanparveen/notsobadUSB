@@ -682,10 +682,16 @@ fn guid_from(s: &str) -> windows_sys::core::GUID {
 }
 
 /// Opens the bound device through WinUSB and finds its HID interfaces.
-fn open_winusb(
-    instance: &str,
-    out: &Out,
-) -> Result<(Winusb, Vec<InPipe>, Vec<super::msc::Msc>), String> {
+/// What a bound device offers to read, by kind of reader.
+struct Opened {
+    dev: Winusb,
+    pipes: Vec<InPipe>,
+    storage: Vec<super::msc::Msc>,
+    cdc: Vec<super::cdc::CdcFunction>,
+    ptp: Vec<super::ptp::PtpFunction>,
+}
+
+fn open_winusb(instance: &str, out: &Out) -> Result<Opened, String> {
     use windows_sys::Win32::Devices::Usb::*;
     use windows_sys::Win32::Storage::FileSystem::{
         CreateFileW, FILE_ATTRIBUTE_NORMAL, FILE_FLAG_OVERLAPPED, FILE_SHARE_READ,
@@ -756,13 +762,14 @@ fn open_winusb(
     // The standard descriptors, read again over EP0 (read-only): they open the packet log the
     // way an enumeration does.
     let _ = control(out, dev.main, 0, 0x80, 6, 0x0100, 0, 18);
+    let mut config_raw = Vec::new();
     if let Some(head) = control(out, dev.main, 0, 0x80, 6, 0x0200, 0, 9) {
         let total = head
             .get(2..4)
             .map(|t| u16::from_le_bytes([t[0], t[1]]))
             .unwrap_or(9)
             .clamp(9, 4096);
-        let _ = control(out, dev.main, 0, 0x80, 6, 0x0200, 0, total);
+        config_raw = control(out, dev.main, 0, 0x80, 6, 0x0200, 0, total).unwrap_or_default();
     }
     if let Some(langs) = control(out, dev.main, 0, 0x80, 6, 0x0300, 0, 255) {
         let lang = langs
@@ -775,6 +782,25 @@ fn open_winusb(
     }
     let mut pipes = Vec::new();
     let mut storage = Vec::new();
+    let mut ptp = Vec::new();
+    // CDC functions (serial, network) span two interfaces and are driven by cdc.rs, which
+    // also picks the data alternate setting: their pipes are never read free-running here.
+    let iface_handles: Vec<(u8, usize)> = handles
+        .iter()
+        .filter_map(|&h| {
+            let mut d: USB_INTERFACE_DESCRIPTOR = unsafe { std::mem::zeroed() };
+            (unsafe { WinUsb_QueryInterfaceSettings(h, 0, &mut d) } != 0)
+                .then_some((d.bInterfaceNumber, h as usize))
+        })
+        .collect();
+    let cdc = super::cdc::detect(&config_raw, &iface_handles);
+    let cdc_ifaces: Vec<u8> = cdc
+        .iter()
+        .flat_map(|f| [f.control_iface, f.data_iface])
+        .collect();
+    for f in &cdc {
+        out.line("STATUS", &super::cdc::describe(f));
+    }
     for h in handles {
         let mut d: USB_INTERFACE_DESCRIPTOR = unsafe { std::mem::zeroed() };
         if unsafe { WinUsb_QueryInterfaceSettings(h, 0, &mut d) } == 0 {
@@ -791,6 +817,46 @@ fn open_winusb(
                 d.bNumEndpoints
             ),
         );
+        if cdc_ifaces.contains(&d.bInterfaceNumber) {
+            continue;
+        }
+        // Still image / MTP (cameras, phones): listed by ptp.rs with read-only operations.
+        if (
+            d.bInterfaceClass,
+            d.bInterfaceSubClass,
+            d.bInterfaceProtocol,
+        ) == (0x06, 0x01, 0x01)
+        {
+            let (mut bin, mut bout, mut iin) = (None, None, None);
+            for p in 0..d.bNumEndpoints.min(16) {
+                let mut pi: WINUSB_PIPE_INFORMATION = unsafe { std::mem::zeroed() };
+                if unsafe { WinUsb_QueryPipe(h, 0, p, &mut pi) } == 0 {
+                    continue;
+                }
+                match (pi.PipeType, pi.PipeId & 0x80 != 0) {
+                    (t, true) if t == UsbdPipeTypeBulk => {
+                        bin.get_or_insert(pi.PipeId);
+                    }
+                    (t, false) if t == UsbdPipeTypeBulk => {
+                        bout.get_or_insert(pi.PipeId);
+                    }
+                    (t, true) if t == UsbdPipeTypeInterrupt => {
+                        iin.get_or_insert(pi.PipeId);
+                    }
+                    _ => {}
+                }
+            }
+            if let (Some(bulk_in), Some(bulk_out)) = (bin, bout) {
+                ptp.push(super::ptp::PtpFunction {
+                    handle: h as usize,
+                    iface: d.bInterfaceNumber,
+                    bulk_in,
+                    bulk_out,
+                    intr_in: iin,
+                });
+            }
+            continue;
+        }
         // Mass storage (SCSI over Bulk-Only Transport): asked with read-only commands by the
         // storage reader (msc.rs), never read free-running (its bulk IN only answers commands).
         if (
@@ -874,7 +940,13 @@ fn open_winusb(
             });
         }
     }
-    Ok((dev, pipes, storage))
+    Ok(Opened {
+        dev,
+        pipes,
+        storage,
+        cdc,
+        ptp,
+    })
 }
 
 /// Captures a device the gate is holding: binds WinUSB while it is switched off, verifies,
@@ -942,8 +1014,14 @@ pub fn session(
         }
         // Bound and verified: no gate change may wait on a capture that runs for minutes.
         drop(guard);
-        let (dev, hids, storage) = open_winusb(instance, out)?;
-        if hids.is_empty() && storage.is_empty() {
+        let Opened {
+            dev,
+            pipes: hids,
+            storage,
+            cdc,
+            ptp,
+        } = open_winusb(instance, out)?;
+        if hids.is_empty() && storage.is_empty() && cdc.is_empty() && ptp.is_empty() {
             return Err("it has no IN endpoint to read".into());
         }
         out.line(
@@ -1006,10 +1084,43 @@ pub fn session(
                 super::msc::scan(m, &out, stop);
             }));
         }
+        // Serial and network functions (cdc.rs), cameras and phones (ptp.rs): each driven by its
+        // own reader with the same stop flag; they only ever send the requests their module's
+        // closed enum allows.
+        for f in cdc.iter().cloned() {
+            let stop_ptr = stop as *const std::sync::atomic::AtomicBool as usize;
+            threads.push(std::thread::spawn(move || {
+                let stop = unsafe { &*(stop_ptr as *const std::sync::atomic::AtomicBool) };
+                let out = Out(std::io::stdout());
+                let summary = super::cdc::run(
+                    &f,
+                    stop,
+                    &mut |k, fields| out.fields(k, &fields),
+                    &mut |d, ep, k, c, st, x| out.pkt(d, ep, k, c, st, x),
+                );
+                out.line("STATUS", &summary);
+            }));
+        }
+        for f in ptp.iter().copied() {
+            let stop_ptr = stop as *const std::sync::atomic::AtomicBool as usize;
+            threads.push(std::thread::spawn(move || {
+                let stop = unsafe { &*(stop_ptr as *const std::sync::atomic::AtomicBool) };
+                let out = Out(std::io::stdout());
+                super::ptp::run(
+                    &f,
+                    stop,
+                    &mut |k, fields| out.fields(k, &fields),
+                    &mut |d, ep, k, c, st, x| out.pkt(d, ep, k, c, st, x),
+                );
+            }));
+        }
         // Without IN pipes nothing would keep the queue open: watch for the unplug instead.
         let keep_open = hids.is_empty().then(|| tx.clone());
         drop(tx);
         let mut decoders: Vec<super::hidcap::KeyDecoder> =
+            hids.iter().map(|_| Default::default()).collect();
+        // Media, launch and power buttons (consumer / system control reports).
+        let mut controls: Vec<super::hidcap::ControlDecoder> =
             hids.iter().map(|_| Default::default()).collect();
         let (mut moves, mut mx, mut my, mut last_mouse, mut clicks) =
             (0u32, 0i32, 0i32, 0u64, 0u32);
@@ -1064,6 +1175,11 @@ pub fn session(
                             } else {
                                 burst_dropped += 1;
                             }
+                        }
+                    } else if let Some(names) = controls[idx].feed(&l, id, payload) {
+                        for n in names {
+                            keys += 1;
+                            out.line("KEY", n);
                         }
                     } else if is_mouse {
                         if let Some((b, dx, dy)) = super::hidcap::mouse(payload) {

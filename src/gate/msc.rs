@@ -463,6 +463,73 @@ mod tests {
     }
 }
 
+/// Lists an emulated CD (2048-byte blocks, or an ISO image on 512-byte media).
+fn scan_cd(d: &mut Disk, lun: u8, out: &Out) {
+    use super::diskfs::Blocks;
+    use super::iso9660;
+    let bs = d.unit.block_size;
+    let mut sec = |lba: u64, n: u32| -> Result<Vec<u8>, String> {
+        match bs {
+            2048 => Blocks::read(&mut *d, lba, n),
+            512 => Blocks::read(&mut *d, lba * 4, n * 4),
+            other => Err(format!("block size {other}")),
+        }
+    };
+    let vol = match iso9660::open(&mut sec) {
+        Ok(v) => v,
+        Err(e) => {
+            out.fields("NOTE", &[format!("unit {lun}: no ISO 9660 volume: {e}")]);
+            out.fields(
+                "INCOMPLETE",
+                &[format!("unit {lun}: the CD could not be listed")],
+            );
+            return;
+        }
+    };
+    out.fields(
+        "VOL",
+        &[
+            lun.to_string(),
+            "0".into(),
+            "ISO".into(),
+            format!(
+                "{}{}",
+                vol.tree,
+                if vol.bootable { " · bootable" } else { "" }
+            ),
+            "ISO9660".into(),
+            "16".into(),
+            (vol.sectors * 4).to_string(),
+            vol.volume_id.clone(),
+        ],
+    );
+    let listing = iso9660::list(&mut sec, &vol, &iso9660::Limits::default(), &mut |e| {
+        out.fields(
+            "FILE",
+            &[
+                lun.to_string(),
+                "0".into(),
+                e.path,
+                e.dir.to_string(),
+                e.size.to_string(),
+                e.hidden.to_string(),
+                "false".into(),
+                e.modified.unwrap_or_default(),
+                e.flags.join(","),
+            ],
+        )
+    });
+    for n in &listing.notes {
+        out.fields("NOTE", &[format!("unit {lun}: {n}")]);
+    }
+    if listing.truncated {
+        out.fields(
+            "INCOMPLETE",
+            &[format!("unit {lun}: the CD listing was cut short")],
+        );
+    }
+}
+
 /// Reads one mass-storage interface: every logical unit's identity and size, then its
 /// partitions and file list (diskfs, bounded). Lines: DISK, VOL, FILE, NOTE.
 pub fn scan(m: Msc, out: &Out, stop: &AtomicBool) {
@@ -502,6 +569,12 @@ pub fn scan(m: Msc, out: &Out, stop: &AtomicBool) {
             ],
         );
         if opened.is_err() {
+            continue;
+        }
+        if u.device_type == 0x05 {
+            // An emulated CD-ROM: the classic way to put an autorun launcher in front of the
+            // user. Listed with the ISO 9660 / Joliet reader, same read-only READ commands.
+            scan_cd(&mut d, lun, out);
             continue;
         }
         if u.device_type != 0 {
