@@ -1,0 +1,418 @@
+//! Made-up sample data for `--demo` / `--shot` (README screenshots). Every ID has a `DEMO`
+//! serial; nothing here is read from or written to the system, and the shield is never armed:
+//! the shield state the window shows comes from a fixed `Shield` value.
+
+use std::collections::BTreeSet;
+use std::sync::Arc;
+
+use eframe::egui::Context;
+
+use super::Shield;
+use super::shot::View;
+use super::state::{DeviceEntry, Hold, IfaceClassKey, Model, Origin, RowIcon, TimelineRow};
+use crate::device::report::{Node, Prop};
+use crate::device::risk::Behaviour;
+use crate::device::storage::{DiskInfo, Partition, VolumeInfo};
+use crate::device::usb::{Config, DeviceDescriptor, Speed, UsbInfo};
+use crate::device::{DeviceReport, ids};
+use crate::engine::{BlockReason, IfaceClass, KeyEvent};
+
+const FLIPPER: &str = "USB\\VID_1234&PID_ABCD\\DEMO0000F1";
+const STICK: &str = "USB\\VID_090C&PID_1000\\DEMO0000A7";
+const MOUSE: &str = "USB\\VID_046D&PID_C08B\\DEMO0000M1";
+const RECEIVER: &str = "USB\\VID_046D&PID_C52B\\DEMO0000R1";
+const CAMERA: &str = "USB\\VID_04F2&PID_B71A\\DEMO0000C1";
+const BLUETOOTH: &str = "USB\\VID_8087&PID_0033\\DEMO0000B1";
+
+pub const CODE: u32 = 482_913;
+
+/// The model and shield state for one demo view.
+pub fn build(ctx: Context, view: View) -> (Model, Shield) {
+    let mut m = Model::blank(ctx);
+    m.frozen = true;
+    m.hardening_on = true;
+    m.hook_ok = true;
+    m.watch_ok = true;
+    m.baseline = 14;
+    m.armed_clock = Some("13:02".into());
+    m.selftest = Some((true, "13:40".into(), false));
+    let held = matches!(view, View::Held | View::RailHeld);
+    let gate = view == View::Gate;
+
+    // ---- devices (newest first, like the live list)
+    let stick_b = Behaviour { is_new: true, ..Default::default() };
+    let mut stick = entry(STICK, Origin::New, "13:44", report(STICK, &stick_b, |r| stick_report(r, gate)));
+    stick.surfaces = surf(if gate { &[] } else { &[IfaceClass::Disk, IfaceClass::Volume] });
+    if !gate {
+        stick.letters = "E".into();
+    }
+
+    let keys = payload();
+    let downs = keys.iter().filter(|k| !k.up).count() as u32;
+    let flip_b = Behaviour { is_new: true, keys_while_held: downs, ..Default::default() };
+    let mut flipper = entry(FLIPPER, Origin::New, "13:41", report(FLIPPER, &flip_b, flipper_report));
+    flipper.surfaces = surf(&[IfaceClass::Keyboard, IfaceClass::Hid]);
+    flipper.keys_while_held = downs;
+    if held {
+        flipper.held_keyboard = true;
+    } else {
+        flipper.present = false;
+        flipper.gone_at = Some("13:42".into());
+    }
+
+    let base = Behaviour::default();
+    let mut mouse = entry(MOUSE, Origin::Baseline, "13:02", report(MOUSE, &base, mouse_report));
+    mouse.surfaces = surf(&[IfaceClass::Mouse, IfaceClass::Keyboard, IfaceClass::Hid]);
+    let mut receiver = entry(RECEIVER, Origin::Baseline, "13:02", report(RECEIVER, &base, receiver_report));
+    receiver.surfaces = surf(&[IfaceClass::Keyboard, IfaceClass::Mouse, IfaceClass::Hid]);
+    let camera = entry(CAMERA, Origin::Baseline, "13:02", report(CAMERA, &base, camera_report));
+    let bt = entry(BLUETOOTH, Origin::Baseline, "13:02", report(BLUETOOTH, &base, bluetooth_report));
+    m.devices = vec![stick, flipper, mouse, receiver, camera, bt];
+    m.selected = Some(if held { FLIPPER } else { STICK }.to_string());
+
+    // ---- the Flipper's hold: live in the held view, over in the others
+    let mut h = Hold::new(BlockReason::NewKeyboard, "13:41:52".into(), keys.first().map(|k| k.tick).unwrap_or(0), Vec::new());
+    h.keys = keys;
+    if held {
+        m.hold = Some(h);
+        m.unlock_code = Some(CODE);
+        m.takeover = view == View::Held;
+    } else if view == View::Settle {
+        let mut s = Hold::new(BlockReason::NewDevice, "13:44:05".into(), 0, Vec::new());
+        // Someone typing at a normal pace while it settles.
+        s.keys = "hello".bytes().enumerate().flat_map(|(i, c)| {
+            let t = 2_000_000 + i as u64 * 160;
+            let k = |up: bool, t: u64| KeyEvent { vk: c.to_ascii_uppercase() as u16, scan: 0, flags: 0, up, injected: false, time: t as u32, tick: t };
+            [k(false, t), k(true, t + 70)]
+        }).collect();
+        m.hold = Some(s);
+        h.ended_clock = Some("13:42:30".into());
+        m.last_hold = Some(h);
+    } else {
+        h.ended_clock = Some("13:42:30".into());
+        m.last_hold = Some(h);
+    }
+
+    // ---- quarantine gate
+    if gate {
+        m.gate = crate::gate::GateState { enabled: true, phase: "On".into(), allow_count: 14, service: crate::gate::service::SvcState::Running, installed: true, ..Default::default() };
+        m.gate_announced = [STICK.to_string()].into_iter().collect::<BTreeSet<_>>();
+    }
+
+    // ---- timeline (oldest first; the list shows newest on top)
+    let mut rows: Vec<(&str, RowIcon, &str, &str, u8)> = vec![
+        ("13:02:11", RowIcon::Shield, "Shield armed", "14 devices in the baseline", 3),
+        ("13:41:52", RowIcon::ArrowIn, "Device connected", "USB device 1234:ABCD · keyboard", 0),
+        ("13:41:52", RowIcon::Lock, "Keyboard held", "unknown keyboard present", 2),
+        ("13:41:52", RowIcon::Danger, "New keyboard", FLIPPER, 2),
+    ];
+    if !held {
+        rows.extend([
+            ("13:42:30", RowIcon::ArrowOut, "Device disconnected", "USB device 1234:ABCD", 0),
+            ("13:42:30", RowIcon::Danger, "Hold ended · threat", "28 keys held, median 8 ms", 2),
+        ]);
+    }
+    if gate {
+        rows.push(("13:43:10", RowIcon::Check, "Gate · enable", "on · Windows enforcement verified by self-test", 3));
+        rows.push(("13:44:05", RowIcon::ArrowIn, "Device connected", "USB device 090C:1000", 0));
+    } else {
+        rows.extend([
+            ("13:44:05", RowIcon::ArrowIn, "Device connected", "USB device 090C:1000 · disk", 0),
+            ("13:44:05", RowIcon::Lock, "Keyboard held", "new device settling", 1),
+            ("13:44:06", RowIcon::Volume, "Volume mounted · E:", "Windows assigned a drive letter", 0),
+            ("13:44:20", RowIcon::Check, "Hold ended · looks clean", "0 keys held", 3),
+        ]);
+    }
+    for (clock, icon, title, detail, tone) in rows {
+        m.timeline.push_front(TimelineRow { clock: clock.into(), stamp: format!("2026-12-15T{clock}"), icon, title: title.into(), detail: detail.into(), tone });
+    }
+
+    let sh = if held {
+        Shield {
+            armed: true,
+            blocking: true,
+            keyboard_held: true,
+            release_locked: true,
+            reason: BlockReason::NewKeyboard,
+            remaining_ms: 161_000,
+            held_ms: 161_000,
+            code: CODE,
+            ..Shield::OFF
+        }
+    } else if view == View::Settle {
+        Shield { armed: true, blocking: true, reason: BlockReason::NewDevice, remaining_ms: 9_400, ..Shield::OFF }
+    } else {
+        Shield { armed: true, ..Shield::OFF }
+    };
+    (m, sh)
+}
+
+fn entry(id: &str, origin: Origin, seen: &str, report: Arc<DeviceReport>) -> DeviceEntry {
+    let mut e = DeviceEntry::new(id.to_string(), origin, seen.to_string(), 0);
+    e.dirty_since = None;
+    e.report = Some(report);
+    e
+}
+
+fn surf(c: &[IfaceClass]) -> BTreeSet<IfaceClassKey> {
+    c.iter().map(|c| IfaceClassKey::of(*c)).collect()
+}
+
+/// An empty report for the fake ID (nothing on this PC matches it), filled in by `f`, then
+/// judged by the real risk rules.
+fn report(id: &str, b: &Behaviour, f: impl FnOnce(&mut DeviceReport)) -> Arc<DeviceReport> {
+    let mut r = crate::device::inspect(id, b);
+    r.present = true;
+    r.location = Some("Port_#0003.Hub_#0001".into());
+    r.inspect_ms = 38;
+    f(&mut r);
+    if let (Some(v), Some(p)) = (r.vid, r.pid) {
+        r.vendor_label = ids::vendor_name(v).map(str::to_string).unwrap_or_else(|| "Unregistered vendor ID".into());
+        r.attack_match = ids::attack_match(v, p);
+    }
+    r.title = r.claimed_product.clone().unwrap_or_else(|| r.instance.clone());
+    r.risk = crate::device::risk::assess(&r, b);
+    Arc::new(r)
+}
+
+// ------------------------------------------------------------------ descriptors
+
+fn le(v: u16) -> [u8; 2] {
+    v.to_le_bytes()
+}
+
+fn device_raw(bcd_usb: u16, class: u8, vid: u16, pid: u16, rev: u16, mp0: u8) -> Vec<u8> {
+    let (u, v, p, r) = (le(bcd_usb), le(vid), le(pid), le(rev));
+    vec![18, 1, u[0], u[1], class, 0, 0, mp0, v[0], v[1], p[0], p[1], r[0], r[1], 1, 2, 3, 1]
+}
+
+/// (class, subclass, protocol, endpoints as (address, attributes, max packet, interval)).
+type If<'a> = (u8, u8, u8, &'a [(u8, u8, u16, u8)]);
+
+fn config_raw(ifs: &[If], power_ma: u32) -> Vec<u8> {
+    let mut b = vec![9, 2, 0, 0, ifs.len() as u8, 1, 0, 0xA0, (power_ma / 2) as u8];
+    for (n, (class, sub, proto, eps)) in ifs.iter().enumerate() {
+        b.extend_from_slice(&[9, 4, n as u8, 0, eps.len() as u8, *class, *sub, *proto, 0]);
+        if *class == 3 {
+            b.extend_from_slice(&[9, 0x21, 0x11, 0x01, 0, 1, 0x22, 63, 0]);
+        }
+        for (addr, attr, mp, iv) in eps.iter() {
+            let m = le(*mp);
+            b.extend_from_slice(&[7, 5, *addr, *attr, m[0], m[1], *iv]);
+        }
+    }
+    let t = le(b.len() as u16);
+    b[2] = t[0];
+    b[3] = t[1];
+    b
+}
+
+#[allow(clippy::too_many_arguments)]
+fn usb(raw: Vec<u8>, cfg: Vec<u8>, speed: Speed, port: u32, m: &str, p: &str, serial: Option<&str>) -> UsbInfo {
+    let ss = matches!(speed, Speed::Super | Speed::SuperPlus);
+    let mut strings = vec![(1u8, m.to_string()), (2, p.to_string())];
+    if let Some(s) = serial {
+        strings.push((3, s.to_string()));
+    }
+    UsbInfo {
+        hub_path: "\\\\?\\USB#ROOT_HUB30#DEMO".into(),
+        port,
+        speed,
+        address: port as u16 + 4,
+        current_config: 1,
+        connection_status: 1,
+        device: DeviceDescriptor::parse(&raw).unwrap_or_default(),
+        device_raw: raw,
+        open_pipes: Vec::new(),
+        supported_protocols: None,
+        v2_flags: None,
+        config: Config::parse(&cfg, ss),
+        config_raw: cfg,
+        languages: vec![0x0409],
+        manufacturer: Some(m.to_string()),
+        product: Some(p.to_string()),
+        serial: serial.map(str::to_string),
+        strings,
+        bos: Vec::new(),
+        driver_key: None,
+        port_props: None,
+        errors: Vec::new(),
+    }
+}
+
+fn node(instance: &str, depth: usize, desc: &str, class: &str, service: Option<&str>, paths: &[(IfaceClass, &str)]) -> Node {
+    let mut surfaces = Vec::new();
+    for (c, _) in paths {
+        if !surfaces.contains(c) {
+            surfaces.push(*c);
+        }
+    }
+    let props = if depth == 0 {
+        vec![
+            Prop { name: "Container ID".into(), value: "{d3m00000-0000-0000-0000-000000000000}".into(), known: true },
+            Prop { name: "First install date".into(), value: "2026-12-15 13:02:11".into(), known: true },
+        ]
+    } else {
+        Vec::new()
+    };
+    Node {
+        instance: instance.to_string(),
+        depth,
+        description: desc.to_string(),
+        class: Some(class.to_string()),
+        service: service.map(str::to_string),
+        manufacturer: None,
+        driver_provider: service.map(|_| "Microsoft".to_string()),
+        driver_version: service.map(|_| "10.0.26100.1".to_string()),
+        driver_date: service.map(|_| "2006-06-21".to_string()),
+        driver_inf: service.map(|_| "usb.inf".to_string()),
+        stack: service.map(|s| vec![format!("\\Driver\\{s}")]).unwrap_or_default(),
+        status: Some(0x0180_200A),
+        problem: None,
+        surfaces,
+        interface_paths: paths.iter().map(|(c, p)| (*c, p.to_string())).collect(),
+        props,
+    }
+}
+
+fn set_ids(r: &mut DeviceReport, vid: u16, pid: u16, rev: u16, m: &str, p: &str, serial: Option<&str>) {
+    r.vid = Some(vid);
+    r.pid = Some(pid);
+    r.rev = Some(rev);
+    r.claimed_manufacturer = Some(m.to_string());
+    r.claimed_product = Some(p.to_string());
+    r.serial = serial.map(str::to_string);
+    r.serial_is_unique = serial.is_some();
+}
+
+fn surfaces_of(r: &mut DeviceReport) {
+    let mut s: Vec<IfaceClass> = Vec::new();
+    for n in &r.nodes {
+        for c in &n.surfaces {
+            if !s.contains(c) {
+                s.push(*c);
+            }
+        }
+    }
+    r.surfaces = s;
+}
+
+// ------------------------------------------------------------------ the devices
+
+fn flipper_report(r: &mut DeviceReport) {
+    set_ids(r, 0x1234, 0xABCD, 0x0100, "Flipper Devices", "Flipper (demo)", Some("DEMO0000F1"));
+    r.usb = Some(usb(device_raw(0x0200, 0, 0x1234, 0xABCD, 0x0100, 64), config_raw(&[(3, 1, 1, &[(0x81, 3, 8, 10)])], 100), Speed::Full, 2, "Flipper Devices", "Flipper (demo)", Some("DEMO0000F1")));
+    r.nodes = vec![
+        node(FLIPPER, 0, "USB Input Device", "USB", Some("HidUsb"), &[]),
+        node("HID\\VID_1234&PID_ABCD\\DEMO&0&0000", 1, "HID Keyboard Device", "Keyboard", Some("kbdhid"), &[(IfaceClass::Keyboard, "\\\\?\\HID#VID_1234&PID_ABCD#demo#{884b96c3-56ef-11d1-bc8c-00a0c91405dd}")]),
+    ];
+    surfaces_of(r);
+}
+
+fn stick_report(r: &mut DeviceReport, waiting: bool) {
+    set_ids(r, 0x090C, 0x1000, 0x1100, "Generic", "Demo Flash Drive", Some("DEMO0000A7"));
+    r.usb = Some(usb(device_raw(0x0200, 0, 0x090C, 0x1000, 0x1100, 64), config_raw(&[(8, 6, 0x50, &[(0x81, 2, 512, 0), (0x02, 2, 512, 0)])], 200), Speed::High, 3, "Generic", "Demo Flash Drive", Some("DEMO0000A7")));
+    if waiting {
+        // Held by the gate: Windows loaded nothing, so there is no disk and no volume.
+        r.driverless = true;
+        r.nodes = vec![node(STICK, 0, "Demo Flash Drive", "USB", None, &[])];
+    } else {
+        r.nodes = vec![
+            node(STICK, 0, "USB Mass Storage Device", "USB", Some("USBSTOR"), &[]),
+            node("USBSTOR\\DISK&VEN_GENERIC&PROD_DEMO\\DEMO0000A7&0", 1, "Generic Demo Flash Drive USB Device", "DiskDrive", Some("disk"), &[(IfaceClass::Disk, "\\\\?\\USBSTOR#Disk#demo#{53f56307-b6bf-11d0-94f2-00a0c91efb8b}")]),
+        ];
+        let gb = 1u64 << 30;
+        r.disks = vec![DiskInfo {
+            instance: "USBSTOR\\DISK&VEN_GENERIC&PROD_DEMO\\DEMO0000A7&0".into(),
+            vendor: Some("Generic".into()),
+            product: Some("Demo Flash Drive".into()),
+            revision: Some("1.00".into()),
+            serial: Some("DEMO0000A7".into()),
+            bus_type: Some(7),
+            removable: Some(true),
+            disk_number: Some(2),
+            size: Some(29 * gb),
+            bytes_per_sector: Some(512),
+            partition_style: Some("MBR".into()),
+            disk_id: Some("0xDE000000".into()),
+            partitions: vec![Partition { number: 1, offset: 1 << 20, length: 29 * gb - (1 << 20), kind: "FAT32 (LBA)".into(), name: String::new() }],
+            volumes: vec![VolumeInfo {
+                guid_path: "\\\\?\\Volume{de000000-0000-0000-0000-000000000000}\\".into(),
+                mount_points: vec!["E:\\".into()],
+                label: Some("DEMO".into()),
+                filesystem: Some("FAT32".into()),
+                serial: Some(0xDE00_00A7),
+                total: Some(29 * gb),
+                free: Some(28 * gb),
+                ..Default::default()
+            }],
+            ..Default::default()
+        }];
+    }
+    surfaces_of(r);
+    if r.disks.iter().any(|d| !d.volumes.is_empty()) {
+        r.surfaces.push(IfaceClass::Volume);
+    }
+}
+
+fn mouse_report(r: &mut DeviceReport) {
+    set_ids(r, 0x046D, 0xC08B, 0x2702, "Logitech", "G502 HERO Gaming Mouse (demo)", Some("DEMO0000M1"));
+    r.usb = Some(usb(device_raw(0x0200, 0, 0x046D, 0xC08B, 0x2702, 64), config_raw(&[(3, 1, 2, &[(0x81, 3, 8, 1)]), (3, 0, 0, &[(0x82, 3, 20, 1)])], 300), Speed::Full, 1, "Logitech", "G502 HERO Gaming Mouse (demo)", Some("DEMO0000M1")));
+    r.nodes = vec![
+        node(MOUSE, 0, "USB Composite Device", "USB", Some("usbccgp"), &[]),
+        node("HID\\VID_046D&PID_C08B&MI_00\\DEMO&0&0000", 1, "HID-compliant mouse", "Mouse", Some("mouhid"), &[(IfaceClass::Mouse, "\\\\?\\HID#VID_046D&PID_C08B&MI_00#demo#{378de44c-56ef-11d1-bc8c-00a0c91405dd}")]),
+        node("HID\\VID_046D&PID_C08B&MI_01&COL01\\DEMO&0&0000", 1, "HID Keyboard Device", "Keyboard", Some("kbdhid"), &[(IfaceClass::Keyboard, "\\\\?\\HID#VID_046D&PID_C08B&MI_01&Col01#demo#{884b96c3-56ef-11d1-bc8c-00a0c91405dd}")]),
+    ];
+    surfaces_of(r);
+}
+
+fn receiver_report(r: &mut DeviceReport) {
+    set_ids(r, 0x046D, 0xC52B, 0x1211, "Logitech", "USB Receiver", None);
+    r.usb = Some(usb(device_raw(0x0200, 0, 0x046D, 0xC52B, 0x1211, 8), config_raw(&[(3, 1, 1, &[(0x81, 3, 8, 8)]), (3, 1, 2, &[(0x82, 3, 8, 2)])], 98), Speed::Full, 4, "Logitech", "USB Receiver", None));
+    r.nodes = vec![
+        node(RECEIVER, 0, "USB Composite Device", "USB", Some("usbccgp"), &[]),
+        node("HID\\VID_046D&PID_C52B&MI_00\\DEMO&0&0000", 1, "HID Keyboard Device", "Keyboard", Some("kbdhid"), &[(IfaceClass::Keyboard, "\\\\?\\HID#VID_046D&PID_C52B&MI_00#demo#{884b96c3-56ef-11d1-bc8c-00a0c91405dd}")]),
+        node("HID\\VID_046D&PID_C52B&MI_01\\DEMO&0&0000", 1, "HID-compliant mouse", "Mouse", Some("mouhid"), &[(IfaceClass::Mouse, "\\\\?\\HID#VID_046D&PID_C52B&MI_01#demo#{378de44c-56ef-11d1-bc8c-00a0c91405dd}")]),
+    ];
+    surfaces_of(r);
+}
+
+fn camera_report(r: &mut DeviceReport) {
+    set_ids(r, 0x04F2, 0xB71A, 0x0017, "Chicony", "Integrated Camera", None);
+    r.usb = Some(usb(device_raw(0x0200, 0xEF, 0x04F2, 0xB71A, 0x0017, 64), config_raw(&[(0x0E, 1, 0, &[(0x83, 3, 16, 6)]), (0x0E, 2, 0, &[])], 500), Speed::High, 5, "Chicony", "Integrated Camera", None));
+    r.nodes = vec![node(CAMERA, 0, "Integrated Camera", "Camera", Some("usbvideo"), &[])];
+}
+
+fn bluetooth_report(r: &mut DeviceReport) {
+    set_ids(r, 0x8087, 0x0033, 0x0000, "Intel", "Wireless Bluetooth", None);
+    r.usb = Some(usb(device_raw(0x0200, 0xE0, 0x8087, 0x0033, 0, 64), config_raw(&[(0xE0, 1, 1, &[(0x81, 3, 64, 1), (0x02, 2, 64, 0)])], 100), Speed::Full, 10, "Intel", "Wireless Bluetooth", None));
+    r.nodes = vec![node(BLUETOOTH, 0, "Intel Wireless Bluetooth", "Bluetooth", Some("BTHUSB"), &[])];
+}
+
+// ------------------------------------------------------------------ what the Flipper typed
+
+/// WIN+R, `powershell -w hidden -nop`, ENTER: typed 8 ms apart, like an injector does.
+fn payload() -> Vec<KeyEvent> {
+    let mut out = Vec::new();
+    let mut t = 1_000_000u64;
+    let mut key = |vk: u16, up: bool, out: &mut Vec<KeyEvent>| {
+        t += if up { 3 } else { 5 };
+        out.push(KeyEvent { vk, scan: 0, flags: 0, up, injected: false, time: t as u32, tick: t });
+    };
+    key(0x5B, false, &mut out);
+    key(b'R' as u16, false, &mut out);
+    key(b'R' as u16, true, &mut out);
+    key(0x5B, true, &mut out);
+    for ch in "powershell -w hidden -nop".chars() {
+        let vk = match ch {
+            ' ' => 0x20,
+            '-' => 0xBD,
+            c => c.to_ascii_uppercase() as u16,
+        };
+        key(vk, false, &mut out);
+        key(vk, true, &mut out);
+    }
+    key(0x0D, false, &mut out);
+    key(0x0D, true, &mut out);
+    out
+}

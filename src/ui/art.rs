@@ -1,6 +1,10 @@
-//! notsobadUSB art (docs/design/v2 "PLUG"), generated from docs/design/v2/mockup.html.
+//! notsobadUSB art (docs/design/v2 "PLUG", as drawn in docs/assets/logo.svg).
 //! Legend: '.' clear, '#' ink, '+' body (state colour), 'h' horn, '=' metal, '-' metal shade,
-//! ':' shade (one-pixel checker = the dither), '*' halo, 'w' glint.
+//! ':' shade (one-pixel checker = the dither), '*' halo, 'w' glint, 'f' floor glow.
+
+use eframe::egui::Color32;
+
+use super::theme::{CONTROL, GROUND, PANEL, T1, T2};
 
 pub fn mark16(state: &str) -> &'static [&'static str] {
     match state {
@@ -315,5 +319,122 @@ pub fn glyph(name: &str) -> &'static [&'static str] {
         "gate" => &["............", "..#......#..", "..#......#..", "..########..", "..#......#..", "..#......#..", "..########..", "..#......#..", "..#......#..", "..#......#..", "............", "............"],
         "disk" => &["............", "............", "############", "#..........#", "#..........#", "############", "#..........#", "#.......##.#", "#..........#", "############", "............", "............"],
         _ => glyph("chip"),
+    }
+}
+
+/// Floor glow under the 32x32 mascot (the three dithered rows under the plug in the logo).
+pub const FLOOR32: [&str; 3] = [
+    "..f.f.fffffffffffffffffff.f.f.f.",
+    ".....f.f.f.f.fff.fff.f.f.f.f....",
+    "....f.f.f.f.fff.fff.f.f.f.f.....",
+];
+
+/// Colour of one art pixel. `body` is the state colour, `shade` its darker partner (horns,
+/// the checker on the plug's right side, the floor glow).
+#[inline]
+pub fn pixel(ch: u8, x: usize, y: usize, body: Color32, shade: Color32) -> Option<Color32> {
+    Some(match ch {
+        b'#' => GROUND,
+        b'+' => body,
+        b':' => {
+            if (x + y) & 1 == 1 {
+                shade
+            } else {
+                body
+            }
+        }
+        b'h' | b'f' => shade,
+        b'=' => T2,
+        b'-' => CONTROL,
+        b'*' | b'w' => T1,
+        _ => return None,
+    })
+}
+
+/// The mascot expression for a shield tone.
+pub fn expression(t: super::theme::Tone) -> &'static str {
+    use super::theme::Tone;
+    match t {
+        Tone::Armed => "calm",
+        Tone::Hold | Tone::Held => "watching",
+        Tone::Locked => "alarmed",
+        Tone::Off => "asleep",
+    }
+}
+
+/// The 16x16 mark for a shield tone, with its cache id.
+pub fn mark_for(t: super::theme::Tone) -> (&'static [&'static str], &'static str) {
+    match expression(t) {
+        "calm" => (mark16("calm"), "m16:calm"),
+        "watching" => (mark16("watching"), "m16:watching"),
+        "alarmed" => (mark16("alarmed"), "m16:alarmed"),
+        _ => (mark16("asleep"), "m16:asleep"),
+    }
+}
+
+/// The 32x32 mascot for a shield tone, with its cache id.
+pub fn mascot_for(t: super::theme::Tone) -> (&'static [&'static str], &'static str) {
+    match expression(t) {
+        "calm" => (mascot32("calm"), "m32:calm"),
+        "watching" => (mascot32("watching"), "m32:watching"),
+        "alarmed" => (mascot32("alarmed"), "m32:alarmed"),
+        _ => (mascot32("asleep"), "m32:asleep"),
+    }
+}
+
+/// RGBA bytes of the 16x16 mark on its tile (the logo's small form: `#141412` square with
+/// notched corners), `size` px square. Used for the window icon and the tray icons.
+pub fn mark_icon_rgba(expr: &str, body: Color32, shade: Color32, size: usize) -> Vec<u8> {
+    let u = (size / 16).max(1);
+    let off = size.saturating_sub(16 * u) / 2;
+    let mut out = vec![0u8; size * size * 4];
+    let mut put = |gx: usize, gy: usize, c: Color32| {
+        for y in 0..u {
+            for x in 0..u {
+                let (px, py) = (off + gx * u + x, off + gy * u + y);
+                if px < size && py < size {
+                    let i = (py * size + px) * 4;
+                    out[i..i + 4].copy_from_slice(&c.to_array());
+                }
+            }
+        }
+    };
+    for gy in 0..16 {
+        for gx in 0..16 {
+            let corner = (gx == 0 || gx == 15) && (gy == 0 || gy == 15);
+            if !corner {
+                put(gx, gy, PANEL);
+            }
+        }
+    }
+    for (gy, row) in mark16(expr).iter().enumerate() {
+        for (gx, ch) in row.bytes().enumerate() {
+            if let Some(c) = pixel(ch, gx, gy, body, shade) {
+                put(gx, gy, c);
+            }
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bitmaps_are_square() {
+        for s in ["calm", "watching", "alarmed", "asleep", "wink"] {
+            assert!(mark16(s).len() == 16 && mark16(s).iter().all(|r| r.len() == 16), "mark16 {s}");
+            assert!(mascot32(s).len() == 32 && mascot32(s).iter().all(|r| r.len() == 32), "mascot32 {s}");
+        }
+        assert!(FLOOR32.iter().all(|r| r.len() == 32));
+    }
+
+    #[test]
+    fn icon_has_notched_tile() {
+        let px = mark_icon_rgba("calm", super::super::theme::MINT, super::super::theme::MINT_SHADE, 32);
+        assert_eq!(px.len(), 32 * 32 * 4);
+        assert_eq!(px[3], 0, "corner is transparent");
+        assert_eq!(&px[(2 * 32 + 2) * 4..(2 * 32 + 2) * 4 + 4], &PANEL.to_array(), "tile under the mark");
     }
 }

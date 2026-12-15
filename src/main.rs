@@ -3,7 +3,7 @@
 use eframe::egui;
 use notsobadusb::engine::Engine;
 use notsobadusb::settings::Settings;
-use notsobadusb::ui::{App, gfx, theme};
+use notsobadusb::ui::{App, gfx};
 
 fn main() -> eframe::Result {
     // Dynamic loads too: System32 only (and absolute paths), before anything else runs.
@@ -18,6 +18,11 @@ fn main() -> eframe::Result {
         unsafe { windows_sys::Win32::System::Console::AttachConsole(windows_sys::Win32::System::Console::ATTACH_PARENT_PROCESS) };
         let code = notsobadusb::gate::elevate::cli(&args[1..]);
         std::process::exit(code as i32);
+    }
+    // Dev only (README screenshots, design checks): sample data and/or one captured frame.
+    // Runs beside the user's own copy: no single-instance check, no elevation, no shield.
+    if let Some(dev) = notsobadusb::ui::shot::parse(&args) {
+        return notsobadusb::ui::shot::run(dev);
     }
 
     // One instance per user session: a second launch just shows the first one's window.
@@ -71,7 +76,7 @@ fn main() -> eframe::Result {
             .with_decorations(false)
             .with_resizable(true)
             .with_visible(!tray_start)
-            .with_icon(gfx::app_icon(48, theme::MINT)),
+            .with_icon(gfx::app_icon(48)),
         vsync: true,
         ..Default::default()
     };

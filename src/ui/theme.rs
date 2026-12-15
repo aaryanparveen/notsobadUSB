@@ -1,4 +1,4 @@
-//! Design tokens (docs/design: THRESHOLD). Colours, type roles, spacing.
+//! Design tokens: the logo palette (docs/assets/logo.svg), type roles, spacing.
 
 use eframe::egui::{self, Color32, FontFamily, FontId, text::LayoutJob, TextFormat};
 
@@ -31,6 +31,11 @@ pub const ASH_DIM: Color32 = hex(0x3C3A33);
 pub const ASH_FIELD: Color32 = hex(0x121211);
 pub const ON_INK: Color32 = hex(0x0D0D0B);
 pub const SCRIM: Color32 = hex(0x050504);
+/// Darker partner of each state colour: the mascot's horns, its body checker and floor glow.
+pub const MINT_SHADE: Color32 = hex(0x429A73);
+pub const AMBER_SHADE: Color32 = hex(0xB27C19);
+pub const VERM_SHADE: Color32 = hex(0xB23923);
+pub const ASH_SHADE: Color32 = hex(0x6B675B);
 
 /// Shield state → (ink, dim, field, word).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -65,6 +70,14 @@ impl Tone {
             Tone::Hold | Tone::Held => AMBER_FIELD,
             Tone::Locked => VERM_FIELD,
             Tone::Off => ASH_FIELD,
+        }
+    }
+    pub fn shade(self) -> Color32 {
+        match self {
+            Tone::Armed => MINT_SHADE,
+            Tone::Hold | Tone::Held => AMBER_SHADE,
+            Tone::Locked => VERM_SHADE,
+            Tone::Off => ASH_SHADE,
         }
     }
     pub fn word(self) -> &'static str {

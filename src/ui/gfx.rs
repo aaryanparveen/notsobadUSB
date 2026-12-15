@@ -6,6 +6,7 @@
 //! once into cached textures at the current DPI.
 
 use std::collections::HashMap;
+use std::hash::{Hash, Hasher};
 
 use eframe::egui::{self, Color32, ColorImage, Context, Painter, Pos2, Rect, Shape, TextureHandle, TextureOptions, Vec2, pos2, vec2};
 
@@ -64,7 +65,8 @@ struct TileKey {
 
 #[derive(Hash, PartialEq, Eq, Clone)]
 struct BitmapKey {
-    what: String,
+    /// Hash of (kind, content): no String built per draw call.
+    what: u64,
     u: u16,
     color: [u8; 4],
     bg: [u8; 4],
@@ -100,6 +102,14 @@ impl Default for Gfx {
 
 fn rgba(c: Color32) -> [u8; 4] {
     c.to_array()
+}
+
+fn what(kind: u8, content: &str, extra: usize) -> u64 {
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    kind.hash(&mut h);
+    content.hash(&mut h);
+    extra.hash(&mut h);
+    h.finish()
 }
 
 /// Snap a rect to the device-pixel grid.
@@ -196,7 +206,7 @@ impl Gfx {
             .or_insert_with(|| {
                 let img = build();
                 let size = img.size;
-                (ctx.load_texture(format!("bm{}", key.what), img, TextureOptions::NEAREST), size)
+                (ctx.load_texture(format!("bm{:x}", key.what), img, TextureOptions::NEAREST), size)
             })
             .clone()
     }
@@ -221,7 +231,7 @@ impl Gfx {
     pub fn ptext(&mut self, ctx: &Context, painter: &Painter, pos: Pos2, text: &str, s: f32, color: Color32, o: Pt) -> Rect {
         let u = ((s * self.ppp).round() as usize).max(1);
         let key = BitmapKey {
-            what: format!("t:{text}"),
+            what: what(b't', text, 0),
             u: u as u16,
             color: rgba(color),
             bg: [0; 4],
@@ -267,7 +277,7 @@ impl Gfx {
     /// Draws a 12x12 pixel icon; `+` pixels are drawn through a 2x2 threshold `fk`.
     pub fn icon(&mut self, ctx: &Context, painter: &Painter, pos: Pos2, name: &str, s: f32, color: Color32, fk: u8) -> Rect {
         let u = ((s * self.ppp).round() as usize).max(1);
-        let key = BitmapKey { what: format!("i:{name}"), u: u as u16, color: rgba(color), bg: [0; 4], shadow: [0; 4], shk: 0, fill: (0, 0), fk, dk: 0 };
+        let key = BitmapKey { what: what(b'i', name, 0), u: u as u16, color: rgba(color), bg: [0; 4], shadow: [0; 4], shk: 0, fill: (0, 0), fk, dk: 0 };
         let (tex, size) = self.bitmap(ctx, key, || {
             let rows = icon(name);
             let (w, h) = (12 * u, 12 * u);
@@ -297,6 +307,87 @@ impl Gfx {
     pub fn icon_size(&self, s: f32) -> f32 {
         12.0 * (s * self.ppp).round().max(1.0) / self.ppp
     }
+
+    /// Draws logo art (`art::mark16` / `art::mascot32` rows, see the legend in art.rs) at `s`
+    /// DIP per art pixel, top-left at `pos`. `floor` adds the dithered floor glow under a
+    /// 32-wide mascot. `id` names the bitmap for the cache (e.g. "m32:calm").
+    #[allow(clippy::too_many_arguments)]
+    pub fn art(&mut self, ctx: &Context, painter: &Painter, pos: Pos2, rows: &'static [&'static str], id: &str, s: f32, body: Color32, shade: Color32, floor: bool) -> Rect {
+        let u = ((s * self.ppp).round() as usize).max(1);
+        let key = BitmapKey { what: what(b'a', id, floor as usize), u: u as u16, color: rgba(body), bg: rgba(shade), shadow: [0; 4], shk: 0, fill: (0, 0), fk: 0, dk: 0 };
+        let (tex, size) = self.bitmap(ctx, key, || {
+            let floor_rows: &[&str] = if floor { &super::art::FLOOR32 } else { &[] };
+            let gw = rows.first().map(|r| r.len()).unwrap_or(0);
+            let gh = rows.len() + floor_rows.len();
+            let (w, h) = (gw * u, gh * u);
+            let mut img = ColorImage::new([w, h], vec![Color32::TRANSPARENT; w * h]);
+            for (gy, row) in rows.iter().chain(floor_rows.iter()).enumerate() {
+                for (gx, ch) in row.bytes().enumerate() {
+                    let Some(c) = super::art::pixel(ch, gx, gy, body, shade) else { continue };
+                    for y in gy * u..gy * u + u {
+                        let line = &mut img.pixels[y * w..y * w + w];
+                        line[gx * u..(gx * u + u).min(w)].fill(c);
+                    }
+                }
+            }
+            img
+        });
+        self.draw_bitmap(painter, pos, &tex, size)
+    }
+
+    /// Size of Nib text (the wordmark / unlock-code face) at `s` DIP per pixel.
+    pub fn nib_size(&self, text: &str, s: f32, split: Option<usize>) -> Vec2 {
+        let u = (s * self.ppp).round().max(1.0);
+        vec2(nib_cols(text, split) as f32 * u / self.ppp, 7.0 * u / self.ppp)
+    }
+
+    /// Draws Nib pixel text. Characters from index `split.0` on take `split.1`, one extra pixel
+    /// further right (how the wordmark sets "USB" apart from "notsobad").
+    pub fn nib(&mut self, ctx: &Context, painter: &Painter, pos: Pos2, text: &str, s: f32, color: Color32, split: Option<(usize, Color32)>) -> Rect {
+        let u = ((s * self.ppp).round() as usize).max(1);
+        let at = split.map(|x| x.0);
+        let c2 = split.map(|x| x.1).unwrap_or(color);
+        let key = BitmapKey { what: what(b'n', text, at.unwrap_or(usize::MAX)), u: u as u16, color: rgba(color), bg: rgba(c2), shadow: [0; 4], shk: 0, fill: (0, 0), fk: 0, dk: 0 };
+        let (tex, size) = self.bitmap(ctx, key, || {
+            let cols = nib_cols(text, at);
+            let (w, h) = (cols * u, 7 * u);
+            let mut img = ColorImage::new([w.max(1), h], vec![Color32::TRANSPARENT; w.max(1) * h]);
+            let mut x0 = 0usize;
+            for (i, ch) in text.chars().enumerate() {
+                if Some(i) == at {
+                    x0 += 1;
+                }
+                let g = super::art::nib(ch);
+                let c = if at.is_some_and(|a| i >= a) { c2 } else { color };
+                for (gy, row) in g.iter().enumerate() {
+                    for (gx, b) in row.bytes().enumerate() {
+                        if b != b'#' {
+                            continue;
+                        }
+                        for y in gy * u..gy * u + u {
+                            let line = &mut img.pixels[y * w..y * w + w];
+                            line[(x0 + gx) * u..((x0 + gx) * u + u).min(w)].fill(c);
+                        }
+                    }
+                }
+                x0 += g.first().map(|r| r.len()).unwrap_or(3) + 1;
+            }
+            img
+        });
+        self.draw_bitmap(painter, pos, &tex, size)
+    }
+}
+
+/// Columns of Nib text: glyph widths + 1 px advance (+1 before the split).
+fn nib_cols(text: &str, split: Option<usize>) -> usize {
+    let mut n = 0;
+    for (i, ch) in text.chars().enumerate() {
+        n += super::art::nib(ch).first().map(|r| r.len()).unwrap_or(3) + 1;
+        if Some(i) == split {
+            n += 1;
+        }
+    }
+    n.saturating_sub(1)
 }
 
 /// Glyph pixel positions (x, y, char index) and total columns for `text`.
@@ -320,31 +411,9 @@ fn text_mask(text: &str) -> (usize, Vec<(usize, usize, usize)>) {
     (x0, out)
 }
 
-/// RGBA icon for the window/taskbar (shield glyph, `size` px).
-pub fn app_icon(size: usize, color: Color32) -> egui::IconData {
-    let rows = icon("shield");
-    let u = (size / 12).max(1);
-    let off = (size - 12 * u) / 2;
-    let mut rgba = vec![0u8; size * size * 4];
-    for (gy, row) in rows.iter().enumerate() {
-        for (gx, ch) in row.bytes().enumerate() {
-            let on = match ch {
-                b'#' => true,
-                b'+' => lit(2, 1, gx as i64, gy as i64),
-                _ => false,
-            };
-            if !on {
-                continue;
-            }
-            for y in 0..u {
-                for x in 0..u {
-                    let (px, py) = (off + gx * u + x, off + gy * u + y);
-                    let i = (py * size + px) * 4;
-                    rgba[i..i + 4].copy_from_slice(&color.to_array());
-                }
-            }
-        }
-    }
+/// Window/taskbar icon: the logo's small form (the mark on its tile), `size` px.
+pub fn app_icon(size: usize) -> egui::IconData {
+    let rgba = super::art::mark_icon_rgba("wink", super::theme::MINT, super::theme::MINT_SHADE, size);
     egui::IconData { rgba, width: size as u32, height: size as u32 }
 }
 
