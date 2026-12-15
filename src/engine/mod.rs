@@ -587,6 +587,12 @@ impl Engine {
         }
         let ids = crate::device::cfg::present_device_ids();
         let n = ids.len();
+        // Session trust only covers devices still plugged in (an unplug may have been missed).
+        let present: HashSet<String> = ids.iter().map(|s| s.to_uppercase()).collect();
+        let gone: Vec<String> = self.shared.session_trusted.read().map(|s| s.iter().filter(|i| !present.contains(*i)).cloned().collect()).unwrap_or_default();
+        for g in &gone {
+            self.shared.drop_session_trust(g);
+        }
         let internal: HashSet<String> = ids.iter().filter(|id| crate::device::cfg::is_internal(id)).map(|s| s.to_uppercase()).collect();
         if let Ok(mut b) = self.shared.baseline.write() {
             *b = ids.into_iter().map(|s| s.to_uppercase()).collect();

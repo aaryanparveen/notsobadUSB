@@ -140,6 +140,22 @@ fn on_interface(arrival: bool, class_guid: GUID, path: String) {
         usb_root: usb_root.clone(),
     }));
 
+    // Unplug cleanup runs armed or not: session trust and arrival times must never survive
+    // an unplug that happened while the shield was off.
+    if !arrival {
+        // Unplugged: its arrival time no longer says anything about future keys.
+        if let Some(root) = usb_root.as_deref() {
+            let r = root.to_uppercase();
+            for map in [&ARRIVALS, &KBD_ARRIVALS] {
+                if let Ok(mut a) = map.lock() {
+                    if let Some(m) = a.as_mut() {
+                        m.remove(&r);
+                    }
+                }
+            }
+        }
+        shared.drop_session_trust(&upper);
+    }
     if !armed || !on_usb {
         return;
     }
@@ -195,20 +211,6 @@ fn on_interface(arrival: bool, class_guid: GUID, path: String) {
         // Unplugged: a removable device leaves the baseline, so a clone on the same port (or
         // the same device later) is treated as new. Internal devices stay (sleep/resume).
         shared.forget_baseline(&upper);
-    }
-    if !arrival {
-        // Unplugged: its arrival time no longer says anything about future keys.
-        if let Some(root) = usb_root.as_deref() {
-            let r = root.to_uppercase();
-            for map in [&ARRIVALS, &KBD_ARRIVALS] {
-                if let Ok(mut a) = map.lock() {
-                    if let Some(m) = a.as_mut() {
-                        m.remove(&r);
-                    }
-                }
-            }
-        }
-        shared.drop_session_trust(&upper);
     }
     if !arrival && (class == IfaceClass::Keyboard || class == IfaceClass::Mouse) {
         if shared.unhold_keyboard(&upper) {
