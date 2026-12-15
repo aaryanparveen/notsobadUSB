@@ -1,7 +1,9 @@
 //! Dev-only window modes, for the README screenshots and for checking the design:
 //!
-//! `notsobadusb --shot <out.png> [--demo] [--view main|held|gate|settings|settle|rail-held]
-//!  [--tab overview|descriptors|interfaces|driver|storage|properties] [--size 1280x800] [--fold]`
+//! `notsobadusb --shot <out.png> [--demo]
+//!  [--view main|held|gate|capture|settings|settle|rail-held|packets]
+//!  [--tab overview|descriptors|interfaces|driver|storage|properties|dump] [--size 1280x800]
+//!  [--fold] [--find <text>]`
 //!
 //! renders a few frames, captures one with `ViewportCommand::Screenshot`, writes a PNG and
 //! exits. `--demo` fills the window with made-up sample data (without `--shot` it stays open).
@@ -26,6 +28,8 @@ pub enum View {
     RailHeld,
     /// The packet view with a demo capture of a Flipper-like device.
     Packets,
+    /// A Flipper-like keyboard held by the quarantine gate, with its live capture open.
+    Capture,
 }
 
 pub struct Dev {
@@ -92,6 +96,7 @@ pub fn parse(args: &[String]) -> Option<Result<Dev, String>> {
                         "settle" => Some(d.view = View::Settle),
                         "rail-held" => Some(d.view = View::RailHeld),
                         "packets" => Some(d.view = View::Packets),
+                        "capture" => Some(d.view = View::Capture),
                         _ => None,
                     },
                     "--tab" => match v.as_str() {
