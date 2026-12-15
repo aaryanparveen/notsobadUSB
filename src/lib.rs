@@ -1,4 +1,4 @@
-//! goodUSB: BadUSB keystroke-injection shield and deep USB device inspector.
+//! notsobadUSB: BadUSB keystroke-injection shield and deep USB device inspector.
 
 pub mod autostart;
 pub mod device;

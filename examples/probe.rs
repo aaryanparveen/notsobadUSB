@@ -1,7 +1,7 @@
 //! Console probe: arms the engine and prints every event for N seconds.
 //! `cargo run --example probe -- 20`
 
-use goodusb::engine::{Engine, Event};
+use notsobadusb::engine::{Engine, Event};
 
 fn main() {
     let secs: u64 = std::env::args().nth(1).and_then(|s| s.parse().ok()).unwrap_or(10);

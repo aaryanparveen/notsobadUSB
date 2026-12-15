@@ -82,7 +82,7 @@ pub struct Pt {
     pub shadow: Option<(Color32, u8)>,
     /// Draw glyph ink through a dither: (matrix, threshold).
     pub fill: Option<(u8, u8)>,
-    /// First `dk` characters drawn at 50% (the "GOOD" in GOODUSB).
+    /// First `dk` characters drawn at 50% (the "GOOD" in NOTSOBADUSB).
     pub dk: u8,
 }
 

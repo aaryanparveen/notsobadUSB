@@ -1,4 +1,4 @@
-//! The goodUSB window: THRESHOLD design (docs/design), custom-painted on egui.
+//! The notsobadUSB window: THRESHOLD design (docs/design), custom-painted on egui.
 
 pub mod dock;
 pub mod gfx;
@@ -133,7 +133,7 @@ impl App {
             }
             tray::CMD_TOGGLE_ARM => {
                 if self.engine.is_armed() {
-                    self.engine.disarm();
+                    self.engine.disarm(); // refused while a keyboard is held
                 } else {
                     self.engine.arm();
                 }
@@ -141,8 +141,13 @@ impl App {
             tray::CMD_SELFTEST => self.engine.self_test(),
             tray::CMD_LOCK => self.engine.lock_now(60_000),
             tray::CMD_QUIT => {
-                self.quitting = true;
-                ctx.send_viewport_cmd(ViewportCommand::Close);
+                // Quitting would drop the hook: not while a keyboard is held.
+                if self.engine.release_locked() {
+                    tray::show_main();
+                } else {
+                    self.quitting = true;
+                    ctx.send_viewport_cmd(ViewportCommand::Close);
+                }
             }
             _ => {}
         }
@@ -181,7 +186,7 @@ impl App {
         };
         let cx = Cx { ctx, gfx: &mut self.gfx };
         cx.gfx.icon(ctx, &p, rect.min + vec2(14.0, 14.0), "shield", 1.0, tone.ink(), fk);
-        cx.gfx.ptext(ctx, &p, rect.min + vec2(36.0, 13.0), "GOODUSB", 2.0, T1, Pt { dk: 4, ..Default::default() });
+        cx.gfx.ptext(ctx, &p, rect.min + vec2(36.0, 13.0), "NOTSOBADUSB", 2.0, T1, Pt { dk: 4, ..Default::default() });
         // Subtitle
         let sub = self.subtitle();
         let mut j = egui::text::LayoutJob::default();
@@ -315,10 +320,15 @@ impl eframe::App for App {
             self.alarm();
         }
 
-        // Close → tray (unless quitting from the tray menu).
-        if ctx.input(|i| i.viewport().close_requested()) && self.settings.close_to_tray && !self.quitting {
-            ctx.send_viewport_cmd(ViewportCommand::CancelClose);
-            ctx.send_viewport_cmd(ViewportCommand::Visible(false));
+        // Close → tray (unless quitting from the tray menu). Never close during a hold.
+        if ctx.input(|i| i.viewport().close_requested()) {
+            if self.engine.release_locked() {
+                ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+                self.quitting = false;
+            } else if self.settings.close_to_tray && !self.quitting {
+                ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+                ctx.send_viewport_cmd(ViewportCommand::Visible(false));
+            }
         }
 
         egui::CentralPanel::default().frame(egui::Frame::NONE.fill(GROUND)).show(ctx, |ui| {

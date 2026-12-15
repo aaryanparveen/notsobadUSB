@@ -1,19 +1,19 @@
 #![windows_subsystem = "windows"]
 
 use eframe::egui;
-use goodusb::engine::Engine;
-use goodusb::settings::Settings;
-use goodusb::ui::{App, gfx, theme};
+use notsobadusb::engine::Engine;
+use notsobadusb::settings::Settings;
+use notsobadusb::ui::{App, gfx, theme};
 
 fn main() -> eframe::Result {
     // One instance per user session: a second launch just shows the first one's window.
-    let name = goodusb::win::wide("Local\\goodUSB.single-instance");
+    let name = notsobadusb::win::wide("Local\\notsobadUSB.single-instance");
     let mutex = unsafe { windows_sys::Win32::System::Threading::CreateMutexW(std::ptr::null(), 0, name.as_ptr()) };
     if unsafe { windows_sys::Win32::Foundation::GetLastError() } == windows_sys::Win32::Foundation::ERROR_ALREADY_EXISTS {
-        let cls = goodusb::win::wide("goodUSB.watch");
+        let cls = notsobadusb::win::wide("notsobadUSB.watch");
         let h = unsafe { windows_sys::Win32::UI::WindowsAndMessaging::FindWindowW(cls.as_ptr(), std::ptr::null()) };
         if !h.is_null() {
-            unsafe { windows_sys::Win32::UI::WindowsAndMessaging::PostMessageW(h, goodusb::tray::WM_TRAY, 0, windows_sys::Win32::UI::WindowsAndMessaging::WM_LBUTTONUP as isize) };
+            unsafe { windows_sys::Win32::UI::WindowsAndMessaging::PostMessageW(h, notsobadusb::tray::WM_TRAY, 0, windows_sys::Win32::UI::WindowsAndMessaging::WM_LBUTTONUP as isize) };
         }
         return Ok(());
     }
@@ -27,7 +27,7 @@ fn main() -> eframe::Result {
     }
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_title("goodUSB")
+            .with_title("notsobadUSB")
             .with_inner_size([1280.0, 800.0])
             .with_min_inner_size([1024.0, 680.0])
             .with_decorations(false)
@@ -38,7 +38,7 @@ fn main() -> eframe::Result {
         ..Default::default()
     };
     eframe::run_native(
-        "goodUSB",
+        "notsobadUSB",
         options,
         Box::new(move |cc| {
             let ctx = cc.egui_ctx.clone();

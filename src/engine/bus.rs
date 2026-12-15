@@ -28,7 +28,7 @@ impl Journal {
         let day = &stamp[..10];
         if self.out.is_none() || self.day != day {
             let _ = std::fs::create_dir_all(&self.dir);
-            let path = self.dir.join(format!("goodusb-{day}.jsonl"));
+            let path = self.dir.join(format!("notsobadusb-{day}.jsonl"));
             self.out = OpenOptions::new().create(true).append(true).open(path).ok().map(BufWriter::new);
             self.day = day.to_string();
         }
@@ -114,7 +114,7 @@ fn to_json(ev: &Event, record_keys: bool) -> Option<String> {
 }
 
 pub fn spawn(engine: Engine, rx: Receiver<Event>, ui: Sender<Stamped>, wake: Box<dyn Fn() + Send + Sync>) {
-    let _ = std::thread::Builder::new().name("goodusb-bus".into()).spawn(move || {
+    let _ = std::thread::Builder::new().name("notsobadusb-bus".into()).spawn(move || {
         let shared = engine.shared.clone();
         let mut journal = Journal::new();
         let mut in_block = false;

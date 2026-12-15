@@ -20,7 +20,7 @@ use crate::win::wide;
 
 const EXPLORER_POLICIES: &str = r"Software\Microsoft\Windows\CurrentVersion\Policies\Explorer";
 const AUTOPLAY_HANDLERS: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\AutoplayHandlers";
-const BACKUP: &str = r"Software\goodUSB\HardeningBackup";
+const BACKUP: &str = r"Software\notsobadUSB\HardeningBackup";
 
 fn read_dword(sub: &str, name: &str) -> Option<u32> {
     let (s, n) = (wide(sub), wide(name));

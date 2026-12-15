@@ -173,13 +173,20 @@ pub fn idle_ms() -> u64 {
     now.wrapping_sub(li.dwTime) as u64
 }
 
-/// `%LOCALAPPDATA%\goodUSB` (falls back to the exe folder).
+/// `%LOCALAPPDATA%\notsobadUSB` (falls back to the exe folder).
 pub fn data_dir() -> std::path::PathBuf {
     let base = std::env::var_os("LOCALAPPDATA")
         .map(std::path::PathBuf::from)
         .or_else(|| std::env::current_exe().ok().and_then(|p| p.parent().map(|p| p.to_path_buf())))
         .unwrap_or_else(|| std::path::PathBuf::from("."));
-    base.join("goodUSB")
+    let dir = base.join("notsobadUSB");
+    // One-time migration from the old name.
+    let old = base.join("goodUSB");
+    if !dir.exists() && old.join("settings.ini").exists() {
+        let _ = std::fs::create_dir_all(&dir);
+        let _ = std::fs::copy(old.join("settings.ini"), dir.join("settings.ini"));
+    }
+    dir
 }
 
 /// A Win32 handle closed on drop.

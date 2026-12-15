@@ -137,10 +137,10 @@ fn make_icon(s: TrayState) -> HICON {
 
 fn tooltip(s: TrayState) -> &'static str {
     match s {
-        TrayState::Off => "goodUSB: shield off",
-        TrayState::Armed => "goodUSB: armed",
-        TrayState::Settling => "goodUSB: keyboard held while a device settles",
-        TrayState::Danger => "goodUSB: UNKNOWN KEYBOARD, keyboard locked",
+        TrayState::Off => "notsobadUSB: shield off",
+        TrayState::Armed => "notsobadUSB: armed",
+        TrayState::Settling => "notsobadUSB: keyboard held while a device settles",
+        TrayState::Danger => "notsobadUSB: UNKNOWN KEYBOARD, keyboard locked",
     }
 }
 
@@ -215,20 +215,26 @@ fn send(cmd: u32) {
 fn menu(hwnd: HWND) {
     unsafe {
         let m = CreatePopupMenu();
-        let armed = STATE.load(Relaxed) != 0;
-        let items: [(u32, &str); 4] = [
-            (CMD_OPEN, "Open goodUSB"),
+        let state = STATE.load(Relaxed);
+        let armed = state != 0;
+        let locked = state == TrayState::Danger as u32;
+        let all: [(u32, &str); 4] = [
+            (CMD_OPEN, "Open notsobadUSB"),
             (CMD_TOGGLE_ARM, if armed { "Turn shield off" } else { "Turn shield on" }),
             (CMD_LOCK, "Lock keyboard 60 s"),
             (CMD_SELFTEST, "Run self-test"),
         ];
-        for (id, label) in items {
+        // While a keyboard is locked the menu offers nothing that could release it.
+        let items: &[(u32, &str)] = if locked { &all[..1] } else { &all };
+        for &(id, label) in items {
             let w = wide(label);
             AppendMenuW(m, MF_STRING, id as usize, w.as_ptr());
         }
-        AppendMenuW(m, MF_SEPARATOR, 0, std::ptr::null());
-        let q = wide("Quit");
-        AppendMenuW(m, MF_STRING, CMD_QUIT as usize, q.as_ptr());
+        if !locked {
+            AppendMenuW(m, MF_SEPARATOR, 0, std::ptr::null());
+            let q = wide("Quit");
+            AppendMenuW(m, MF_STRING, CMD_QUIT as usize, q.as_ptr());
+        }
         let mut pt = POINT { x: 0, y: 0 };
         GetCursorPos(&mut pt);
         SetForegroundWindow(hwnd);

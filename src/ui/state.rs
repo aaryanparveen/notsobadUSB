@@ -152,7 +152,7 @@ impl Model {
     pub fn new(ctx: eframe::egui::Context) -> Model {
         let (req_tx, req_rx) = channel::<(String, Behaviour)>();
         let (res_tx, res_rx) = channel::<(String, Arc<DeviceReport>)>();
-        let _ = std::thread::Builder::new().name("goodusb-inspect".into()).spawn(move || {
+        let _ = std::thread::Builder::new().name("notsobadusb-inspect".into()).spawn(move || {
             while let Ok((id, b)) = req_rx.recv() {
                 let r = Arc::new(device::inspect(&id, &b));
                 if res_tx.send((id, r)).is_err() {

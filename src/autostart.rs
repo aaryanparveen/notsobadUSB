@@ -7,7 +7,7 @@ use windows_sys::Win32::System::Registry::{
 use crate::win::wide;
 
 const RUN: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
-const NAME: &str = "goodUSB";
+const NAME: &str = "notsobadUSB";
 
 pub fn set(on: bool) -> bool {
     let k = wide(RUN);
@@ -24,6 +24,9 @@ pub fn set(on: bool) -> bool {
         let r = unsafe { RegDeleteValueW(hk, n.as_ptr()) };
         r == 0 || r == 2
     };
+    // Clean up the pre-rename entry.
+    let old = wide("goodUSB");
+    unsafe { RegDeleteValueW(hk, old.as_ptr()) };
     unsafe { RegCloseKey(hk) };
     ok
 }

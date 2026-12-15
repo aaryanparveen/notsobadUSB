@@ -1,7 +1,7 @@
 //! Prints a full report for every present USB device.
 //! `cargo run --example inspect` (add `-- --props` for every PnP property)
 
-use goodusb::device::{self, ids, risk::Behaviour};
+use notsobadusb::device::{self, ids, risk::Behaviour};
 
 fn main() {
     let all_props = std::env::args().any(|a| a == "--props");

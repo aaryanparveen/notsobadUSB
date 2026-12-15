@@ -318,7 +318,7 @@ fn uninstall() {
 pub fn spawn_thread() -> Option<u32> {
     let (ready_tx, ready_rx) = std::sync::mpsc::channel();
     std::thread::Builder::new()
-        .name("goodusb-hook".into())
+        .name("notsobadusb-hook".into())
         .spawn(move || {
             unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL) };
             let mut msg: MSG = unsafe { std::mem::zeroed() };

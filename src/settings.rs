@@ -1,4 +1,4 @@
-//! Persisted settings: a small `key = value` file in `%LOCALAPPDATA%\goodUSB\settings.ini`.
+//! Persisted settings: a small `key = value` file in `%LOCALAPPDATA%\notsobadUSB\settings.ini`.
 //! Hand-rolled on purpose (no serde): nothing here is worth a dependency.
 
 use std::collections::BTreeSet;
@@ -97,7 +97,7 @@ impl Settings {
     }
 
     pub fn save(&self) -> std::io::Result<()> {
-        let mut out = String::from("# goodUSB settings\n");
+        let mut out = String::from("# notsobadUSB settings\n");
         let mut kv = |k: &str, v: String| {
             out.push_str(k);
             out.push_str(" = ");

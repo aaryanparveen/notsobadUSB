@@ -682,7 +682,7 @@ fn ui_f(s: f32) -> egui::FontId {
 pub fn report_text(r: &DeviceReport) -> String {
     use std::fmt::Write;
     let mut s = String::new();
-    let _ = writeln!(s, "goodUSB device report · {}", crate::win::local_timestamp());
+    let _ = writeln!(s, "notsobadUSB device report · {}", crate::win::local_timestamp());
     let _ = writeln!(s, "{} · {} · {}", r.title, r.vendor_label, r.vid_pid());
     let _ = writeln!(s, "instance   {}", r.instance);
     let _ = writeln!(s, "serial     {:?} (unique id: {})", r.serial, r.serial_is_unique);

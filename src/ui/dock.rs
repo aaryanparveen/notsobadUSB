@@ -249,7 +249,7 @@ pub fn takeover(app: &mut App, ctx: &Context, ui: &mut Ui, area: Rect) {
     let b = app.gfx.ptext(ctx, &p, pos2(lx, y), w2, big, VERM, Pt { shadow: Some((VERM_DIM, 8)), ..Default::default() });
     y = b.max.y + 24.0;
     let lead = if held {
-        "A device just announced itself as a keyboard. goodUSB is holding every keystroke and decoding what it tries to type. Nothing reaches any window."
+        "A device just announced itself as a keyboard. notsobadUSB is holding every keystroke and decoding what it tries to type. Nothing reaches any window."
     } else {
         "A keyboard typed faster or more regularly than a person can. Every keystroke is now held. If that was you (a barcode scanner, a macro pad), wait for the hold to end."
     };

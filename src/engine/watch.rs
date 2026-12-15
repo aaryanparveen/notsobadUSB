@@ -107,7 +107,10 @@ fn on_interface(arrival: bool, class_guid: GUID, path: String) {
     };
     let upper = instance.to_uppercase();
     let on_usb = usb_root.is_some() || usb_ish(&upper);
-    let is_new = !shared.is_known(&upper);
+    // Known = in the arm-time baseline, or trusted by the user. Trust is stored per USB
+    // device (`USB\\VID_..\\serial`), so a trusted mouse stays trusted when it re-enumerates
+    // or adds collections.
+    let is_new = !shared.is_known(&upper) && !usb_root.as_deref().map(|r| shared.is_known(&r.to_uppercase())).unwrap_or(false);
     let armed = shared.armed.load(Acquire);
 
     let _ = ctx.tx.send(Event::Iface(IfaceEvent {
@@ -246,9 +249,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
 pub fn spawn(shared: Arc<Shared>, tx: Sender<Event>) {
     crate::tray::set_sender(tx.clone());
     let _ = CTX.set(Ctx { shared, tx: tx.clone(), seen: Mutex::new(HashMap::new()) });
-    let _ = std::thread::Builder::new().name("goodusb-watch".into()).spawn(move || unsafe {
+    let _ = std::thread::Builder::new().name("notsobadusb-watch".into()).spawn(move || unsafe {
         let hinst = GetModuleHandleW(std::ptr::null());
-        let cls = wide("goodUSB.watch");
+        let cls = wide("notsobadUSB.watch");
         let wc = WNDCLASSEXW {
             cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
             lpfnWndProc: Some(wndproc),
@@ -257,7 +260,7 @@ pub fn spawn(shared: Arc<Shared>, tx: Sender<Event>) {
             ..std::mem::zeroed()
         };
         RegisterClassExW(&wc);
-        let title = wide("goodUSB watcher");
+        let title = wide("notsobadUSB watcher");
         // A real (hidden) top-level window: message-only windows miss volume broadcasts.
         let hwnd = CreateWindowExW(WS_EX_TOOLWINDOW, cls.as_ptr(), title.as_ptr(), WS_POPUP, 0, 0, 0, 0, null_mut(), null_mut(), hinst, std::ptr::null());
         HWND_WATCH.store(hwnd, Release);

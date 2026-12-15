@@ -85,7 +85,14 @@ pub fn assess(r: &DeviceReport, b: &Behaviour) -> Risk {
     let cd = r.has(IfaceClass::CdRom);
 
     // What it can do.
-    if kb {
+    // A keyboard interface on a pointing device is how gaming mice expose macro keys, and
+    // also how mouse-shaped implants (O.MG-style) type. Same capability, kinder wording.
+    // Real keyboards have a Caps/Num Lock LED output report; macro keys on a mouse don't.
+    let kb_has_led = r.hid.iter().any(|h| h.is_keyboard() && h.has_led_output);
+    let macro_mouse = kb && mouse && !kb_has_led && !disk && !net && !serial;
+    if macro_mouse {
+        add(15, "Mouse with programmable keys: its macro buttons are a keyboard, so it can type".into());
+    } else if kb {
         add(20, "Presents a keyboard: it can type commands into any window".into());
     }
     if kb && disk {
@@ -136,7 +143,7 @@ pub fn assess(r: &DeviceReport, b: &Behaviour) -> Risk {
             add(5, "Miscellaneous/IAD device class with a keyboard function".into());
         }
     }
-    for h in r.hid.iter().filter(|h| h.is_keyboard()) {
+    for h in r.hid.iter().filter(|h| h.is_keyboard() && !macro_mouse) {
         if !h.has_led_output {
             add(15, "Keyboard has no LED output report (Caps/Num Lock): common in injection firmware".into());
             break;
@@ -187,6 +194,8 @@ pub fn assess(r: &DeviceReport, b: &Behaviour) -> Risk {
         "Behaves like a keystroke-injection tool. Keep it unplugged.".into()
     } else if net {
         "Adds a network adapter. Unplug unless you expected one.".into()
+    } else if macro_mouse {
+        "A mouse with programmable keys. Its macro buttons act as a keyboard. Fine if it is yours: trust it once.".into()
     } else if kb {
         "A keyboard. Make sure it is one you just plugged in on purpose.".into()
     } else if level == Level::Clean {

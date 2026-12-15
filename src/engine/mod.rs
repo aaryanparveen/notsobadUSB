@@ -23,7 +23,7 @@ use std::sync::{Arc, Mutex, RwLock};
 use crate::win::tick_ms;
 
 /// `dwExtraInfo` tag on the self-test key so the hook can recognise its own injection.
-pub const SELFTEST_MAGIC: usize = 0x676F_6F64_5553_4221; // "goodUSB!"
+pub const SELFTEST_MAGIC: usize = 0x676F_6F64_5553_4221; // arbitrary tag ("goodUSB!" in ASCII)
 /// VK_F24: a key no physical keyboard has and no app binds by default.
 pub const SELFTEST_VK: u16 = 0x87;
 
@@ -549,10 +549,28 @@ impl Engine {
         self.send(Event::RunSelfTest);
     }
 
-    pub fn disarm(&self) {
+    /// True while turning the shield off would release a threat: an unknown keyboard is held
+    /// or a threat block (typing rule) is running. Mouse-driven UI (tray, buttons) must not be
+    /// able to end those; a BadUSB can be a mouse too.
+    pub fn release_locked(&self) -> bool {
+        self.shared.keyboard_held() || (self.shared.blocking() && self.shared.threat.load(Acquire))
+    }
+
+    /// Turns the shield off. Refused (returns false) while `release_locked()`.
+    pub fn disarm(&self) -> bool {
         if !self.is_armed() {
-            return;
+            return true;
         }
+        if self.release_locked() {
+            self.send(Event::Note("refused to turn the shield off while a keyboard is held".into()));
+            return false;
+        }
+        self.force_disarm();
+        true
+    }
+
+    /// Unconditional disarm, only for process shutdown paths that already passed the gate.
+    fn force_disarm(&self) {
         self.shared.armed.store(false, Release);
         self.shared.release_keyboards();
         self.shared.clear_all();
@@ -568,10 +586,14 @@ impl Engine {
         hook::request_reinstall(true);
     }
 
-    /// Ends the current block immediately (user override).
-    pub fn release(&self) {
+    /// Ends the current block immediately (user override). Refused for threats, like `disarm`.
+    pub fn release(&self) -> bool {
+        if self.release_locked() {
+            return false;
+        }
         self.shared.release_keyboards();
         self.shared.clear_all();
+        true
     }
 
     /// Blocks the keyboard for `ms` by hand.
@@ -599,7 +621,7 @@ impl Engine {
     }
 
     pub fn shutdown(&self) {
-        self.disarm();
+        self.force_disarm();
         self.send(Event::Quit);
     }
 }
