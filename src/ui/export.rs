@@ -16,7 +16,8 @@ pub fn export(app: &App, id: &str) -> Result<String, String> {
         .unwrap_or_else(|| "device".into());
     let stamp = crate::win::local_timestamp().replace([':', '.', ' '], "-");
     let base = format!("notsobadusb-{vidpid}-{stamp}");
-    let dir = super::packets::downloads();
+    // Checked (a real folder the user owns, no link on the way) and held open while writing.
+    let dir = super::packets::downloads()?;
 
     let mut o = String::from("{\n");
     let mut kv = |k: &str, v: String| o.push_str(&format!("  {}: {v},\n", j(k)));
@@ -203,15 +204,7 @@ pub fn export(app: &App, id: &str) -> Result<String, String> {
         .map(|d| d.as_micros() as i128)
         .unwrap_or(0);
     let offset = now_epoch - crate::gate::capture::qpc_us() as i128;
-    let write = |name: String, bytes: &[u8]| -> Result<(), String> {
-        let p = dir.join(&name);
-        let mut f = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&p)
-            .map_err(|e| format!("{name}: {e}"))?;
-        std::io::Write::write_all(&mut f, bytes).map_err(|e| format!("{name}: {e}"))
-    };
+    let write = |name: String, bytes: &[u8]| dir.create(&name, bytes);
     write(format!("{base}.json"), o.as_bytes())?;
     write(
         format!("{base}.pcap"),
@@ -220,7 +213,7 @@ pub fn export(app: &App, id: &str) -> Result<String, String> {
     if !typed.is_empty() {
         write(format!("{base}.txt"), typed.as_bytes())?;
     }
-    super::open_folder(&dir);
+    super::open_folder(&dir.path);
     Ok(format!(
         "saved {base}.json, .pcap{} to Downloads",
         if typed.is_empty() { "" } else { ", .txt" }

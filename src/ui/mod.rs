@@ -958,7 +958,10 @@ pub fn ui_f(size: f32) -> egui::FontId {
 
 pub fn open_folder(path: &std::path::Path) {
     let _ = std::fs::create_dir_all(path);
-    let _ = std::process::Command::new("explorer.exe").arg(path).spawn();
+    // By full path: this process may be elevated.
+    let _ = std::process::Command::new(crate::win::windows_dir().join("explorer.exe"))
+        .arg(path)
+        .spawn();
 }
 
 impl eframe::App for App {
