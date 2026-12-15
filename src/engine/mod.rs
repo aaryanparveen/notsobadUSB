@@ -347,6 +347,7 @@ pub struct Shared {
     pub pins: RwLock<HashMap<String, String>>,
     /// Roots whose pin is being checked right now, or that failed the check (until unplugged).
     pub pin_check: Mutex<HashMap<String, PinCheck>>,
+    pub pin_gen: AtomicU64,
     pub new_keyboards: Mutex<HashSet<String>>,
     /// Lock-free mirror of `new_keyboards.len()`. While non-zero the keyboard stays
     /// blocked regardless of deadlines: an attached unknown keyboard is never released
@@ -399,6 +400,7 @@ impl Shared {
             trust_pending: Mutex::new(HashMap::new()),
             pins: RwLock::new(HashMap::new()),
             pin_check: Mutex::new(HashMap::new()),
+            pin_gen: AtomicU64::new(0),
             new_keyboards: Mutex::new(HashSet::new()),
             held_keyboards: AtomicU32::new(0),
             unlock_code: AtomicU32::new(0),
@@ -795,6 +797,30 @@ impl Shared {
         }
     }
 
+    /// Starts a check of `root_upper`; returns its generation.
+    pub fn begin_pin_check(&self, root_upper: &str) -> u64 {
+        let g = self.pin_gen.fetch_add(1, AcqRel) + 1;
+        self.set_pin_check(root_upper, Some(PinCheck::Checking(g)));
+        g
+    }
+
+    /// Ends check `generation` of `root_upper`, only if it is still the running one: a late check of a
+    /// device that was unplugged (and maybe replaced by a clone) changes nothing.
+    pub fn finish_pin_check(&self, root_upper: &str, generation: u64, failed: bool) -> bool {
+        let Ok(mut m) = self.pin_check.lock() else {
+            return false;
+        };
+        if m.get(root_upper) != Some(&PinCheck::Checking(generation)) {
+            return false;
+        }
+        if failed {
+            m.insert(root_upper.to_string(), PinCheck::Failed);
+        } else {
+            m.remove(root_upper);
+        }
+        true
+    }
+
     /// True if the device under `root_upper` must not count as the one you trusted: its pin
     /// check failed, or is still running after `wait_ms` (fail closed).
     pub fn pin_suspect(&self, root_upper: &str, wait_ms: u64) -> bool {
@@ -808,8 +834,10 @@ impl Shared {
             match st {
                 None => return false,
                 Some(PinCheck::Failed) => return true,
-                Some(PinCheck::Checking) if tick_ms().saturating_sub(t0) >= wait_ms => return true,
-                Some(PinCheck::Checking) => {
+                Some(PinCheck::Checking(_)) if tick_ms().saturating_sub(t0) >= wait_ms => {
+                    return true;
+                }
+                Some(PinCheck::Checking(_)) => {
                     std::thread::sleep(std::time::Duration::from_millis(15))
                 }
             }
@@ -832,7 +860,8 @@ impl Shared {
 /// State of a pinned device's identity check.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PinCheck {
-    Checking,
+    /// Checking, by the check with this generation (only it may finish it).
+    Checking(u64),
     Failed,
 }
 
@@ -1249,11 +1278,18 @@ mod tests {
         let s = Shared::new();
         let r = "USB\\VID_1234&PID_ABCD\\SER1";
         assert!(!s.pin_suspect(r, 0), "no check running: not suspect");
-        s.set_pin_check(r, Some(PinCheck::Checking));
+        let g1 = s.begin_pin_check(r);
         assert!(
             s.pin_suspect(r, 30),
             "still checking after the wait: suspect"
         );
+        // Unplugged, a clone plugged in: a new check starts; the old one finishing late
+        // (passing) must not clear the clone's check.
+        s.set_pin_check(r, None);
+        let g2 = s.begin_pin_check(r);
+        assert!(!s.finish_pin_check(r, g1, false));
+        assert!(s.pin_suspect(r, 0));
+        assert!(s.finish_pin_check(r, g2, true));
         s.set_pin_check(r, Some(PinCheck::Failed));
         assert!(s.pin_suspect(r, 0));
         s.set_pin_check(r, None);

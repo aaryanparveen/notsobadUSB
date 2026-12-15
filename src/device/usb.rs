@@ -712,10 +712,14 @@ fn pin_once(device_instance: &str) -> Option<String> {
     let hub = open_device(&hub_path)?;
     // The port must still hold this devnode (unplug and swap between calls).
     let want = cfg::locate(device_instance, false).and_then(|dn| {
-        cfg::prop_str(dn, &windows_sys::Win32::Devices::Properties::DEVPKEY_Device_Driver)
+        cfg::prop_str(
+            dn,
+            &windows_sys::Win32::Devices::Properties::DEVPKEY_Device_Driver,
+        )
     });
-    if let (Some(want), Some(got)) = (want.as_deref(), driver_key_name(&hub, port).as_deref()) {
-        if !want.eq_ignore_ascii_case(got) {
+    // Fail closed: a devnode with a driver key whose port reports none, or another one.
+    if let Some(want) = want.as_deref() {
+        if !driver_key_name(&hub, port).is_some_and(|got| want.eq_ignore_ascii_case(&got)) {
             return None;
         }
     }
@@ -743,7 +747,9 @@ mod pin_tests {
     fn pin_is_stable_on_present_devices() {
         let roots: Vec<String> = crate::device::cfg::present_device_ids()
             .into_iter()
-            .filter(|i| i.to_uppercase().starts_with("USB\\VID_") && !i.to_uppercase().contains("&MI_"))
+            .filter(|i| {
+                i.to_uppercase().starts_with("USB\\VID_") && !i.to_uppercase().contains("&MI_")
+            })
             .filter(|i| crate::device::cfg::usb_root(i).as_deref() == Some(i.as_str()))
             .collect();
         assert!(!roots.is_empty());

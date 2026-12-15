@@ -416,16 +416,18 @@ unsafe extern "system" fn on_instance(
     // Its functions count as new until the check passes (see on_interface).
     let up = id.to_uppercase();
     if shared.pin_of(&up).is_some() {
-        shared.set_pin_check(&up, Some(super::PinCheck::Checking));
+        let generation = shared.begin_pin_check(&up);
         let tx = ctx.tx.clone();
         std::thread::spawn(move || {
             let Some(ctx) = CTX.get() else { return };
-            match super::check_pin(&ctx.shared, &up) {
-                Some(Err(why)) => {
-                    ctx.shared.set_pin_check(&up, Some(super::PinCheck::Failed));
+            let result = super::check_pin(&ctx.shared, &up);
+            let failed = !matches!(result, Some(Ok(())));
+            // Only this check may end its own Checking state (a late check of an unplugged
+            // device must not clear the check of whatever is plugged in now).
+            if ctx.shared.finish_pin_check(&up, generation, failed) {
+                if let Some(Err(why)) = result {
                     let _ = tx.send(Event::IdentityChanged { root: up, why });
                 }
-                _ => ctx.shared.set_pin_check(&up, None),
             }
         });
     }
