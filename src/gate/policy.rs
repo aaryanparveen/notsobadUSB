@@ -452,6 +452,7 @@ pub fn restore_verified(log: Log) -> Result<(), String> {
 pub fn recover(log: Log) -> Result<(), String> {
     restore_write_protect(log);
     super::capture::recover(log);
+    super::sandbox::recover(log);
     match phase() {
         Phase::Enabling | Phase::Disabling => {
             log("finishing an interrupted gate change: restoring the previous policy");

@@ -23,6 +23,7 @@ pub mod netdecode;
 pub mod policy;
 pub mod ptp;
 pub mod reg;
+pub mod sandbox;
 pub mod selftest;
 pub mod service;
 

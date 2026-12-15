@@ -85,7 +85,7 @@ fn open(instance: &str) -> Result<DevInfo, String> {
 const INVALID_HANDLE_VALUE: isize = -1;
 
 /// Creation time of a running process (None if it is not running).
-fn process_start(pid: u32) -> Option<u64> {
+pub(super) fn process_start(pid: u32) -> Option<u64> {
     use windows_sys::Win32::Foundation::FILETIME;
     use windows_sys::Win32::System::Threading::{
         GetExitCodeProcess, GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
@@ -563,6 +563,13 @@ impl Out {
             })
             .collect();
         self.line_raw(&format!("{kind}\t{}", clean.join("\t")));
+    }
+
+    /// A line passed through from another source (the sandbox agent): kind, then its fields
+    /// as they are (tabs kept, line breaks dropped).
+    pub fn raw(&self, kind: &str, rest: &str) {
+        let rest: String = rest.chars().filter(|c| *c != '\r' && *c != '\n').collect();
+        self.line_raw(&format!("{kind}\t{rest}"));
     }
 
     fn line_raw(&self, l: &str) {

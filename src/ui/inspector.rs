@@ -29,6 +29,18 @@ pub fn show(app: &mut App, ctx: &Context, ui: &mut Ui, r: Rect) {
     let gone_at = dev.gone_at.clone();
     // What a capture found on a stick raises the verdict: the descriptors can look clean while
     // the files are a USB worm's (a shortcut posing as the drive, the real files hidden).
+    // Network signals from a fake adapter: routes and router ads that take over traffic are
+    // an attack; a DHCP or DNS server on a USB device is worth a look.
+    let net_risk = dev.capture.as_ref().map_or(0, |c| {
+        let has = |f: &str| c.net_flags.contains(f);
+        if has("route-hijack") || has("wpad") || has("rogue-ra") {
+            2
+        } else if has("dhcp-offer") || has("default-route") || has("dns-server") {
+            1
+        } else {
+            0
+        }
+    });
     let stick_risk = dev.capture.as_ref().map_or(0, |c| {
         let has = |flag: &str| c.files.iter().any(|f| f.flags.iter().any(|g| g == flag));
         if has("double-extension") || has("rtl-override") || (has("shortcut") && has("hidden-dir"))
@@ -100,7 +112,7 @@ pub fn show(app: &mut App, ctx: &Context, ui: &mut Ui, r: Rect) {
             .map(|r| Badge::of(r.risk.level))
             .unwrap_or(Badge::Unknown)
     };
-    let kind = match (kind, stick_risk) {
+    let kind = match (kind, stick_risk.max(net_risk)) {
         (_, 2) => Badge::Danger,
         (Badge::Clean | Badge::Unknown, 1) => Badge::Caution,
         (k, _) => k,
@@ -560,7 +572,7 @@ pub fn show(app: &mut App, ctx: &Context, ui: &mut Ui, r: Rect) {
                 x = br.max.x + 8.0;
             }
             // Capture: watch what it tries to do under WinUSB, with no real driver ever loaded.
-            if hid {
+            {
                 let label = "Capture";
                 let w = widgets::button_w(ctx, label, false, true);
                 let br = Rect::from_min_size(pos2(x, by), vec2(w, 28.0));
@@ -577,6 +589,28 @@ pub fn show(app: &mut App, ctx: &Context, ui: &mut Ui, r: Rect) {
                 {
                     let fp = crate::gate::fingerprint(rep);
                     app.capture_start(&rep.instance.clone(), &fp);
+                }
+                x = br.max.x + 8.0;
+            }
+            // Sandbox (fourth layer, off by default): the device gets its real drivers, in a
+            // throwaway VM.
+            if app.settings.sandbox && app.sandbox_ready {
+                let label = "Sandbox";
+                let w = widgets::button_w(ctx, label, false, true);
+                let br = Rect::from_min_size(pos2(x, by), vec2(w, 28.0));
+                let mut cx = Cx {
+                    ctx,
+                    gfx: &mut app.gfx,
+                };
+                let running = app.capture_procs.contains_key(&rep.instance);
+                if widgets::button(&mut cx, ui, &p, br, label, None, Btn::Secondary, "gate-sandbox")
+                    .on_hover_text("Hands it to a throwaway Linux VM: its real drivers load there, and what it types, stores and sends shows up here. Windows never gets its drivers. Stop removes the VM.")
+                    .clicked()
+                    && !busy
+                    && !running
+                {
+                    let fp = crate::gate::fingerprint(rep);
+                    app.sandbox_start(&rep.instance.clone(), &fp);
                 }
                 x = br.max.x + 8.0;
             }
@@ -655,7 +689,12 @@ pub fn show(app: &mut App, ctx: &Context, ui: &mut Ui, r: Rect) {
         let head = p.text(
             pos2(bar.min.x + 24.0, bar.min.y + 20.0),
             Align2::LEFT_CENTER,
-            if c.live { "Capturing" } else { "Capture" },
+            match (c.sandbox, c.live) {
+                (true, true) => "In the sandbox",
+                (true, false) => "Sandbox",
+                (false, true) => "Capturing",
+                (false, false) => "Capture",
+            },
             ui_strong(14.0),
             T1,
         );
@@ -707,6 +746,18 @@ pub fn show(app: &mut App, ctx: &Context, ui: &mut Ui, r: Rect) {
         let keep = ((tb_h - 16.0) / 18.0).floor().max(1.0) as usize;
         let shown: String = if storage {
             storage_summary(&c)
+        } else if !c.net.is_empty() && c.keys == 0 {
+            let flags: Vec<&str> = c.net_flags.iter().map(String::as_str).collect();
+            let mut t = String::new();
+            if !flags.is_empty() {
+                t.push_str(&format!("signals: {}\n", flags.join(", ")));
+            }
+            let tail = c.net.len().saturating_sub(keep.saturating_sub(1).max(1));
+            t.push_str(&c.net[tail..].join("\n"));
+            t
+        } else if !c.serial.is_empty() && c.keys == 0 {
+            let lines: Vec<&str> = c.serial.lines().collect();
+            lines[lines.len().saturating_sub(keep)..].join("\n")
         } else {
             let lines: Vec<&str> = c.typed.lines().collect();
             let tail = lines.len().saturating_sub(keep);

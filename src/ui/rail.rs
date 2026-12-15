@@ -346,6 +346,19 @@ fn layers(app: &mut App, ctx: &Context, ui: &mut Ui, r: Rect) -> f32 {
             on: hardening_on,
             enabled: true,
         },
+        L {
+            name: "SANDBOX",
+            sub: if app.settings.sandbox && !app.model.gate.enabled {
+                "needs the gate".into()
+            } else if app.settings.sandbox && !app.sandbox_ready {
+                "not set up".into()
+            } else {
+                String::new()
+            },
+            admin: true,
+            on: app.settings.sandbox,
+            enabled: true,
+        },
     ];
     let selftest = match &app.model.selftest {
         Some((true, at, _)) if sh.armed => format!("\nSelf-test passed {at}."),
@@ -389,7 +402,8 @@ fn layers(app: &mut App, ctx: &Context, ui: &mut Ui, r: Rect) -> f32 {
             0 if !l.enabled => format!("Can't turn it off while a keyboard is blocked.{selftest}"),
             0 => format!("Blocks keyboards you haven't allowed.{selftest}"),
             1 => "New devices get no driver until you allow them. Asks for admin.".to_string(),
-            _ => "Windows won't open USB drives by itself.".to_string(),
+            2 => "Windows won't open USB drives by itself.".to_string(),
+            _ => "Lets you send a device the gate holds to a throwaway Linux VM and see what it does there. Nothing of the VM stays once you stop it or close the app.".to_string(),
         };
         let resp = resp.on_hover_text(tip);
         if resp.clicked() && l.enabled && app.engine.is_some() {
@@ -448,6 +462,11 @@ fn layers(app: &mut App, ctx: &Context, ui: &mut Ui, r: Rect) -> f32 {
                         t.set(!hardening_on);
                     }
                     app.model.hardening_on = Toggle::ALL.iter().all(|t| t.is_on());
+                }
+                3 => {
+                    app.settings.sandbox = !app.settings.sandbox;
+                    app.sandbox_ready = crate::gate::sandbox::missing().is_none();
+                    let _ = app.settings.save();
                 }
                 _ => {}
             }

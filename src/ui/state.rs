@@ -131,6 +131,14 @@ pub struct CaptureView {
     /// Files past the cap, not kept.
     pub files_dropped: u32,
     pub disk_notes: Vec<String>,
+    /// Running in the sandbox VM (real drivers) rather than under the capture driver.
+    pub sandbox: bool,
+    /// What a fake network adapter sent: "proto  summary  [flags]", newest last, capped.
+    pub net: Vec<String>,
+    /// Attack signals seen in its network traffic (dhcp-offer, route-hijack, ...).
+    pub net_flags: std::collections::BTreeSet<String>,
+    /// What a serial port printed.
+    pub serial: String,
     /// The reader said its listing was cut short (an INCOMPLETE line, or a note marked
     /// "incomplete: "). A flag, so no cap on stored notes can lose it.
     pub incomplete: bool,
@@ -1066,7 +1074,38 @@ impl Model {
                             c.status = text.clone();
                             c.notes.push(text.clone());
                         }
-                        "MOUSE" | "RAW" => c.notes.push(text.clone()),
+                        "MOUSE" | "RAW" | "KMSG" => c.notes.push(text.clone()),
+                        "MODE" => c.sandbox = text == "sandbox",
+                        "ATTACHED" => {
+                            c.live = true;
+                            c.status = format!("attached in the VM: {}", text.replace('\t', "  "));
+                            c.notes.push(c.status.clone());
+                        }
+                        "NET" => {
+                            let mut f = text.splitn(3, '\t');
+                            let (proto, sum, flags) = (
+                                f.next().unwrap_or(""),
+                                f.next().unwrap_or(""),
+                                f.next().unwrap_or(""),
+                            );
+                            for fl in flags.split(',').filter(|x| !x.is_empty()) {
+                                c.net_flags.insert(fl.to_string());
+                            }
+                            if c.net.len() >= 2000 {
+                                c.net.drain(..500);
+                            }
+                            c.net.push(if flags.is_empty() {
+                                format!("{proto}  {sum}")
+                            } else {
+                                format!("{proto}  {sum}  [{flags}]")
+                            });
+                        }
+                        "SERIAL" => {
+                            if c.serial.len() < 200_000 {
+                                c.serial.push_str(text);
+                                c.serial.push('\n');
+                            }
+                        }
                         "DISK" => {
                             if let Some(d) = CapDisk::parse(text) {
                                 c.disks.retain(|x| x.lun != d.lun);
