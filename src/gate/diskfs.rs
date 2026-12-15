@@ -2680,6 +2680,10 @@ fn parse_attr(m: &mut MftRec, ty: u32, a: &[u8]) {
                     m.data_size = Some(u64_at(a, 48));
                     m.data_init = u64_at(a, 56);
                     m.data_flags = u16_at(a, 12);
+                    // A compression unit means compressed data even with the flag bits clear.
+                    if u16_at(a, 34) != 0 {
+                        m.data_flags |= 0x0001;
+                    }
                     m.data_runs = a.get(usize::from(u16_at(a, 32))..).map(<[u8]>::to_vec);
                 }
             } else if let Some(v) = res_value(a) {
@@ -3833,7 +3837,9 @@ fn extract_mft(ctx: &mut Ctx, entry: &Entry, vol: &NtfsVol, rec: u64, cap: Cap) 
             return;
         }
     };
-    if m.data_flags & 0x4001 != 0 {
+    // Only plain data is streamed: any compression bit (0x00FF), encryption (0x4000), or any
+    // flag this reader doesn't know (sparse 0x8000 is handled) fails closed.
+    if m.data_flags & !0x8000 != 0 {
         ctx.gap(
             reason::EXTRACT_SKIPPED,
             format!(
