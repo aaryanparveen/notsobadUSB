@@ -785,6 +785,8 @@ pub fn assess(r: &DeviceReport, b: &Behaviour) -> Risk {
         "A mouse with programmable keys, or an implant imitating one. It can type. Trust it only if you know where it came from.".into()
     } else if kb {
         "A keyboard. Make sure it is one you just plugged in on purpose.".into()
+    } else if level == Level::Clean && is(K::Handset) && !clues.iter().any(|c| c.kind.acts()) {
+        "A phone or tablet. Nothing that can type or reroute traffic in this mode.".into()
     } else if level == Level::Clean && !clues.iter().any(|c| c.kind.acts()) {
         "Nothing that can type, click or reroute traffic.".into()
     } else {

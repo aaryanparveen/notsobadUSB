@@ -19,6 +19,8 @@ pub enum Kind {
     Radio,
     Debug,
     Phone,
+    /// A phone or tablet in its ordinary modes (file transfer, sync).
+    Handset,
     Audio,
     Video,
     Camera,
@@ -41,6 +43,7 @@ impl Kind {
             Kind::Radio => "radio (SDR, RFID or sub-GHz)",
             Kind::Debug => "debug probe or programmer",
             Kind::Phone => "phone in debug or download mode",
+            Kind::Handset => "phone or tablet",
             Kind::Audio => "audio",
             Kind::Video => "video",
             Kind::Camera => "camera or media player",
@@ -54,7 +57,13 @@ impl Kind {
     pub fn acts(self) -> bool {
         !matches!(
             self,
-            Kind::Audio | Kind::Video | Kind::Camera | Kind::Printer | Kind::SmartCard | Kind::Hub
+            Kind::Audio
+                | Kind::Video
+                | Kind::Camera
+                | Kind::Printer
+                | Kind::SmartCard
+                | Kind::Hub
+                | Kind::Handset
         )
     }
 }
@@ -263,6 +272,13 @@ const NAMES: &[(Kind, &[&str])] = &[
             "preloader",
         ],
     ),
+    (
+        Kind::Handset,
+        &[
+            "iphone", "ipad", "android", "pixel", "galaxy", "oneplus", "xiaomi", "redmi", "huawei",
+            "motorola", "nokia", "mtp",
+        ],
+    ),
     (Kind::Keyboard, &["keyboard", "keypad"]),
     (Kind::Mouse, &["mouse", "trackball", "touchpad"]),
     (
@@ -331,7 +347,10 @@ fn by_class(class: u8, sub: u8, proto: u8) -> Option<(Kind, &'static str)> {
         (0xEF, 0x04, _) => (Kind::Ethernet, "RNDIS (class EF/04)"),
         (0xFF, 0x42, 0x01) => (Kind::Phone, "Android ADB interface (FF/42/01)"),
         (0xFF, 0x42, 0x03) => (Kind::Phone, "Android fastboot interface (FF/42/03)"),
-        (0xFF, 0xFE, 0x02) => (Kind::Phone, "Apple usbmux (FF/FE/02)"),
+        (0xFF, 0xFE, 0x02) => (
+            Kind::Handset,
+            "Apple usbmux, how iPhones and iPads sync (FF/FE/02)",
+        ),
         (0xFE, 0x01, _) => return None, // DFU: its own rule
         _ => return None,
     })
@@ -433,5 +452,11 @@ mod tests {
         );
         assert!(kinds_named("Sierra Wireless LTE Modem").contains(&Kind::Cellular));
         assert!(kinds_named("Flash Drive").contains(&Kind::Storage));
+        assert!(kinds_named("Pixel 7").contains(&Kind::Handset));
+        assert!(kinds_named("MTP").contains(&Kind::Handset));
+        assert!(
+            !kinds_named("Smtpd relay").contains(&Kind::Handset),
+            "short words stand alone"
+        );
     }
 }
