@@ -245,6 +245,8 @@ pub struct Shared {
     pub threat: AtomicBool,
     pub reason: AtomicU32,
     pub keys_blocked_total: AtomicU64,
+    /// The app runs elevated (devices can be switched off; the mouse is never blocked).
+    pub elevated: AtomicBool,
     /// Keys the hook saw more than 150 ms after they happened, and the worst lag (ms).
     pub hook_late: AtomicU32,
     pub hook_late_max: AtomicU32,
@@ -295,6 +297,7 @@ impl Shared {
             threat: AtomicBool::new(false),
             reason: AtomicU32::new(0),
             keys_blocked_total: AtomicU64::new(0),
+            elevated: AtomicBool::new(crate::gate::is_elevated()),
             hook_late: AtomicU32::new(0),
             hook_late_max: AtomicU32::new(0),
             mouse_blocked_total: AtomicU64::new(0),
@@ -334,14 +337,16 @@ impl Shared {
     }
 
     /// Mouse input is blocked while an untrusted keyboard/mouse is held or a threat hold runs.
-    /// Whether the low-level mouse hook is installed at all.
-    pub const MOUSE_HOOK: bool = false;
+    /// The mouse hook is only needed when the app is not elevated: elevated, an untrusted
+    /// mouse device is switched off as a device and your own mouse is never blocked (user
+    /// decision). Without admin rights switching off is impossible, so the old fallback applies.
+    pub fn mouse_hook_needed() -> bool {
+        !crate::gate::is_elevated()
+    }
 
     #[inline]
     pub fn mouse_blocked(&self) -> bool {
-        // The mouse is never blocked (user decision): an untrusted mouse device is switched
-        // off as a device instead, which leaves your own mouse working.
-        false
+        !self.elevated.load(Relaxed) && (self.keyboard_held() || (tick_ms() < self.block_until.load(Acquire) && self.threat.load(Acquire)))
     }
 
     #[inline]
