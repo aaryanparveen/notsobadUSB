@@ -105,21 +105,25 @@ impl App {
         let action = action.to_string();
         std::thread::spawn(move || {
             use crate::gate::elevate::*;
-            // Elevate the installed (admin-only) copy; on first use, install it in the same
-            // elevation and run the command from the installed copy.
-            let args = match crate::gate::elevate::installed_matches() {
-                Some(_) => args,
-                None => args.replacen("--gate ", "--gate install-then ", 1),
+            // enable: install the helper in the same elevation, then run from the installed
+            //   (admin-only) copy; it is removed again if the gate does not end up on.
+            // approve: the installed copy (re-installed first if this app is a newer build).
+            // disable: this exe, so it can remove the helper (nothing persists while off).
+            let (installed, args) = match action.as_str() {
+                "enable" => (false, args.replacen("--gate ", "--gate install-then ", 1)),
+                "approve" if installed_matches().is_some() => (true, args),
+                "approve" => (false, args.replacen("--gate ", "--gate install-then ", 1)),
+                _ => (false, args),
             };
-            let (ok, message) = match run_elevated(&args) {
+            let (ok, message) = match run_elevated(installed, &args) {
                 Ok(EXIT_OK) => (true, match action.as_str() {
                     "enable" => "on · Windows enforcement verified by self-test".to_string(),
-                    "disable" => "off · previous policy restored".to_string(),
+                    "disable" => "off · previous policy restored · helper removed".to_string(),
                     _ => "approved".to_string(),
                 }),
                 Ok(EXIT_DECLINED) => (false, "declined in the confirmation dialog".to_string()),
                 Ok(EXIT_REVERTED) => (false, "reverted: not confirmed within 30 s".to_string()),
-                Ok(c) => (false, format!("failed (code {c}); see {}", gate_log_path().display())),
+                Ok(c) => (false, format!("failed (code {c}); the helper showed the reason")),
                 Err(e) => (false, e),
             };
             engine.send(Event::GateResult { action, ok, message });

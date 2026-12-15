@@ -27,7 +27,8 @@ pub fn log_line(s: &str) {
     if !super::is_elevated() {
         return;
     }
-    let Ok(dir) = super::service::ensure_install_dir() else { return };
+    // Never creates the folder: the log exists only while the helper is installed.
+    let Some(dir) = super::service::existing_install_dir() else { return };
     const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
     let path = dir.join("gate.log");
     if let Ok(md) = std::fs::symlink_metadata(&path) {
@@ -46,13 +47,8 @@ pub fn gate_log_path() -> std::path::PathBuf {
 
 /// Runs this exe elevated with `args` (UAC prompt) and waits. Returns its exit code;
 /// `Err` if the user declined the UAC prompt or it could not start.
-pub fn run_elevated(args: &str) -> Result<u32, String> {
-    // Prefer the installed copy (admin-only folder): elevating a binary in a user-writable
-    // folder lets anything that can write there run as admin when the user clicks Yes.
-    let exe = match installed_matches() {
-        Some(p) => p,
-        None => std::env::current_exe().map_err(|e| e.to_string())?,
-    };
+pub fn run_elevated(installed: bool, args: &str) -> Result<u32, String> {
+    let exe = if installed { installed_matches().ok_or("the installed helper is missing or out of date")? } else { std::env::current_exe().map_err(|e| e.to_string())? };
     let file = wide(&exe.display().to_string());
     let params = wide(args);
     let verb = wide("runas");
@@ -113,6 +109,40 @@ fn ask_with_timeout(caption: &str, text: &str, secs: u64) -> bool {
 fn console(s: &str) {
     println!("{s}");
     log_line(s);
+}
+
+/// Shows a result in a dialog when there is no console to print it to (launched from the
+/// app through UAC): the gate log is deleted with the helper when the gate turns off.
+fn show(caption: &str, s: &str, error: bool) {
+    use windows_sys::Win32::System::Console::GetConsoleWindow;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{MB_ICONERROR, MB_ICONINFORMATION, MB_OK};
+    if unsafe { GetConsoleWindow() }.is_null() {
+        let c = wide(caption);
+        let t = wide(s);
+        unsafe { MessageBoxW(std::ptr::null_mut(), t.as_ptr(), c.as_ptr(), MB_OK | MB_TOPMOST | MB_SETFOREGROUND | if error { MB_ICONERROR } else { MB_ICONINFORMATION }) };
+    }
+}
+
+fn fail(s: &str) -> u32 {
+    console(s);
+    show("notsobadUSB gate", s, true);
+    EXIT_ERROR
+}
+
+/// After the gate is off: remove the helper, its service, its log and our HKLM key.
+fn cleanup_if_off(log: policy::Log) -> Result<(), String> {
+    if policy::phase() != policy::Phase::Off {
+        return Ok(());
+    }
+    let mut r = super::service::remove_all();
+    if !super::reg::delete_tree(super::APP_KEY) && r.is_ok() {
+        r = Err(format!("could not delete HKLM\\{}", super::APP_KEY));
+    }
+    match &r {
+        Ok(()) => log("helper, service and log removed; nothing of the gate is left on this PC"),
+        Err(e) => log(e),
+    }
+    r
 }
 
 /// True when this process runs from the admin-only install folder.
@@ -177,30 +207,56 @@ pub fn cli(args: &[String]) -> u32 {
             println!("this command needs an elevated (administrator) process");
             EXIT_ERROR
         }
-        // First run from a user-writable folder: copy ourselves into the admin-only install
-        // folder, then run the real command from THAT copy (inherits elevation, no 2nd prompt).
-        "install" | "install-then" => {
-            if let Err(e) = super::service::install() {
-                console(&format!("install failed: {e}"));
-                return EXIT_ERROR;
+        // Turning the gate on: copy ourselves into the admin-only install folder, run the
+        // command from THAT copy (inherits this elevation: one prompt), and if the gate ends
+        // up off (failed, declined, reverted) remove the helper again.
+        "install-then" => {
+            if !matches!(args.get(1).map(String::as_str), Some("enable" | "approve")) {
+                return fail("install-then only runs enable or approve");
             }
-            if cmd == "install" {
-                return EXIT_OK;
+            if let Err(e) = super::service::install() {
+                let _ = cleanup_if_off(&mut log);
+                return fail(&format!("install failed: {e}"));
             }
             let inst = super::service::install_dir().join("notsobadusb.exe");
-            match std::process::Command::new(&inst).arg("--gate").args(&args[1..]).status() {
+            let code = match std::process::Command::new(&inst).arg("--gate").args(&args[1..]).status() {
                 Ok(st) => st.code().unwrap_or(EXIT_ERROR as i32) as u32,
                 Err(e) => {
                     console(&format!("could not run the installed helper: {e}"));
                     EXIT_ERROR
                 }
+            };
+            if let Err(e) = cleanup_if_off(&mut log) {
+                show("notsobadUSB gate", &e, true);
+            }
+            code
+        }
+        // Off: allowed from the app's own exe (it restores state and removes the helper,
+        // which a running installed copy could not delete).
+        "disable" | "uninstall" => {
+            log_line("disable requested");
+            if let Err(e) = policy::disable(&mut log) {
+                return fail(&e);
+            }
+            if let Err(e) = cleanup_if_off(&mut log) {
+                return fail(&format!("gate off and previous policy restored, but: {e}"));
+            }
+            console("gate off; previous policy restored and verified; helper removed");
+            EXIT_OK
+        }
+        // Leaves nothing behind (minimal policy, verified restore, no log folder).
+        "selftest" => {
+            match super::selftest::standalone(&mut log) {
+                Ok(m) => {
+                    console(&format!("RESULT: PASS: {m}"));
+                    show("notsobadUSB gate self-test", &format!("PASS: {m}"), false);
+                    EXIT_OK
+                }
+                Err(e) => fail(&format!("RESULT: FAIL: {e}")),
             }
         }
-        // Everything below changes security state: only from the installed copy.
-        _ if !running_installed() => {
-            console("refused: privileged gate commands run only from the installed copy in Program Files");
-            EXIT_ERROR
-        }
+        // Everything below loosens or sets security state: only from the installed copy.
+        _ if !running_installed() => fail("refused: enable and approve run only from the installed copy in Program Files"),
         "enable" => {
             log_line("enable requested");
             let keep: Vec<String> = args.windows(2).filter(|w| w[0] == "--keep").map(|w| w[1].clone()).filter(|k| super::safe_instance_id(k)).collect();
@@ -222,46 +278,7 @@ pub fn cli(args: &[String]) -> u32 {
                         EXIT_REVERTED
                     }
                 }
-                Err(e) => {
-                    console(&e);
-                    EXIT_ERROR
-                }
-            }
-        }
-        "disable" => {
-            log_line("disable requested");
-            match policy::disable(&mut log) {
-                Ok(()) => {
-                    console("gate off; previous policy restored and verified");
-                    EXIT_OK
-                }
-                Err(e) => {
-                    console(&e);
-                    EXIT_ERROR
-                }
-            }
-        }
-        "uninstall" => {
-            let r = policy::disable(&mut log);
-            let _ = super::service::uninstall();
-            if let Err(e) = r {
-                console(&e);
-                return EXIT_ERROR;
-            }
-            console("gate off and service removed");
-            EXIT_OK
-        }
-        "selftest" => {
-            log_line("standalone self-test requested");
-            match super::selftest::standalone(&mut log) {
-                Ok(m) => {
-                    console(&format!("RESULT: PASS: {m}"));
-                    EXIT_OK
-                }
-                Err(e) => {
-                    console(&format!("RESULT: FAIL: {e}"));
-                    EXIT_ERROR
-                }
+                Err(e) => fail(&e),
             }
         }
         "approve" => {

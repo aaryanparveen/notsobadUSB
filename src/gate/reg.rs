@@ -179,20 +179,23 @@ impl Key {
 }
 
 pub fn delete_tree(path: &str) -> bool {
-    let (parent, leaf) = match path.rsplit_once('\\') {
-        Some(x) => x,
-        None => return false,
-    };
-    let Some(p) = open(parent, true) else { return true };
-    let l = wide(leaf);
-    let r = unsafe { RegDeleteTreeW(p.0, l.as_ptr()) };
-    if r == 0 || r == 2 {
-        // RegDeleteTree removes subkeys and values; remove the (now empty) key itself.
-        unsafe { RegDeleteKeyExW(p.0, l.as_ptr(), KEY_WOW64_64KEY, 0) };
-        true
-    } else {
-        false
+    // Opens the key itself (never its parent: opening e.g. HKLM\SOFTWARE for write is not
+    // what deleting one subkey needs), clears it, then deletes it by full path.
+    const DELETE: u32 = 0x0001_0000;
+    let p = wide(path);
+    let mut hk: HKEY = std::ptr::null_mut();
+    let r = unsafe { RegOpenKeyExW(HKEY_LOCAL_MACHINE, p.as_ptr(), 0, DELETE | KEY_READ | KEY_SET_VALUE | KEY_WOW64_64KEY, &mut hk) };
+    if r == 2 {
+        return true;
     }
+    if r != 0 {
+        return false;
+    }
+    let k = Key(hk);
+    let cleared = unsafe { RegDeleteTreeW(k.0, std::ptr::null()) };
+    drop(k);
+    let deleted = unsafe { RegDeleteKeyExW(HKEY_LOCAL_MACHINE, p.as_ptr(), KEY_WOW64_64KEY, 0) };
+    (cleared == 0 || cleared == 2) && (deleted == 0 || deleted == 2) && !exists(path)
 }
 
 /// Copies the whole tree at `src` into `dst` (created if needed).

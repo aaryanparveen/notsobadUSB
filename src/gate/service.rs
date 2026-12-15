@@ -139,7 +139,7 @@ pub fn install() -> Result<(), String> {
         } else {
             ChangeServiceConfigW(s.0, SERVICE_NO_CHANGE, SERVICE_AUTO_START, SERVICE_NO_CHANGE, cmd.as_ptr(), std::ptr::null(), std::ptr::null_mut(), std::ptr::null(), std::ptr::null(), std::ptr::null(), disp.as_ptr());
         }
-        let desc = wide("Revokes one-time USB approvals of the notsobadUSB quarantine gate when the device is unplugged.");
+        let desc = wide("Exists only while the notsobadUSB quarantine gate is on: revokes one-time USB approvals when the device is unplugged and re-checks enforcement at boot. Removed when the gate is turned off.");
         let d = SERVICE_DESCRIPTIONW { lpDescription: desc.as_ptr() as *mut u16 };
         ChangeServiceConfig2W(s.0, SERVICE_CONFIG_DESCRIPTION, &d as *const _ as *const core::ffi::c_void);
         // Restart on failure: a dead service would leave one-time approvals in place.
@@ -177,9 +177,16 @@ fn stop() -> Result<(), String> {
     Ok(())
 }
 
-/// Stops and deletes the service and removes its binary. Elevated only.
-pub fn uninstall() -> Result<(), String> {
-    stop()?;
+/// The install folder if it exists and is a real folder (never a junction/symlink).
+pub fn existing_install_dir() -> Option<std::path::PathBuf> {
+    use std::os::windows::fs::MetadataExt;
+    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+    let dir = install_dir();
+    let md = std::fs::symlink_metadata(&dir).ok()?;
+    (md.is_dir() && md.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0).then_some(dir)
+}
+
+fn delete_service() {
     unsafe {
         let m = Sc(OpenSCManagerW(std::ptr::null(), std::ptr::null(), SC_MANAGER_ALL_ACCESS));
         let n = wide(SERVICE_NAME);
@@ -188,9 +195,60 @@ pub fn uninstall() -> Result<(), String> {
             DeleteService(s.0);
         }
     }
-    // Keep gate.log for the record; remove the binary.
-    let _ = std::fs::remove_file(install_dir().join("notsobadusb.exe"));
-    Ok(())
+    // The SCM deletes it once the last handle closes; wait until it is really gone.
+    for _ in 0..40 {
+        if status() == SvcState::NotInstalled {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(250));
+    }
+}
+
+/// True when this process runs from inside the install folder.
+pub fn running_from_install_dir() -> bool {
+    let dir = install_dir().to_string_lossy().to_lowercase();
+    std::env::current_exe().map(|e| e.to_string_lossy().to_lowercase().starts_with(&(dir + "\\"))).unwrap_or(false)
+}
+
+/// Removes everything the gate installed: the service (stopped, deleted, gone) and the
+/// install folder with the binary and gate.log. Nothing of the helper survives the gate
+/// being off. From inside the folder (a running exe cannot delete itself) the files are
+/// scheduled for deletion at the next restart instead. Elevated only.
+pub fn remove_all() -> Result<(), String> {
+    let _ = stop();
+    delete_service();
+    if status() != SvcState::NotInstalled {
+        return Err("the notsobadUSB service is still registered".into());
+    }
+    let dir = install_dir();
+    if std::fs::symlink_metadata(&dir).is_err() {
+        return Ok(());
+    }
+    if existing_install_dir().is_none() {
+        // A link planted in place of the folder: remove the link itself, never its target.
+        let _ = std::fs::remove_dir(&dir);
+        return Ok(());
+    }
+    if running_from_install_dir() {
+        use windows_sys::Win32::Storage::FileSystem::{MOVEFILE_DELAY_UNTIL_REBOOT, MoveFileExW};
+        if let Ok(rd) = std::fs::read_dir(&dir) {
+            for e in rd.flatten() {
+                if std::fs::remove_file(e.path()).is_err() {
+                    unsafe { MoveFileExW(wide(&e.path().to_string_lossy()).as_ptr(), std::ptr::null(), MOVEFILE_DELAY_UNTIL_REBOOT) };
+                }
+            }
+        }
+        unsafe { MoveFileExW(wide(&dir.to_string_lossy()).as_ptr(), std::ptr::null(), MOVEFILE_DELAY_UNTIL_REBOOT) };
+        return Err(format!("{} is removed at the next restart (the installed copy cannot delete itself while running)", dir.display()));
+    }
+    // The stopped service process can hold its image for a moment.
+    for _ in 0..20 {
+        if std::fs::remove_dir_all(&dir).is_ok() || std::fs::symlink_metadata(&dir).is_err() {
+            return Ok(());
+        }
+        std::thread::sleep(std::time::Duration::from_millis(250));
+    }
+    Err(format!("could not remove {}", dir.display()))
 }
 
 // ------------------------------------------------------------------ service process

@@ -136,6 +136,8 @@ fn layers(app: &mut App, ctx: &Context, ui: &mut Ui, r: Rect) -> f32 {
                 "waiting for the admin prompt…".into()
             } else if app.model.gate.enabled {
                 format!("on · {} allowed · new devices wait", app.model.gate.allow_count)
+            } else if app.model.gate.installed {
+                "off · helper left over · switch to remove".into()
             } else {
                 "off · new devices get drivers".into()
             },
@@ -175,7 +177,8 @@ fn layers(app: &mut App, ctx: &Context, ui: &mut Ui, r: Rect) -> f32 {
                     }
                 }
                 1 => {
-                    let action = if app.model.gate.enabled { "disable" } else { "enable" };
+                    // A left-over helper (gate off) is removed by "disable".
+                    let action = if app.model.gate.enabled || app.model.gate.installed { "disable" } else { "enable" };
                     app.gate_run(action, format!("--gate {action}"));
                 }
                 3 => {
