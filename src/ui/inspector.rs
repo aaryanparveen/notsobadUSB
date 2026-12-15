@@ -717,7 +717,7 @@ pub fn show(app: &mut App, ctx: &Context, ui: &mut Ui, r: Rect) {
             &c.status,
             uif(12.0),
             if c.failed { VERM } else { T2 },
-            (bar.max.x - head.max.x - 220.0).max(60.0),
+            (bar.max.x - head.max.x - 300.0).max(60.0),
         );
         let (label, kind) = if c.live {
             ("Stop", Btn::Primary)
@@ -726,6 +726,24 @@ pub fn show(app: &mut App, ctx: &Context, ui: &mut Ui, r: Rect) {
         };
         let w = widgets::button_w(ctx, label, false, true);
         let br = Rect::from_min_size(pos2(bar.max.x - 16.0 - w, bar.min.y + 6.0), vec2(w, 28.0));
+        // Export: the verdict, what it did, its packets and what it typed, into Downloads.
+        let ew = widgets::button_w(ctx, "Export", false, true);
+        let er = Rect::from_min_size(pos2(br.min.x - 8.0 - ew, bar.min.y + 6.0), vec2(ew, 28.0));
+        let mut cx = Cx {
+            ctx,
+            gfx: &mut app.gfx,
+        };
+        if widgets::button(&mut cx, ui, &p, er, "Export", None, Btn::Ghost, "cap-export")
+            .on_hover_text("Saves a report (JSON), its packets (.pcap) and what it typed (.txt) to Downloads. Nothing else keeps them.")
+            .clicked()
+        {
+            if let Some(id) = app.model.selected.clone() {
+                let msg = super::export::export(app, &id).unwrap_or_else(|e| format!("export failed: {e}"));
+                if let Some(c) = app.model.device_mut(&id).and_then(|d| d.capture.as_mut()) {
+                    c.status = msg;
+                }
+            }
+        }
         let mut cx = Cx {
             ctx,
             gfx: &mut app.gfx,

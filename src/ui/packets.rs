@@ -128,7 +128,7 @@ fn save_pcap(app: &App) -> String {
     }
 }
 
-fn downloads() -> std::path::PathBuf {
+pub(super) fn downloads() -> std::path::PathBuf {
     use windows_sys::Win32::System::Com::CoTaskMemFree;
     use windows_sys::Win32::UI::Shell::{FOLDERID_Downloads, SHGetKnownFolderPath};
     let mut p: windows_sys::core::PWSTR = std::ptr::null_mut();

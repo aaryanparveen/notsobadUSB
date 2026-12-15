@@ -4,6 +4,7 @@
 pub mod art;
 pub mod demo;
 pub mod dock;
+pub mod export;
 pub mod gfx;
 pub mod inspector;
 pub mod packets;
