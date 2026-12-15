@@ -496,31 +496,39 @@ fn allow_stub(stub: &str, log: Log) -> Result<(), String> {
     Ok(())
 }
 
-/// Takes an allow entry out of the gate's lists, holding the gate lock; retries for up to a
-/// minute while another gate change runs. Also drops the stub's hardware ID from
-/// AllowDeviceIDs (an early version put it there for every device; never again).
-fn remove_stub_allow(stub: Option<&str>, log: Log) {
+/// Takes this run's stub instance out of AllowInstanceIDs, and the stub's hardware ID out of
+/// AllowDeviceIDs (an early version put it there for every device; never again). The caller
+/// holds the gate lock. True when nothing of it is left.
+fn remove_stub_allow_locked(stub: Option<&str>, log: Log) -> bool {
+    let mut ok = true;
+    if let Some(stub) = stub {
+        ok &= policy::remove_allows(&[stub.to_string()]).is_ok();
+    }
+    let ids_path = policy::list_path("AllowDeviceIDs");
+    let ids = reg::read_list(&ids_path);
+    if ids.iter().any(|i| i.eq_ignore_ascii_case(STUB_ID)) {
+        let keep: Vec<String> = ids
+            .into_iter()
+            .filter(|i| !i.eq_ignore_ascii_case(STUB_ID))
+            .collect();
+        ok &= reg::write_list(&ids_path, &keep).is_ok();
+    }
+    policy::sync(log);
+    ok
+}
+
+/// The same, taking the gate lock first (for a run's own teardown). If another change holds
+/// the lock for a minute, the exception is removed anyway: taking an allow away is the safe
+/// direction, leaving it is not.
+fn remove_stub_allow(stub: Option<&str>, log: Log) -> bool {
     for _ in 0..12 {
         let g = super::lock(5_000);
-        if g.busy() {
-            continue;
+        if !g.busy() {
+            return remove_stub_allow_locked(stub, log);
         }
-        if let Some(stub) = stub {
-            let _ = policy::remove_allows(&[stub.to_string()]);
-        }
-        let ids_path = policy::list_path("AllowDeviceIDs");
-        let ids = reg::read_list(&ids_path);
-        if ids.iter().any(|i| i.eq_ignore_ascii_case(STUB_ID)) {
-            let keep: Vec<String> = ids
-                .into_iter()
-                .filter(|i| !i.eq_ignore_ascii_case(STUB_ID))
-                .collect();
-            let _ = reg::write_list(&ids_path, &keep);
-        }
-        policy::sync(log);
-        return;
     }
-    log("sandbox: could not take the gate lock to remove the stub exception; recover() will");
+    log("sandbox: gate lock busy for a minute; removing the stub exception without it");
+    remove_stub_allow_locked(stub, log)
 }
 
 /// Eight random bytes from the system CSPRNG, as hex: names nobody can guess in advance.
@@ -543,16 +551,14 @@ fn random_tag() -> String {
 /// Repairs runs that were interrupted (crash, power loss): their VM, overlay, binding, rule,
 /// switch and gate exception are removed. Runs whose helper is still alive are left alone.
 pub fn recover(log: Log) {
-    let Some(root) = reg::open(RECORD, false) else {
-        return;
-    };
-    let keys = root.subkeys();
-    drop(root);
-    // A stub hardware ID in AllowDeviceIDs is never ours to keep (see remove_stub_allow).
+    // Called inside a privileged operation that already holds the gate lock: lock-free here.
     let legacy = reg::read_list(&policy::list_path("AllowDeviceIDs"))
         .iter()
         .any(|i| i.eq_ignore_ascii_case(STUB_ID));
-    let mut stubs: Vec<String> = Vec::new();
+    let keys = reg::open(RECORD, false)
+        .map(|root| root.subkeys())
+        .unwrap_or_default();
+    let mut cleaned_legacy = false;
     for k in keys {
         let path = format!(r"{RECORD}\{k}");
         let Some(r) = reg::open(&path, false) else {
@@ -574,16 +580,14 @@ pub fn recover(log: Log) {
         if let Some(o) = overlay.filter(|o| o.contains("nsbu-overlay-")) {
             let _ = std::fs::remove_file(o);
         }
-        stubs.extend(stub);
-        reg::delete_tree(&path);
+        // The record goes only once its exception is gone, so a failure is retried next time.
+        if remove_stub_allow_locked(stub.as_deref(), log) {
+            cleaned_legacy = true;
+            reg::delete_tree(&path);
+        }
     }
-    if legacy || !stubs.is_empty() {
-        for s in &stubs {
-            remove_stub_allow(Some(s), log);
-        }
-        if stubs.is_empty() {
-            remove_stub_allow(None, log);
-        }
+    if legacy && !cleaned_legacy {
+        remove_stub_allow_locked(None, log);
     }
 }
 
@@ -691,10 +695,10 @@ pub fn session(
         .unwrap_or((None, None));
     let down = ps(&down_script(&vm, busid.as_deref()));
     let _ = std::fs::remove_file(&overlay);
-    if stub.is_some() {
-        remove_stub_allow(stub.as_deref(), log);
+    // The record goes only once the exception is gone; otherwise recover() retries it.
+    if stub.is_none() || remove_stub_allow(stub.as_deref(), log) {
+        reg::delete_tree(&rec_path);
     }
-    reg::delete_tree(&rec_path);
     match (result, down) {
         (Ok(m), Ok(_)) => Ok(format!("{m}; the sandbox is gone")),
         (Ok(m), Err(e)) => Ok(format!("{m}; cleanup reported: {e}")),
