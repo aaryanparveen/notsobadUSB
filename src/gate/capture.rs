@@ -251,14 +251,21 @@ fn bind(
         );
         RegCloseKey(hk);
     }
+    // Fatal, and before anything is installed: without it the WinUSB interface would be open
+    // to standard users, and any medium-integrity process could send the device arbitrary
+    // transfers (SCSI writes to a stick, for one) while we hold it. The caller tears down.
     let sd = wide(SDDL);
     let (sb, sn) = bytes(&sd);
     if unsafe {
         SetupDiSetDeviceRegistryPropertyW(d.set, &mut d.dev, SPDRP_SECURITY_SDS, sb.as_ptr(), sn)
     } == 0
     {
-        report.push(format!("note: device security not set ({})", last()));
+        return Err(format!(
+            "E1a FAIL: could not restrict the device to administrators ({}); nothing installed",
+            last()
+        ));
     }
+    report.push("E1a pass: device access restricted to SYSTEM and administrators".into());
 
     // E1b: winusb.inf's generic WINUSB node offered for this device.
     let mut ip: SP_DEVINSTALL_PARAMS_W = unsafe { std::mem::zeroed() };
