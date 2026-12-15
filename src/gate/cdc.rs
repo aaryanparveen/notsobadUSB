@@ -1229,8 +1229,17 @@ fn start_net(f: &CdcFunction, io: &mut Io) -> Result<usize, String> {
 
 /// One RNDIS control exchange: the message, then (after the device's "response available",
 /// if it has an interrupt pipe) up to 10 polls for the matching reply. Unrelated replies
-/// met on the way are shown. `Ok(None)` when nothing matching came.
-fn exchange(f: &CdcFunction, io: &mut Io, msg: RndisMsg) -> Result<Option<RndisReply>, String> {
+/// met on the way are shown. `Ok(None)` when nothing matching came; `Err` when the device is
+/// gone or `stop` was set.
+fn exchange(
+    f: &CdcFunction,
+    io: &mut Io,
+    stop: &AtomicBool,
+    msg: RndisMsg,
+) -> Result<Option<RndisReply>, String> {
+    if stop.load(Ordering::Acquire) {
+        return Err("stopped by you".into());
+    }
     let iface = f.control_iface;
     if ask(io, f, Request::SendEncapsulated { iface, msg })?.is_none() {
         return Ok(None);
@@ -1244,6 +1253,9 @@ fn exchange(f: &CdcFunction, io: &mut Io, msg: RndisMsg) -> Result<Option<RndisR
         }
     }
     for _ in 0..10 {
+        if stop.load(Ordering::Acquire) {
+            return Err("stopped by you".into());
+        }
         let r = Request::GetEncapsulatedResponse { iface };
         match control(io, f.control_handle, f.control_class, r) {
             Ok(b) if !b.is_empty() => match rndis_reply(&b) {
@@ -1264,7 +1276,7 @@ fn start_rndis(f: &CdcFunction, io: &mut Io, stop: &AtomicBool) -> Result<usize,
     select_alt(f, io)?;
     let size = RNDIS_MAX_TRANSFER as usize;
     let brief = |r: &Option<RndisReply>| r.as_ref().map_or("no answer".into(), describe_reply);
-    match exchange(f, io, RndisMsg::Initialize)? {
+    match exchange(f, io, stop, RndisMsg::Initialize)? {
         Some(RndisReply::InitComplete {
             status: 0,
             major,
@@ -1291,10 +1303,7 @@ fn start_rndis(f: &CdcFunction, io: &mut Io, stop: &AtomicBool) -> Result<usize,
             return Ok(size);
         }
     }
-    if stop.load(Ordering::Acquire) {
-        return Err("stopped by you".into());
-    }
-    match exchange(f, io, RndisMsg::QueryPermanentAddress)? {
+    match exchange(f, io, stop, RndisMsg::QueryPermanentAddress)? {
         Some(RndisReply::QueryComplete {
             status: 0, info, ..
         }) if info.len() >= 6 => {
@@ -1302,7 +1311,7 @@ fn start_rndis(f: &CdcFunction, io: &mut Io, stop: &AtomicBool) -> Result<usize,
         }
         r => io.note(format!("RNDIS: no MAC address ({})", brief(&r))),
     }
-    match exchange(f, io, RndisMsg::QueryMaxFrameSize)? {
+    match exchange(f, io, stop, RndisMsg::QueryMaxFrameSize)? {
         Some(RndisReply::QueryComplete {
             status: 0, info, ..
         }) if info.len() >= 4 => io.status(format!(
@@ -1311,10 +1320,7 @@ fn start_rndis(f: &CdcFunction, io: &mut Io, stop: &AtomicBool) -> Result<usize,
         )),
         r => io.note(format!("RNDIS: no maximum frame size ({})", brief(&r))),
     }
-    if stop.load(Ordering::Acquire) {
-        return Err("stopped by you".into());
-    }
-    match exchange(f, io, RndisMsg::SetPacketFilter)? {
+    match exchange(f, io, stop, RndisMsg::SetPacketFilter)? {
         Some(RndisReply::SetComplete { status: 0, .. }) => io.status(
             "RNDIS: packet filter set, frames can flow (receive-only: nothing is sent to it)",
         ),
