@@ -51,6 +51,8 @@ pub struct FilesView {
 pub enum FileAction {
     Export(Vec<String>),
     Scan(Vec<String>),
+    /// Every file of this unit (the Scan with Defender button).
+    ScanUnit(u16),
 }
 
 /// At most this much of a file is shown in its detail view (the export has no limit).
@@ -73,6 +75,7 @@ impl FilesView {
 /// parents of other entries. Rebuilt when the listing or the volume changes.
 struct Index {
     key: (usize, usize, (u16, usize)),
+    built: std::time::Instant,
     children: HashMap<String, Vec<usize>>,
     implied: HashMap<String, BTreeSet<String>>,
 }
@@ -119,6 +122,7 @@ fn build(files: &[CapFile], vol: (u16, usize)) -> Index {
     }
     Index {
         key: (files.as_ptr() as usize, files.len(), vol),
+        built: std::time::Instant::now(),
         children,
         implied,
     }
@@ -319,17 +323,46 @@ pub fn tab(
         }
         x += bw + 8.0;
     }
+    // Defender only runs when you ask: this button scans every file of the stick shown.
+    if let Some((unit, _)) = v.volume {
+        let can = cap.live && !cap.sandbox && !cap.av_units_pending.contains(&unit);
+        let label = "Scan with Defender";
+        let tw = widgets::text_w(cx.ctx, label, monof(12.0));
+        let (c, _) = link(
+            ui,
+            p,
+            pos2(x0 + w - tw, y + 3.0),
+            label,
+            if can { T2 } else { T3 },
+            "scan-unit",
+        );
+        if c && can {
+            v.want = Some(FileAction::ScanUnit(unit));
+        }
+    }
     y += 34.0;
     let Some(vol) = v.volume else {
         return y - a.min.y;
     };
-    progress(cx, p, x0, w, &mut y, cap, id);
+    progress(cx, p, x0, w, &mut y, cap, id, vol.0);
 
     // ---- index for this volume
     let files: &[CapFile] = &cap.files;
     let key = (files.as_ptr() as usize, files.len(), vol);
-    if v.index.as_ref().is_none_or(|i| i.key != key) {
-        v.index = Some(build(files, vol));
+    // Rebuilt when the listing changes, but at most once a second while it streams in (a
+    // stick with millions of entries would otherwise rebuild every frame).
+    let stale = v.index.as_ref().is_none_or(|i| i.key != key);
+    let fresh_enough = v
+        .index
+        .as_ref()
+        .is_some_and(|i| i.key.2 == vol && i.built.elapsed() < std::time::Duration::from_secs(1));
+    if stale && !fresh_enough {
+        let mut ix = build(files, vol);
+        ix.key = key;
+        v.index = Some(ix);
+    } else if stale {
+        cx.ctx
+            .request_repaint_after(std::time::Duration::from_millis(1000));
     }
     // ---- a file opened: its detail view takes the rest of the tab, below the volumes
     if let Some(open) = v.open.clone() {
@@ -867,7 +900,17 @@ enum Row {
 }
 
 /// One line on how exports and hand-picked Defender scans of this device stand.
-fn progress(cx: &mut Cx, p: &Painter, x0: f32, w: f32, y: &mut f32, cap: &CaptureView, id: &str) {
+#[allow(clippy::too_many_arguments)]
+fn progress(
+    cx: &mut Cx,
+    p: &Painter,
+    x0: f32,
+    w: f32,
+    y: &mut f32,
+    cap: &CaptureView,
+    id: &str,
+    unit: u16,
+) {
     let mut parts: Vec<(String, egui::Color32)> = Vec::new();
     if let Some(s) = super::fileexport::summary(id) {
         let bytes = crate::win::human_bytes(s.bytes);
@@ -901,6 +944,34 @@ fn progress(cx: &mut Cx, p: &Painter, x0: f32, w: f32, y: &mut f32, cap: &Captur
                 VERM,
             ));
         }
+    }
+    if !cap.av_units_pending.is_empty() {
+        parts.push((
+            "Defender: copying out and scanning every file (read-only)…".into(),
+            T2,
+        ));
+    } else if let Some(d) = cap.av_done.get(&unit) {
+        let tail = if d.complete {
+            String::new()
+        } else {
+            format!(
+                ", {} not scanned",
+                d.not_copied.max(d.listed.saturating_sub(d.whole))
+            )
+        };
+        parts.push(if !d.ran {
+            (format!("Defender did not run: {}", d.why), AMBER)
+        } else if d.hits > 0 {
+            (
+                format!("Defender: {} found in {} files{tail}", d.hits, d.copied),
+                VERM,
+            )
+        } else {
+            (
+                format!("Defender: {} files scanned, nothing found{tail}", d.copied),
+                if d.complete { MINT } else { AMBER },
+            )
+        });
     }
     if !cap.av_pending.is_empty() {
         parts.push((

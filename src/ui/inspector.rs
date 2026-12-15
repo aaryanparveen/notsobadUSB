@@ -999,12 +999,16 @@ pub fn show(app: &mut App, ctx: &Context, ui: &mut Ui, r: Rect) {
         let (paths, export) = match act {
             super::files::FileAction::Export(p) => (p, true),
             super::files::FileAction::Scan(p) => (p, false),
+            super::files::FileAction::ScanUnit(u) => {
+                app.send_scan_unit(&id, u);
+                (Vec::new(), false)
+            }
         };
         let picked = vol.and_then(|vol| {
             let cap = app.model.device(&id).and_then(|d| d.capture.as_ref())?;
             Some(super::files::expand(cap, vol, &here, &paths))
         });
-        if let Some((items, skipped)) = picked {
+        if let Some((items, skipped)) = picked.filter(|_| !paths.is_empty()) {
             if items.is_empty() {
                 if let Some(c) = app.model.device_mut(&id).and_then(|d| d.capture.as_mut()) {
                     c.status = if skipped > 0 {

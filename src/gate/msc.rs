@@ -1051,9 +1051,9 @@ mod tests {
 }
 
 /// Most notes naming files whose Rock Ridge name differs from the name Windows shows.
-const MAX_ALT_NAME_NOTES: usize = 20;
+const MAX_ALT_NAME_NOTES: usize = 1000;
 /// Most INCOMPLETE lines per unit (the first reasons; the rest are counted).
-const MAX_INCOMPLETE_LINES: usize = 8;
+const MAX_INCOMPLETE_LINES: usize = 256;
 
 /// Lists an emulated CD (2048-byte blocks, or an ISO image on 512-byte media) under the names
 /// Windows shows: Joliet when the disc has it, else the primary ISO 9660 names (Windows ignores
@@ -1302,6 +1302,8 @@ pub enum ReadKind {
     Export,
     /// Defender scans it (no size limit; files of one unit are scanned together).
     Scan,
+    /// Defender scans every file of the unit (you pressed its button).
+    ScanUnit,
 }
 
 /// "READ|EXPORT <id> <unit> <volume> <path hex>" or "SCAN <unit> <volume> <path hex>".
@@ -1335,6 +1337,7 @@ pub fn parse_read(line: &str) -> Option<ReadRequest> {
         ["READ", id, u, v, h] => (ReadKind::Preview, *id, *u, *v, *h),
         ["EXPORT", id, u, v, h] => (ReadKind::Export, *id, *u, *v, *h),
         ["SCAN", u, v, h] => (ReadKind::Scan, "0000000000000000", *u, *v, *h),
+        ["SCANUNIT", u] => (ReadKind::ScanUnit, "0000000000000000", *u, "0", "2f"),
         _ => return None,
     };
     if id.len() != 16 || !id.bytes().all(|b| b.is_ascii_hexdigit()) {
@@ -1557,7 +1560,18 @@ fn serve_formats(m: Msc, out: &Out, stop: &AtomicBool, defender: bool) {
             Some(batch)
         });
         if let Some(batch) = next {
-            if batch[0].kind == ReadKind::Scan {
+            if batch[0].kind == ReadKind::ScanUnit {
+                let unit = batch[0].unit;
+                let mut d = Disk::new(m, (unit & 0xFF) as u8, out, stop);
+                if d.open().is_ok() {
+                    super::defender::scan_unit(&mut d, unit, out, stop);
+                } else {
+                    out.fields(
+                        "AVSKIP",
+                        &[unit.to_string(), "could not read the unit".into()],
+                    );
+                }
+            } else if batch[0].kind == ReadKind::Scan {
                 let unit = batch[0].unit;
                 let only: std::collections::HashSet<(usize, String)> =
                     batch.iter().map(|q| (q.volume, q.path.clone())).collect();
@@ -1745,6 +1759,8 @@ mod format_request_tests {
             ReadKind::Export
         );
         assert_eq!(parse_read("SCAN 0 0 5c61").unwrap().kind, ReadKind::Scan);
+        assert_eq!(parse_read("SCANUNIT 256").unwrap().kind, ReadKind::ScanUnit);
+        assert!(parse_read("SCANUNIT x").is_none());
         assert!(
             parse_read(&format!("READ {id} 0 0 5c6")).is_none(),
             "odd hex"
@@ -1866,9 +1882,9 @@ fn read_unit(
         return true;
     }
     let limits = Limits {
-        max_entries: 5_000,
-        max_depth: 16,
-        max_read_bytes: 64 << 20,
+        max_entries: 2_000_000,
+        max_depth: 64,
+        max_read_bytes: 16 << 30,
         // Times more than a day in the future are flagged as forged.
         now_unix: std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)

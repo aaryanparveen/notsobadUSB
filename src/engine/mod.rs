@@ -294,7 +294,7 @@ pub struct Stamped {
 
 /// How many capture lines may wait for the UI. Generous (a frame drains thousands), and with
 /// lines capped at 64 KiB by the reader, a bound on memory.
-pub const CAPTURE_QUEUE: usize = 8192;
+pub const CAPTURE_QUEUE: usize = 65_536;
 
 /// The sending side of the capture queue: helper-reader threads put each helper line on it as
 /// an `Event::Capture`, stamped. Never used from the UI thread (it drains the queue, so a full

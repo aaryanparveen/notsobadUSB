@@ -207,7 +207,7 @@ pub struct App {
 const MAX_CAPTURE_LINES_PER_FRAME: usize = 20_000;
 /// Longest helper line taken; a longer one is dropped and counted (a FILE or VMETA line is a
 /// few hundred bytes, a packet at most about 8 KiB).
-const MAX_HELPER_LINE: usize = 64 * 1024;
+const MAX_HELPER_LINE: usize = 1024 * 1024;
 /// The helper line kinds the app takes.
 const HELPER_KINDS: [&str; 27] = [
     "AVSEL",
@@ -744,6 +744,27 @@ impl App {
         }
     }
 
+    /// Defender scans every file of `unit` (its button): copied out read-only into the helper's
+    /// throwaway folder, scanned, deleted.
+    pub fn send_scan_unit(&mut self, device: &str, unit: u16) {
+        let r = self.helper_line(device, &format!("SCANUNIT {unit}\n"));
+        if let Some(c) = self
+            .model
+            .device_mut(device)
+            .and_then(|d| d.capture.as_mut())
+        {
+            match r {
+                Ok(()) => {
+                    c.av_requested = true;
+                    c.av_done.remove(&unit);
+                    c.av_skip.remove(&unit);
+                    c.av_units_pending.insert(unit);
+                }
+                Err(e) => c.status = format!("scan not started: {e}"),
+            }
+        }
+    }
+
     /// Defender scans these files whole (no size limit), in the helper's own throwaway folder.
     pub fn send_scan(&mut self, device: &str, items: &[ExportItem]) {
         for it in items {
@@ -858,10 +879,6 @@ impl App {
         };
         args.push(id.to_string());
         args.push(fingerprint.to_string());
-        let scan = cmd == "capture" && self.settings.defender_scan;
-        if scan {
-            args.push("scan".into());
-        }
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         let spawned = std::process::Command::new(exe)
             .args(&args)
@@ -872,10 +889,10 @@ impl App {
             .spawn();
         match spawned {
             Ok(mut child) => {
-                // A new capture starts from a clean view (an earlier one's files are gone). With
-                // a Defender scan asked for, every unit it lists must end up with a result.
+                // A new capture starts from a clean view (an earlier one's files are gone).
+                // Defender only scans when you press its button.
                 if let Some(d) = self.model.device_mut(id) {
-                    d.capture = scan.then(state::CaptureView::with_defender_scan);
+                    d.capture = None;
                 }
                 if cmd == "sandbox" {
                     say("MODE", "sandbox");

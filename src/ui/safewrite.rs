@@ -359,7 +359,10 @@ mod tests {
         assert!(d.sub("pick").is_err(), "a junction as a subfolder");
         assert!(Dir::open(&link).is_err(), "a junction as the chosen folder");
         assert!(Dir::open(&link.join("x")).is_err(), "through a junction");
-        assert!(std::fs::read_dir(&elsewhere).unwrap().next().is_none(), "nothing landed");
+        assert!(
+            std::fs::read_dir(&elsewhere).unwrap().next().is_none(),
+            "nothing landed"
+        );
         drop(d);
         let _ = std::fs::remove_dir(&link);
         let _ = std::fs::remove_dir_all(&root);

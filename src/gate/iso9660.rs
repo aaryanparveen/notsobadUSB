@@ -91,9 +91,9 @@ pub struct Limits {
 impl Default for Limits {
     fn default() -> Self {
         Limits {
-            max_entries: 5_000,
-            max_depth: 16,
-            max_read_bytes: 64 << 20,
+            max_entries: 2_000_000,
+            max_depth: 64,
+            max_read_bytes: 16 << 30,
         }
     }
 }
@@ -114,10 +114,10 @@ pub struct Listing {
 }
 
 /// Largest directory read (a real one with 5000 entries is well under 1 MiB).
-const MAX_DIR_BYTES: u32 = 2 << 20;
+const MAX_DIR_BYTES: u32 = 64 << 20;
 /// Volume descriptors looked at, from sector 16.
 const MAX_DESCRIPTORS: u64 = 64;
-const MAX_NOTES: usize = 32;
+const MAX_NOTES: usize = 1024;
 const MAX_PATH: usize = 1024;
 const MAX_NAME: usize = 255;
 
@@ -1285,7 +1285,13 @@ mod tests {
         }
         img.resize(60 * 2048, 0);
         img[16 * 2048 + 80..16 * 2048 + 88].copy_from_slice(&both32(60));
-        let (_, got, l) = scan(img, &Limits::default());
+        let (_, got, l) = scan(
+            img,
+            &Limits {
+                max_depth: 16,
+                ..Limits::default()
+            },
+        );
         assert_eq!(got.len(), 16);
         assert!(l.truncated);
         // Many files, few allowed.

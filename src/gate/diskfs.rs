@@ -48,9 +48,9 @@ pub struct Limits {
 impl Default for Limits {
     fn default() -> Self {
         Limits {
-            max_entries: 5000,
-            max_depth: 16,
-            max_read_bytes: 64 << 20,
+            max_entries: 2_000_000,
+            max_depth: 64,
+            max_read_bytes: 16 << 30,
             now_unix: None,
         }
     }
@@ -249,10 +249,10 @@ pub struct ExtractLimits {
 impl Default for ExtractLimits {
     fn default() -> Self {
         ExtractLimits {
-            max_file_bytes: 64 << 20,
-            max_total_bytes: 512 << 20,
-            max_files: 2000,
-            max_read_bytes: 640 << 20,
+            max_file_bytes: u64::MAX,
+            max_total_bytes: u64::MAX,
+            max_files: usize::MAX,
+            max_read_bytes: u64::MAX / 4,
         }
     }
 }
@@ -261,23 +261,33 @@ const PAGE_BYTES: u64 = 4096;
 const CACHE_BYTES: u64 = 4 << 20;
 const MAX_ONE_READ: u64 = 16 << 20;
 const MAX_READ_ERRORS: u32 = 32;
+#[cfg(not(test))]
+const MAX_NOTES: usize = 4096;
+/// Small in tests, so the cap itself can be reached and checked.
+#[cfg(test)]
 const MAX_NOTES: usize = 256;
 const HARD_MAX_DEPTH: usize = 64;
 const MAX_PARTS: usize = 128;
 const MAX_LOGICAL: usize = 64;
 const MAX_GPT_ENTRIES: u32 = 1024;
 const FAT_DIR_MAX: u64 = 2 << 20;
-const EXFAT_DIR_MAX: u64 = 4 << 20;
-const MAX_RUNS: usize = 4096;
+const EXFAT_DIR_MAX: u64 = 256 << 20;
+const MAX_RUNS: usize = 1 << 20;
 const MFT_WINDOW: u64 = 256 * 1024;
-const MAX_PARENT_FETCH: usize = 4096;
+const MAX_PARENT_FETCH: usize = 1 << 20;
 const NTFS_ROOT: u64 = 5;
 const NTFS_FIRST_USER: u64 = 24;
 const NTFS_EXTEND: u64 = 11;
+#[cfg(not(test))]
+const MAX_LINKS: usize = 1024;
+#[cfg(test)]
 const MAX_LINKS: usize = 64;
+#[cfg(not(test))]
+const MAX_STREAMS: usize = 1024;
+#[cfg(test)]
 const MAX_STREAMS: usize = 16;
-const MAX_DELETED: usize = 1000;
-const MAX_INDEX_NODES: usize = 4096;
+const MAX_DELETED: usize = 1_000_000;
+const MAX_INDEX_NODES: usize = 1 << 20;
 const MAX_INDEX_DEPTH: usize = 32;
 /// Cluster counts where FAT readers disagree on FAT12 vs FAT16 (generous around 4085..4087).
 const FAT12_BAND: std::ops::RangeInclusive<u64> = 4080..=4095;
@@ -7254,10 +7264,16 @@ mod tests {
         // README.TXT claims 4 GiB with a one-cluster chain.
         let readme = at(&img, &sfn("README.TXT"));
         put32(&mut img, readme + 28, u32::MAX);
+        // A 64 MiB per-file limit, to see it cut the 4 GiB claim (exports have none).
         let (f, got) = extract_with(
             &mut Mem::new(img, 512),
             Limits::default(),
-            ExtractLimits::default(),
+            ExtractLimits {
+                max_file_bytes: 64 << 20,
+                max_total_bytes: 512 << 20,
+                max_files: 2000,
+                max_read_bytes: 640 << 20,
+            },
             &two_files,
         );
         let mut photo = pattern(900, 2);

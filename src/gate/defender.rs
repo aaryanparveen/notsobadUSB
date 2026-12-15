@@ -23,7 +23,7 @@ use std::time::{Duration, Instant};
 /// Longest a Defender scan may take before it is killed and counted as not run.
 pub const SCAN_TIMEOUT: Duration = Duration::from_secs(10 * 60);
 /// Most of MpCmdRun's report kept (the rest is read and dropped).
-const MAX_REPORT_BYTES: u64 = 4 << 20;
+const MAX_REPORT_BYTES: u64 = 64 << 20;
 
 /// One detection: the file as the stick names it, and what Defender called it.
 #[derive(Debug, PartialEq, Eq)]
@@ -182,6 +182,21 @@ pub fn run_bounded(
     }
 }
 
+/// Free bytes on the drive holding `p`, for this process.
+fn free_bytes(p: &std::path::Path) -> Option<u64> {
+    let w = crate::win::wide(&p.to_string_lossy());
+    let mut avail = 0u64;
+    let ok = unsafe {
+        windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW(
+            w.as_ptr(),
+            &mut avail,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+        )
+    };
+    (ok != 0).then_some(avail)
+}
+
 fn random_hex() -> String {
     use windows_sys::Win32::Security::Cryptography::{
         BCRYPT_USE_SYSTEM_PREFERRED_RNG, BCryptGenRandom,
@@ -321,20 +336,17 @@ pub fn scan_files(
     let stop_seen = std::cell::Cell::new(false);
     {
         let limits = Limits::default();
-        // The automatic scan of a whole stick keeps its limits (it never copies a 2 TB disk by
-        // itself); files you chose are scanned whole, however big.
-        let x = if only.is_some() {
-            ExtractLimits {
-                max_file_bytes: u64::MAX,
-                max_total_bytes: u64::MAX,
-                max_files: usize::MAX,
-                max_read_bytes: u64::MAX / 4,
-            }
-        } else {
-            ExtractLimits {
-                max_total_bytes: 256 << 20,
-                ..ExtractLimits::default()
-            }
+        // You asked for it: files are copied whole, as many as there are. The one bound is the
+        // system drive the copies go to: they stop while it still has room (8 GiB or a tenth
+        // of what was free, whichever is more), and the result says so.
+        let room = free_bytes(&dir)
+            .map(|f| f.saturating_sub((8u64 << 30).max(f / 10)))
+            .unwrap_or(1 << 30);
+        let x = ExtractLimits {
+            max_file_bytes: u64::MAX,
+            max_total_bytes: room,
+            max_files: usize::MAX,
+            max_read_bytes: u64::MAX / 4,
         };
         let mut want = |e: &Entry| {
             if e.dir {

@@ -538,9 +538,9 @@ fn hexs(b: &[u8]) -> String {
 
 impl Out {
     /// One transfer: `PKT  t_us  dir(in|out)  endpoint  kind(ctrl|intr|bulk)  class  setup|-  length  data`.
-    /// Data is capped at 4 KiB per packet (the length field keeps the real size).
+    /// Data is kept up to 64 KiB per packet (the length field keeps the real size).
     pub fn pkt(&self, dir: &str, ep: u8, kind: &str, class: u8, setup: Option<&[u8]>, data: &[u8]) {
-        self.pkt_capped(dir, ep, kind, class, setup, data, 4096);
+        self.pkt_capped(dir, ep, kind, class, setup, data, 64 * 1024);
     }
 
     /// [`Out::pkt`] keeping at most `cap` bytes of the data (the length field keeps the real

@@ -11,9 +11,9 @@ use crate::diskfs::{self, Blocks, Found, Limits};
 /// The same bounds as the app's capture-driver reader.
 pub fn limits() -> Limits {
     Limits {
-        max_entries: 5_000,
-        max_depth: 16,
-        max_read_bytes: 64 << 20,
+        max_entries: 2_000_000,
+        max_depth: 64,
+        max_read_bytes: 16 << 30,
         // The VM's clock: times more than a day past it are flagged as forged.
         now_unix: std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)

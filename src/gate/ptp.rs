@@ -54,7 +54,7 @@ const DATASET_MAX: usize = 64 * 1024;
 const DRAIN_MAX: u64 = 16 << 20;
 const ANSWER_WAIT_MS: u64 = 30_000;
 const DATA_WAIT_MS: u64 = 5_000;
-const MAX_OBJECTS: usize = 5_000;
+const MAX_OBJECTS: usize = 2_000_000;
 const MAX_STORAGES: usize = 16;
 /// Folder levels followed when building a path.
 const PATH_DEPTH: usize = 32;

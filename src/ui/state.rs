@@ -65,7 +65,7 @@ pub struct Packet {
 
 /// Most data bytes kept per packet (the helper sends at most this much; a line claiming more
 /// is cut here).
-pub const MAX_PACKET_DATA: usize = 4096;
+pub const MAX_PACKET_DATA: usize = 64 * 1024;
 
 impl Packet {
     /// Parses the fields of a helper `PKT` line (after the kind).
@@ -178,28 +178,31 @@ fn unit_of_note(t: &str) -> Option<u16> {
 }
 
 /// Caps on what one capture keeps (the helper and the VM are not trusted to be brief).
-const MAX_DISKS: usize = 64;
-const MAX_VOLUMES: usize = 256;
-const MAX_GAPS: usize = 256;
-const MAX_VMETA: usize = 64;
-const MAX_FILES: usize = 20_000;
+/// Packets kept, and their data bytes (the oldest go first).
+const MAX_PACKETS: usize = 2_000_000;
+const MAX_PACKET_BYTES: usize = 2 << 30;
+const MAX_DISKS: usize = 256;
+const MAX_VOLUMES: usize = 1024;
+const MAX_GAPS: usize = 4096;
+const MAX_VMETA: usize = 1024;
+const MAX_FILES: usize = 2_000_000;
 /// Path bytes kept over all files.
-const MAX_FILE_BYTES: usize = 32 << 20;
+const MAX_FILE_BYTES: usize = 512 << 20;
 /// Longest path kept (longer ones are counted as not kept).
 const MAX_PATH_BYTES: usize = 8192;
 const MAX_FLAGS: usize = 32;
-const MAX_DISK_NOTES: usize = 200;
+const MAX_DISK_NOTES: usize = 10_000;
 const MAX_NOTE_CHARS: usize = 1000;
 const MAX_STATUS_CHARS: usize = 400;
-const MAX_ACTIVITY: usize = 300;
-const MAX_NET_LINES: usize = 2000;
+const MAX_ACTIVITY: usize = 10_000;
+const MAX_NET_LINES: usize = 200_000;
 const MAX_NET_CHARS: usize = 600;
-const MAX_NET_FLAGS: usize = 64;
-const MAX_SERIAL_BYTES: usize = 200_000;
-const MAX_TYPED_BYTES: usize = 80_000;
-const MAX_AV: usize = 1000;
-const MAX_AV_OK: usize = 20_000;
-const MAX_AV_UNITS: usize = 256;
+const MAX_NET_FLAGS: usize = 1024;
+const MAX_SERIAL_BYTES: usize = 64 << 20;
+const MAX_TYPED_BYTES: usize = 16 << 20;
+const MAX_AV: usize = 1_000_000;
+const MAX_AV_OK: usize = 2_000_000;
+const MAX_AV_UNITS: usize = 1024;
 /// Network signals the verdict looks at: always kept, however many others came first.
 const VERDICT_NET_FLAGS: [&str; 7] = [
     "route-hijack",
@@ -284,6 +287,10 @@ pub struct CaptureView {
     pub format_results: std::collections::BTreeMap<u16, FormatResult>,
     /// The Files tab's content preview of one file (read through the capture, nothing mounted).
     pub preview: Option<Preview>,
+    /// Every detection in `av`, to tell a repeat (a file scanned again) at once.
+    pub av_seen: std::collections::HashSet<(u16, usize, String, String)>,
+    /// Units whose whole-stick Defender scan was asked for and has not answered yet.
+    pub av_units_pending: std::collections::BTreeSet<u16>,
     /// Files sent to Defender by hand, not answered yet.
     pub av_pending: std::collections::BTreeSet<(u16, usize, String)>,
     /// Hand-picked scans done, per unit: (files scanned, detections, Defender ran).
@@ -610,9 +617,10 @@ impl CaptureView {
                             self.av_dropped += 1;
                         }
                         let hit = (u, v, p.to_string(), clean_name(t));
-                        if self.av.contains(&hit) {
+                        if self.av_seen.contains(&hit) {
                             // Scanned again by hand: already known.
                         } else if self.av.len() < MAX_AV {
+                            self.av_seen.insert(hit.clone());
                             self.av.push(hit);
                         } else {
                             self.av_dropped += 1;
@@ -639,6 +647,7 @@ impl CaptureView {
             "AVDONE" => {
                 self.av_requested = true;
                 if let Some((u, d)) = AvDone::parse(text) {
+                    self.av_units_pending.remove(&u);
                     if self.av_done.len() < MAX_AV_UNITS || self.av_done.contains_key(&u) {
                         self.av_done.insert(u, d);
                     }
@@ -728,6 +737,7 @@ impl CaptureView {
                 let mut f = text.splitn(2, '\t');
                 if let Some(u) = f.next().and_then(|x| x.parse::<u16>().ok()) {
                     self.av_pending.retain(|x| x.0 != u);
+                    self.av_units_pending.remove(&u);
                     if self.av_skip.len() < MAX_AV_UNITS || self.av_skip.contains_key(&u) {
                         let why = clean_text(f.next().unwrap_or(""), MAX_STATUS_CHARS);
                         self.av_skip.insert(u, why);
@@ -879,6 +889,7 @@ impl CaptureView {
                 // The helper exited.
                 self.live = false;
                 self.av_pending.clear();
+                self.av_units_pending.clear();
             }
             _ => {}
         }
@@ -1215,6 +1226,8 @@ pub struct Model {
     /// USB transfers seen by captures (newest last, at most 50 000), and how many ever.
     pub packets: VecDeque<Packet>,
     pub packets_total: u64,
+    /// Data bytes held in `packets`.
+    pub packet_bytes: usize,
     pub gate_polled: u64,
     /// Devices the user chose to keep blocked this session (the card collapses).
     pub gate_dismissed: BTreeSet<String>,
@@ -1290,6 +1303,7 @@ impl Model {
             gate_busy: false,
             packets: VecDeque::new(),
             packets_total: 0,
+            packet_bytes: 0,
             gate_polled: tick_ms(),
             gate_dismissed: BTreeSet::new(),
             gate_announced: BTreeSet::new(),
@@ -1818,10 +1832,16 @@ impl Model {
             Event::Capture { root, kind, text } if kind == "PKT" => {
                 self.packets_total += 1;
                 if let Some(p) = Packet::parse(self.packets_total, root, text) {
-                    if self.packets.len() >= 50_000 {
-                        self.packets.pop_front();
-                    }
+                    // Kept: two million packets or 2 GiB of their data, whichever comes first
+                    // (a device can send forever; the oldest go first).
+                    self.packet_bytes += p.data.len();
                     self.packets.push_back(p);
+                    while self.packets.len() > MAX_PACKETS || self.packet_bytes > MAX_PACKET_BYTES {
+                        match self.packets.pop_front() {
+                            Some(old) => self.packet_bytes -= old.data.len(),
+                            None => break,
+                        }
+                    }
                 }
             }
             Event::Capture { root, kind, text } => {

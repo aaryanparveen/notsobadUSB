@@ -232,6 +232,7 @@ pub fn show(app: &mut App, ctx: &Context, ui: &mut Ui, r: Rect) {
         let cl = Rect::from_min_size(pos2(x, y), vec2(w, 28.0));
         if widgets::button(&mut cx, ui, &p, cl, "Clear", None, Btn::Ghost, "pcap-clear").clicked() {
             app.model.packets.clear();
+            app.model.packet_bytes = 0;
             app.packet_cache = PacketCache::default();
             app.packet_sel = None;
         }
