@@ -8,13 +8,15 @@ use std::fs::File;
 use std::io::{BufWriter, Write};
 use std::os::fd::{AsRawFd, RawFd};
 use std::path::Path;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::mpsc::{sync_channel, RecvTimeoutError};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::mpsc::{RecvTimeoutError, sync_channel};
 use std::time::Duration;
 
 use crate::agent::{self, config, out, stopping};
-use crate::usbmon::{self, Hdr, SetupMemory, HDR_LEN, MON_IOCG_STATS, MON_IOCT_RING_SIZE, MON_IOCX_GET};
+use crate::usbmon::{
+    self, HDR_LEN, Hdr, MON_IOCG_STATS, MON_IOCT_RING_SIZE, MON_IOCX_GET, SetupMemory,
+};
 
 pub const PCAP_PATH: &str = "/tmp/usb.pcap";
 const NODE: &str = "/dev/usbmon0";
@@ -66,8 +68,11 @@ fn pcap_write(raw: &[u8; HDR_LEN], data: &[u8]) {
 
 pub fn start() {
     let node = Path::new(NODE);
-    if let Err(e) = crate::sys::ensure_node(node, Path::new("/sys/class/usbmon/usbmon0/dev"), false) {
-        out().error(&format!("usbmon: no {NODE}: {e} (is the usbmon module loaded?)"));
+    if let Err(e) = crate::sys::ensure_node(node, Path::new("/sys/class/usbmon/usbmon0/dev"), false)
+    {
+        out().error(&format!(
+            "usbmon: no {NODE}: {e} (is the usbmon module loaded?)"
+        ));
         return;
     }
     let f = match File::open(node) {
@@ -84,7 +89,11 @@ pub fn start() {
             let mut w = BufWriter::with_capacity(256 * 1024, pf);
             let h = usbmon::pcap_header(config().snaplen as u32);
             let _ = w.write_all(&h);
-            *PCAP.lock().unwrap_or_else(|p| p.into_inner()) = Some(Pcap { w, bytes: h.len() as u64, full: false });
+            *PCAP.lock().unwrap_or_else(|p| p.into_inner()) = Some(Pcap {
+                w,
+                bytes: h.len() as u64,
+                full: false,
+            });
         }
         Err(e) => out().error(&format!("usbmon: cannot create {PCAP_PATH}: {e}")),
     }
@@ -101,7 +110,11 @@ fn reader(f: File, tx: std::sync::mpsc::SyncSender<Item>) {
     let mut setups = SetupMemory::default();
     let mut errors = 0u32;
     loop {
-        let mut arg = MonGet { hdr: hdr.as_mut_ptr(), data: data.as_mut_ptr(), alloc: data.len() };
+        let mut arg = MonGet {
+            hdr: hdr.as_mut_ptr(),
+            data: data.as_mut_ptr(),
+            alloc: data.len(),
+        };
         // SAFETY: MON_IOCX_GET writes at most 48 header bytes and `alloc` data bytes into
         // buffers that live across the call.
         if let Err(e) = unsafe { crate::sys::ioctl_ptr(fd, MON_IOCX_GET, &mut arg) } {
@@ -114,25 +127,38 @@ fn reader(f: File, tx: std::sync::mpsc::SyncSender<Item>) {
             continue;
         }
         errors = 0;
-        let Some(h) = usbmon::parse_hdr(&hdr) else { continue };
-        let n = if h.flag_data == 0 { (h.len_cap as usize).min(data.len()) } else { 0 };
+        let Some(h) = usbmon::parse_hdr(&hdr) else {
+            continue;
+        };
+        let n = if h.flag_data == 0 {
+            (h.len_cap as usize).min(data.len())
+        } else {
+            0
+        };
         pcap_write(&hdr, &data[..n]);
         setups.remember(&h);
         let setup_c = setups.take(&h);
-        // The device's traffic only: vhci buses, root hub (address 1) left out.
-        if h.devnum <= 1 || !agent::is_vhci_bus(h.busnum) {
+        // The device's traffic only: vhci buses, the root hub (always address 1) left out.
+        // Address 0 stays: that is the device before SET_ADDRESS (its first descriptor read).
+        if h.devnum == 1 || !usbmon::is_shown(&h) || !agent::is_vhci_bus(h.busnum) {
             continue;
         }
-        let class_setup = if h.has_setup() { Some(h.setup) } else { setup_c };
+        let class_setup = if h.has_setup() {
+            Some(h.setup)
+        } else {
+            setup_c
+        };
         let class = agent::CLASSES
             .read()
             .map(|c| c.class_for(h.busnum, h.devnum, h.epnum, class_setup.as_ref()))
             .unwrap_or(0);
-        if usbmon::pkt_fields(&h, &[], class, setup_c).is_none() {
-            continue;
-        }
         let shown = n.min(usbmon::PKT_DATA_MAX);
-        let item = Item { hdr: h, data: data[..shown].to_vec(), class, setup: setup_c };
+        let item = Item {
+            hdr: h,
+            data: data[..shown].to_vec(),
+            class,
+            setup: setup_c,
+        };
         if tx.try_send(item).is_err() {
             PKT_DROPPED.fetch_add(1, Ordering::Relaxed);
         }
@@ -169,8 +195,13 @@ fn emitter(rx: std::sync::mpsc::Receiver<Item>, fd: RawFd) {
         }
         let mut stats = [0u32; 2];
         // SAFETY: MON_IOCG_STATS fills struct mon_bin_stats { u32 queued; u32 dropped }.
-        if unsafe { crate::sys::ioctl_ptr(fd, MON_IOCG_STATS, stats.as_mut_ptr()) }.is_ok() && stats[1] > 0 {
-            out().status(&format!("usbmon: the kernel ring lost {} event(s)", stats[1]));
+        if unsafe { crate::sys::ioctl_ptr(fd, MON_IOCG_STATS, stats.as_mut_ptr()) }.is_ok()
+            && stats[1] > 0
+        {
+            out().status(&format!(
+                "usbmon: the kernel ring lost {} event(s)",
+                stats[1]
+            ));
         }
     }
 }

@@ -91,10 +91,32 @@ fn is_other_button(code: u16) -> bool {
 /// The character a key types on a US layout, if it types one.
 pub fn printable(code: u16, shift: bool) -> Option<char> {
     const LETTERS: [(u16, char); 26] = [
-        (30, 'a'), (48, 'b'), (46, 'c'), (32, 'd'), (18, 'e'), (33, 'f'), (34, 'g'), (35, 'h'),
-        (23, 'i'), (36, 'j'), (37, 'k'), (38, 'l'), (50, 'm'), (49, 'n'), (24, 'o'), (25, 'p'),
-        (16, 'q'), (19, 'r'), (31, 's'), (20, 't'), (22, 'u'), (47, 'v'), (17, 'w'), (45, 'x'),
-        (21, 'y'), (44, 'z'),
+        (30, 'a'),
+        (48, 'b'),
+        (46, 'c'),
+        (32, 'd'),
+        (18, 'e'),
+        (33, 'f'),
+        (34, 'g'),
+        (35, 'h'),
+        (23, 'i'),
+        (36, 'j'),
+        (37, 'k'),
+        (38, 'l'),
+        (50, 'm'),
+        (49, 'n'),
+        (24, 'o'),
+        (25, 'p'),
+        (16, 'q'),
+        (19, 'r'),
+        (31, 's'),
+        (20, 't'),
+        (22, 'u'),
+        (47, 'v'),
+        (17, 'w'),
+        (45, 'x'),
+        (21, 'y'),
+        (44, 'z'),
     ];
     if let Some(&(_, c)) = LETTERS.iter().find(|(k, _)| *k == code) {
         return Some(if shift { c.to_ascii_uppercase() } else { c });
@@ -287,7 +309,11 @@ impl Keys {
 
     fn token(&mut self, code: u16) -> String {
         let shift = self.held(Mod::Shift);
-        let (ctrl, alt, win) = (self.held(Mod::Ctrl), self.held(Mod::Alt), self.held(Mod::Win));
+        let (ctrl, alt, win) = (
+            self.held(Mod::Ctrl),
+            self.held(Mod::Alt),
+            self.held(Mod::Win),
+        );
         if code == KEY_CAPSLOCK {
             self.caps = !self.caps;
         }
@@ -390,7 +416,11 @@ mod tests {
     use super::*;
 
     fn key(code: u16, value: i32) -> Event {
-        Event { typ: EV_KEY, code, value }
+        Event {
+            typ: EV_KEY,
+            code,
+            value,
+        }
     }
 
     fn tap(k: &mut Keys, code: u16) -> Option<String> {
@@ -405,11 +435,35 @@ mod tests {
         b.extend(encode_event(EV_SYN, 0, 0));
         b.extend([1, 2, 3]); // partial tail
         let e = parse_events(&b);
-        assert_eq!(e, vec![key(30, 1), Event { typ: 0, code: 0, value: 0 }]);
+        assert_eq!(
+            e,
+            vec![
+                key(30, 1),
+                Event {
+                    typ: 0,
+                    code: 0,
+                    value: 0
+                }
+            ]
+        );
         let led = led_events(true);
         let e = parse_events(&led);
-        assert_eq!(e[0], Event { typ: EV_LED, code: LED_CAPSL, value: 1 });
-        assert_eq!(e[1], Event { typ: EV_LED, code: LED_NUML, value: 1 });
+        assert_eq!(
+            e[0],
+            Event {
+                typ: EV_LED,
+                code: LED_CAPSL,
+                value: 1
+            }
+        );
+        assert_eq!(
+            e[1],
+            Event {
+                typ: EV_LED,
+                code: LED_NUML,
+                value: 1
+            }
+        );
         assert_eq!(e[2].typ, EV_SYN);
     }
 
@@ -484,7 +538,16 @@ mod tests {
         k.feed(&key(KEY_LEFTSHIFT, 0));
         tap(&mut k, KEY_CAPSLOCK);
         assert_eq!(tap(&mut k, 30).unwrap(), "a");
-        for (code, name) in [(115, "VOLUMEUP"), (140, "CALC"), (150, "WWW"), (155, "MAIL"), (217, "SEARCH"), (116, "POWER"), (142, "SLEEP"), (164, "PLAYPAUSE")] {
+        for (code, name) in [
+            (115, "VOLUMEUP"),
+            (140, "CALC"),
+            (150, "WWW"),
+            (155, "MAIL"),
+            (217, "SEARCH"),
+            (116, "POWER"),
+            (142, "SLEEP"),
+            (164, "PLAYPAUSE"),
+        ] {
             assert_eq!(tap(&mut k, code).unwrap(), name);
         }
         assert_eq!(tap(&mut k, 0x2FF).unwrap(), "KEYCODE_767");
@@ -503,7 +566,11 @@ mod tests {
         let mut m = Mouse::default();
         assert_eq!(m.take(), None);
         for (code, v) in [(0, 5), (1, -3), (0, 10)] {
-            assert!(m.feed(&Event { typ: EV_REL, code, value: v }));
+            assert!(m.feed(&Event {
+                typ: EV_REL,
+                code,
+                value: v
+            }));
         }
         assert!(m.feed(&key(0x110, 1)));
         assert!(m.feed(&key(0x110, 0)));
@@ -511,10 +578,22 @@ mod tests {
         assert!(!m.feed(&key(30, 1)));
         assert_eq!(m.take().unwrap(), "moved 15,-3, 2 click(s)");
         assert_eq!(m.take(), None);
-        m.feed(&Event { typ: EV_REL, code: 8, value: -1 });
+        m.feed(&Event {
+            typ: EV_REL,
+            code: 8,
+            value: -1,
+        });
         assert_eq!(m.take().unwrap(), "moved 0,0, wheel -1");
-        m.feed(&Event { typ: EV_REL, code: 0, value: i32::MAX });
-        m.feed(&Event { typ: EV_REL, code: 0, value: i32::MAX });
+        m.feed(&Event {
+            typ: EV_REL,
+            code: 0,
+            value: i32::MAX,
+        });
+        m.feed(&Event {
+            typ: EV_REL,
+            code: 0,
+            value: i32::MAX,
+        });
         assert!(m.take().unwrap().starts_with("moved 4294967294,0"));
     }
 }

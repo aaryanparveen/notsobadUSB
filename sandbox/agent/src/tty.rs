@@ -56,7 +56,8 @@ const VMIN: usize = 6;
 /// cfmakeraw + 115200 8N1, receiver on, modem lines ignored, no flow control.
 /// `vmin`/`vtime` as in termios(3): (1, 0) blocks for a byte; (0, 2) waits at most 200 ms.
 pub fn make_raw(t: &mut Termios, vmin: u8, vtime: u8) {
-    t.iflag &= !(IGNBRK | BRKINT | PARMRK | ISTRIP | INLCR | IGNCR | ICRNL | IXON | IXANY | IXOFF | INPCK);
+    t.iflag &=
+        !(IGNBRK | BRKINT | PARMRK | ISTRIP | INLCR | IGNCR | ICRNL | IXON | IXANY | IXOFF | INPCK);
     t.oflag &= !OPOST;
     t.lflag &= !(ECHO | ECHONL | ICANON | ISIG | IEXTEN);
     t.cflag &= !(CSIZE | PARENB | CSTOPB | CRTSCTS | CBAUD);
@@ -98,7 +99,9 @@ mod tests {
             cflag: 0o2275,
             lflag: 0o105073,
             line: 0,
-            cc: [3, 28, 127, 21, 4, 0, 1, 0, 17, 19, 26, 0, 18, 15, 23, 22, 0, 0, 0],
+            cc: [
+                3, 28, 127, 21, 4, 0, 1, 0, 17, 19, 26, 0, 18, 15, 23, 22, 0, 0, 0,
+            ],
         };
         make_raw(&mut t, 1, 0);
         assert_eq!(t.iflag & (ICRNL | IXON), 0);

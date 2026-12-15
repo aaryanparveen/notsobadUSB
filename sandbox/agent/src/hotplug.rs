@@ -28,11 +28,18 @@ struct Seen {
 
 /// Calls `on_new` for each entry of `dir` that passes `want`, sits below vhci_hcd and wasn't
 /// there (with the same real path) on the previous pass.
-fn scan(dir: &str, want: impl Fn(&str) -> bool, seen: &mut HashMap<String, String>, mut on_new: impl FnMut(String)) {
+fn scan(
+    dir: &str,
+    want: impl Fn(&str) -> bool,
+    seen: &mut HashMap<String, String>,
+    mut on_new: impl FnMut(String),
+) {
     let names = sysfs::list(dir);
     seen.retain(|n, _| names.contains(n));
     for n in names.into_iter().filter(|n| want(n)) {
-        let Some(real) = sysfs::real(format!("{dir}/{n}")) else { continue };
+        let Some(real) = sysfs::real(format!("{dir}/{n}")) else {
+            continue;
+        };
         if seen.get(&n) == Some(&real) {
             continue;
         }
@@ -48,23 +55,40 @@ pub fn start() {
     std::thread::spawn(|| {
         let mut s = Seen::default();
         loop {
-            scan("/sys/block", |n| n.starts_with("sd") || n.starts_with("sr"), &mut s.disks, |n| {
-                std::thread::spawn(move || storage::handle_disk(n));
-            });
-            scan("/sys/class/net", |n| n != "lo", &mut s.nets, |n| {
-                std::thread::spawn(move || net_capture(n));
-            });
-            scan("/sys/class/tty", |n| n.starts_with("ttyACM") || n.starts_with("ttyUSB"), &mut s.ttys, |n| {
-                std::thread::spawn(move || serial_reader(n));
-            });
+            scan(
+                "/sys/block",
+                |n| n.starts_with("sd") || n.starts_with("sr"),
+                &mut s.disks,
+                |n| {
+                    std::thread::spawn(move || storage::handle_disk(n));
+                },
+            );
+            scan(
+                "/sys/class/net",
+                |n| n != "lo",
+                &mut s.nets,
+                |n| {
+                    std::thread::spawn(move || net_capture(n));
+                },
+            );
+            scan(
+                "/sys/class/tty",
+                |n| n.starts_with("ttyACM") || n.starts_with("ttyUSB"),
+                &mut s.ttys,
+                |n| {
+                    std::thread::spawn(move || serial_reader(n));
+                },
+            );
             std::thread::sleep(Duration::from_millis(250));
         }
     });
-    std::thread::spawn(|| loop {
-        std::thread::sleep(Duration::from_millis(500));
-        let s = MOUSE.lock().unwrap_or_else(|p| p.into_inner()).take();
-        if let Some(s) = s {
-            out().emit("MOUSE", &[&s]);
+    std::thread::spawn(|| {
+        loop {
+            std::thread::sleep(Duration::from_millis(500));
+            let s = MOUSE.lock().unwrap_or_else(|p| p.into_inner()).take();
+            if let Some(s) = s {
+                out().emit("MOUSE", &[&s]);
+            }
         }
     });
 }
@@ -83,18 +107,25 @@ fn input_watcher() {
         if let Some(fd) = &ino {
             let mask = sys::IN_CREATE | sys::IN_ATTRIB;
             if !dev_watched {
-                dev_watched = sys::inotify_add_watch(fd.as_raw_fd(), Path::new("/dev"), mask).is_ok();
+                dev_watched =
+                    sys::inotify_add_watch(fd.as_raw_fd(), Path::new("/dev"), mask).is_ok();
             }
             if !input_watched {
-                input_watched = sys::inotify_add_watch(fd.as_raw_fd(), Path::new("/dev/input"), mask).is_ok();
+                input_watched =
+                    sys::inotify_add_watch(fd.as_raw_fd(), Path::new("/dev/input"), mask).is_ok();
             }
         }
-        scan("/sys/class/input", |n| n.starts_with("event"), &mut seen, |n| match grab(&n) {
-            Ok((f, label)) => {
-                std::thread::spawn(move || input_reader(n, f, label));
-            }
-            Err(why) => grab_failed(&n, &why),
-        });
+        scan(
+            "/sys/class/input",
+            |n| n.starts_with("event"),
+            &mut seen,
+            |n| match grab(&n) {
+                Ok((f, label)) => {
+                    std::thread::spawn(move || input_reader(n, f, label));
+                }
+                Err(why) => grab_failed(&n, &why),
+            },
+        );
         match ino.as_mut() {
             Some(f) if dev_watched || input_watched => {
                 if sys::poll_in(f.as_raw_fd(), 50).unwrap_or(false) {
@@ -111,7 +142,8 @@ fn input_watcher() {
 fn grab(name: &str) -> Result<(File, String), String> {
     let sys_dir = Path::new("/sys/class/input").join(name);
     let node = Path::new("/dev/input").join(name);
-    sys::ensure_node(&node, &sys_dir.join("dev"), false).map_err(|e| format!("no device node: {e}"))?;
+    sys::ensure_node(&node, &sys_dir.join("dev"), false)
+        .map_err(|e| format!("no device node: {e}"))?;
     // Read-write for NUDGE's LED writes; read-only still allows the grab.
     let f = OpenOptions::new()
         .read(true)
@@ -120,14 +152,18 @@ fn grab(name: &str) -> Result<(File, String), String> {
         .or_else(|_| File::open(&node))
         .map_err(|e| format!("cannot open {}: {e}", node.display()))?;
     sys::ioctl_int(f.as_raw_fd(), input::EVIOCGRAB, 1).map_err(|e| format!("EVIOCGRAB: {e}"))?;
-    let label = sysfs::read(sys_dir.join("device/name")).map(|s| tidy(&s, 80)).unwrap_or_default();
+    let label = sysfs::read(sys_dir.join("device/name"))
+        .map(|s| tidy(&s, 80))
+        .unwrap_or_default();
     Ok((f, label))
 }
 
 /// An input device we can't hold exclusively could type into the VM: detach the device.
 fn grab_failed(name: &str, why: &str) {
     if !Path::new("/sys/class/input").join(name).exists() {
-        out().status(&format!("input: {name} went away before it could be grabbed ({why})"));
+        out().status(&format!(
+            "input: {name} went away before it could be grabbed ({why})"
+        ));
         return;
     }
     out().status(&format!("input: {name}: {why}"));
@@ -136,9 +172,14 @@ fn grab_failed(name: &str, why: &str) {
 }
 
 fn input_reader(name: String, f: File, label: String) {
-    out().status(&format!("input: {name} \"{label}\" grabbed, its keys reach only the agent"));
+    out().status(&format!(
+        "input: {name} \"{label}\" grabbed, its keys reach only the agent"
+    ));
     if let Ok(c) = f.try_clone() {
-        GRABBED.lock().unwrap_or_else(|p| p.into_inner()).push((name.clone(), c));
+        GRABBED
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .push((name.clone(), c));
     }
     let mut f = f;
     let mut keys = Keys::default();
@@ -155,7 +196,12 @@ fn input_reader(name: String, f: File, label: String) {
             if let Some(t) = keys.feed(&ev) {
                 if window.elapsed() >= Duration::from_secs(1) {
                     if dropped > 0 {
-                        out().emit("RAW", &[&format!("{dropped} more keys in that second (too fast to show one by one)")]);
+                        out().emit(
+                            "RAW",
+                            &[&format!(
+                                "{dropped} more keys in that second (too fast to show one by one)"
+                            )],
+                        );
                     }
                     (window, shown, dropped) = (Instant::now(), 0, 0);
                 }
@@ -170,7 +216,10 @@ fn input_reader(name: String, f: File, label: String) {
             }
         }
     };
-    GRABBED.lock().unwrap_or_else(|p| p.into_inner()).retain(|(n, _)| n != &name);
+    GRABBED
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .retain(|(n, _)| n != &name);
     if !stopping() {
         out().status(&format!("input: {name} \"{label}\" gone ({why})"));
     }
@@ -190,7 +239,10 @@ pub fn nudge() {
         return;
     }
     let names: Vec<&str> = devs.iter().map(|(n, _)| n.as_str()).collect();
-    out().status(&format!("nudge: toggling Caps Lock and Num Lock on {}", names.join(",")));
+    out().status(&format!(
+        "nudge: toggling Caps Lock and Num Lock on {}",
+        names.join(",")
+    ));
     let mut failed = 0;
     for _ in 0..3 {
         for on in [true, false] {
@@ -204,7 +256,11 @@ pub fn nudge() {
     }
     out().status(&format!(
         "nudge: done, Caps Lock and Num Lock toggled 3 times{}",
-        if failed > 0 { format!(" ({failed} LED write(s) failed)") } else { String::new() }
+        if failed > 0 {
+            format!(" ({failed} LED write(s) failed)")
+        } else {
+            String::new()
+        }
     ));
 }
 
@@ -307,9 +363,16 @@ fn net_capture(name: String) {
             continue;
         }
         let s = net::summarize(frame);
-        let mut flags = vec![if addr_buf[10] == PACKET_OUTGOING { "out" } else { "in" }];
+        let mut flags = vec![if addr_buf[10] == PACKET_OUTGOING {
+            "out"
+        } else {
+            "in"
+        }];
         flags.extend(s.flags.iter().copied());
-        out().emit("NET", &[s.proto, &format!("{name}: {}", s.text), &flags.join(",")]);
+        out().emit(
+            "NET",
+            &[s.proto, &format!("{name}: {}", s.text), &flags.join(",")],
+        );
         out().emit("FRAME", &[&hex(&frame[..frame.len().min(2048)])]);
     };
     if !stopping() {
@@ -364,10 +427,16 @@ fn serial_reader(name: String) {
         }
     };
     let fd = f.as_raw_fd();
-    let setup = tty::set_raw(fd, 0, 2).and_then(|_| sys::set_blocking(fd)).and_then(|_| tty::raise_dtr_rts(fd));
+    let setup = tty::set_raw(fd, 0, 2)
+        .and_then(|_| sys::set_blocking(fd))
+        .and_then(|_| tty::raise_dtr_rts(fd));
     match setup {
-        Ok(()) => out().status(&format!("serial: {name} open at 115200 8N1, DTR/RTS raised, reading (nothing is written)")),
-        Err(e) => out().status(&format!("serial: {name} open, line setup incomplete ({e}), reading")),
+        Ok(()) => out().status(&format!(
+            "serial: {name} open at 115200 8N1, DTR/RTS raised, reading (nothing is written)"
+        )),
+        Err(e) => out().status(&format!(
+            "serial: {name} open, line setup incomplete ({e}), reading"
+        )),
     }
     let mut f = f;
     let mut buf = [0u8; 4096];
@@ -416,7 +485,9 @@ fn serial_reader(name: String) {
                 }
             }
             Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
-            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => std::thread::sleep(Duration::from_millis(50)),
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                std::thread::sleep(Duration::from_millis(50))
+            }
             Err(e) => {
                 flush(&mut pending);
                 break e.to_string();

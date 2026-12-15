@@ -18,9 +18,25 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const SERIAL: &str = "/dev/ttyS1";
 
 pub const MODULES: [&str; 19] = [
-    "vhci-hcd", "usbip-core", "usbmon", "usb-storage", "uas", "sd_mod", "usbhid", "hid-generic",
-    "cdc_ether", "rndis_host", "cdc_ncm", "cdc_acm", "usbserial", "ch341", "cp210x", "ftdi_sio",
-    "pl2303", "cdc_eem", "sr_mod",
+    "vhci-hcd",
+    "usbip-core",
+    "usbmon",
+    "usb-storage",
+    "uas",
+    "sd_mod",
+    "usbhid",
+    "hid-generic",
+    "cdc_ether",
+    "rndis_host",
+    "cdc_ncm",
+    "cdc_acm",
+    "usbserial",
+    "ch341",
+    "cp210x",
+    "ftdi_sio",
+    "pl2303",
+    "cdc_eem",
+    "sr_mod",
 ];
 
 #[derive(Clone, Debug)]
@@ -69,7 +85,10 @@ pub fn is_vhci_bus(bus: u16) -> bool {
 
 pub fn refresh_vhci_buses() {
     let mut buses = Vec::new();
-    for c in sysfs::list("/sys/devices/platform").iter().filter(|n| n.starts_with("vhci_hcd.")) {
+    for c in sysfs::list("/sys/devices/platform")
+        .iter()
+        .filter(|n| n.starts_with("vhci_hcd."))
+    {
         for n in sysfs::list(format!("/sys/devices/platform/{c}")) {
             if let Some(b) = sysfs::root_hub_bus(&n) {
                 buses.push(b);
@@ -94,14 +113,20 @@ fn parse_args(args: &[String]) -> Result<Config, String> {
             "--auto-attach" => c.auto_attach = true,
             "--stdout" => c.force_stdout = true,
             "--server" => {
-                c.server = val("--server")?.parse().map_err(|e| format!("--server: {e}"))?;
+                c.server = val("--server")?
+                    .parse()
+                    .map_err(|e| format!("--server: {e}"))?;
             }
             "--pcap-max-mb" => {
-                let mb: u64 = val("--pcap-max-mb")?.parse().map_err(|e| format!("--pcap-max-mb: {e}"))?;
+                let mb: u64 = val("--pcap-max-mb")?
+                    .parse()
+                    .map_err(|e| format!("--pcap-max-mb: {e}"))?;
                 c.pcap_max = mb.clamp(1, 1024) << 20;
             }
             "--pcap-snaplen" => {
-                let n: usize = val("--pcap-snaplen")?.parse().map_err(|e| format!("--pcap-snaplen: {e}"))?;
+                let n: usize = val("--pcap-snaplen")?
+                    .parse()
+                    .map_err(|e| format!("--pcap-snaplen: {e}"))?;
                 c.snaplen = n.clamp(64, 65536);
             }
             o => return Err(format!("unknown argument {o}")),
@@ -125,7 +150,10 @@ fn open_serial() -> std::io::Result<(File, File)> {
 
 fn mount_debugfs() {
     let mounted = std::fs::read_to_string("/proc/mounts")
-        .map(|m| m.lines().any(|l| l.split_whitespace().nth(1) == Some("/sys/kernel/debug")))
+        .map(|m| {
+            m.lines()
+                .any(|l| l.split_whitespace().nth(1) == Some("/sys/kernel/debug"))
+        })
         .unwrap_or(false);
     if mounted {
         return;
@@ -142,7 +170,14 @@ fn load_modules() {
             Ok(o) if o.status.success() => {}
             Ok(o) => {
                 let why = crate::proto::tidy(&String::from_utf8_lossy(&o.stderr), 200);
-                out().status(&format!("modprobe {m} failed: {}", if why.is_empty() { o.status.to_string() } else { why }));
+                out().status(&format!(
+                    "modprobe {m} failed: {}",
+                    if why.is_empty() {
+                        o.status.to_string()
+                    } else {
+                        why
+                    }
+                ));
                 failed.push(m);
             }
             Err(e) => {
@@ -155,7 +190,11 @@ fn load_modules() {
         "modules: {} of {} loaded{}",
         MODULES.len() - failed.len(),
         MODULES.len(),
-        if failed.is_empty() { String::new() } else { format!(", failed: {}", failed.join(" ")) }
+        if failed.is_empty() {
+            String::new()
+        } else {
+            format!(", failed: {}", failed.join(" "))
+        }
     ));
 }
 
@@ -181,10 +220,17 @@ fn kmsg_thread() {
         match f.read(&mut buf) {
             Ok(0) => std::thread::sleep(Duration::from_millis(100)),
             Ok(n) => {
-                let Some(t) = kmsg::filter(&String::from_utf8_lossy(&buf[..n])) else { continue };
+                let Some(t) = kmsg::filter(&String::from_utf8_lossy(&buf[..n])) else {
+                    continue;
+                };
                 if window.elapsed() >= Duration::from_secs(1) {
                     if dropped > 0 {
-                        out().emit("KMSG", &[&format!("({dropped} more kernel messages in that second not shown)")]);
+                        out().emit(
+                            "KMSG",
+                            &[&format!(
+                                "({dropped} more kernel messages in that second not shown)"
+                            )],
+                        );
                     }
                     (window, count, dropped) = (Instant::now(), 0, 0);
                 }
@@ -219,7 +265,11 @@ fn usb_poller() {
     }
 }
 
-fn command_loop(mut input: Box<dyn Read + Send>, from_serial: bool, attach_tx: std::sync::mpsc::Sender<()>) {
+fn command_loop(
+    mut input: Box<dyn Read + Send>,
+    from_serial: bool,
+    attach_tx: std::sync::mpsc::Sender<()>,
+) {
     let mut sp = LineSplitter::default();
     let mut buf = [0u8; 256];
     loop {
@@ -251,7 +301,10 @@ fn command_loop(mut input: Box<dyn Read + Send>, from_serial: bool, attach_tx: s
                     std::thread::spawn(hotplug::nudge);
                 }
                 Some(Command::Stop) => return,
-                Some(Command::Unknown(c)) => out().error(&format!("unknown command {}", crate::proto::escape(c.as_bytes()))),
+                Some(Command::Unknown(c)) => out().error(&format!(
+                    "unknown command {}",
+                    crate::proto::escape(c.as_bytes())
+                )),
             }
         }
     }
@@ -277,14 +330,17 @@ pub fn run(args: Vec<String>) -> i32 {
         Ok(c) => c,
         Err(e) => {
             eprintln!("nsbu-agent: {e}");
-            eprintln!("usage: nsbu-agent [--auto-attach] [--server IP:PORT] [--pcap-max-mb N] [--pcap-snaplen N] [--stdout]");
+            eprintln!(
+                "usage: nsbu-agent [--auto-attach] [--server IP:PORT] [--pcap-max-mb N] [--pcap-snaplen N] [--stdout]"
+            );
             return 2;
         }
     };
     let force_stdout = cfg.force_stdout;
     let _ = CONFIG.set(cfg);
     sys::ignore_sighup();
-    let (input, from_serial): (Box<dyn Read + Send>, bool) = match (!force_stdout).then(open_serial) {
+    let (input, from_serial): (Box<dyn Read + Send>, bool) = match (!force_stdout).then(open_serial)
+    {
         Some(Ok((r, w))) => {
             let _ = OUT.set(Out::new(Box::new(w)));
             (Box::new(r), true)
@@ -297,7 +353,10 @@ pub fn run(args: Vec<String>) -> i32 {
             (Box::new(std::io::stdin()), false)
         }
     };
-    out().status(&format!("agent {VERSION} starting (pid {})", std::process::id()));
+    out().status(&format!(
+        "agent {VERSION} starting (pid {})",
+        std::process::id()
+    ));
     std::thread::spawn(kmsg_thread);
     mount_debugfs();
     quiet_new_interfaces();
@@ -309,7 +368,11 @@ pub fn run(args: Vec<String>) -> i32 {
     } else {
         out().status(&format!(
             "vhci buses: {}",
-            buses.iter().map(u16::to_string).collect::<Vec<_>>().join(",")
+            buses
+                .iter()
+                .map(u16::to_string)
+                .collect::<Vec<_>>()
+                .join(",")
         ));
     }
     capture::start();

@@ -14,7 +14,11 @@ pub struct Summary {
 }
 
 fn sum(proto: &'static str, text: String) -> Summary {
-    Summary { proto, text, flags: Vec::new() }
+    Summary {
+        proto,
+        text,
+        flags: Vec::new(),
+    }
 }
 
 fn be16(b: &[u8], o: usize) -> u16 {
@@ -32,7 +36,11 @@ fn be32(b: &[u8], o: usize) -> u32 {
 }
 
 pub fn mac(b: &[u8]) -> String {
-    b.iter().take(6).map(|x| format!("{x:02x}")).collect::<Vec<_>>().join(":")
+    b.iter()
+        .take(6)
+        .map(|x| format!("{x:02x}"))
+        .collect::<Vec<_>>()
+        .join(":")
 }
 
 pub fn ip4(b: &[u8]) -> String {
@@ -62,7 +70,12 @@ pub fn ip6(b: &[u8]) -> String {
             i += 1;
         }
     }
-    let j = |s: &[u16]| s.iter().map(|x| format!("{x:x}")).collect::<Vec<_>>().join(":");
+    let j = |s: &[u16]| {
+        s.iter()
+            .map(|x| format!("{x:x}"))
+            .collect::<Vec<_>>()
+            .join(":")
+    };
     if best_l < 2 {
         j(&g)
     } else {
@@ -93,8 +106,14 @@ pub fn summarize(f: &[u8]) -> Summary {
         0x0806 => arp(p),
         0x0800 => ipv4(p),
         0x86DD => ipv6(p),
-        0x88CC => sum("LLDP", format!("{} > {} link layer discovery", mac(src), mac(dst))),
-        0x888E => sum("EAPOL", format!("{} > {} 802.1X authentication", mac(src), mac(dst))),
+        0x88CC => sum(
+            "LLDP",
+            format!("{} > {} link layer discovery", mac(src), mac(dst)),
+        ),
+        0x888E => sum(
+            "EAPOL",
+            format!("{} > {} 802.1X authentication", mac(src), mac(dst)),
+        ),
         t if t < 0x0600 => sum(
             "LLC",
             format!(
@@ -105,7 +124,15 @@ pub fn summarize(f: &[u8]) -> Summary {
                 p.get(1).copied().unwrap_or(0)
             ),
         ),
-        t => sum("ETH", format!("{} > {} ethertype 0x{t:04x}, {} bytes", mac(src), mac(dst), f.len())),
+        t => sum(
+            "ETH",
+            format!(
+                "{} > {} ethertype 0x{t:04x}, {} bytes",
+                mac(src),
+                mac(dst),
+                f.len()
+            ),
+        ),
     };
     if !vlan.is_empty() {
         s.text.insert_str(0, &vlan);
@@ -141,7 +168,11 @@ fn ipv4(b: &[u8]) -> Summary {
         return sum("IPv4", "malformed IPv4 header".into());
     }
     let total = usize::from(be16(b, 2));
-    let end = if total >= ihl { total.min(b.len()) } else { b.len() };
+    let end = if total >= ihl {
+        total.min(b.len())
+    } else {
+        b.len()
+    };
     let (src, dst) = (ip4(&b[12..16]), ip4(&b[16..20]));
     let proto = b[9];
     if be16(b, 6) & 0x1FFF != 0 {
@@ -152,13 +183,25 @@ fn ipv4(b: &[u8]) -> Summary {
         1 => icmp(p, &src, &dst),
         6 => tcp(p, &src, &dst),
         17 => udp(p, &src, &dst),
-        2 => sum("IGMP", format!("{src} > {dst} IGMP type 0x{:02x}", p.first().copied().unwrap_or(0))),
-        n => sum("IPv4", format!("{src} > {dst} protocol {n}, {} bytes", p.len())),
+        2 => sum(
+            "IGMP",
+            format!(
+                "{src} > {dst} IGMP type 0x{:02x}",
+                p.first().copied().unwrap_or(0)
+            ),
+        ),
+        n => sum(
+            "IPv4",
+            format!("{src} > {dst} protocol {n}, {} bytes", p.len()),
+        ),
     }
 }
 
 fn icmp(p: &[u8], src: &str, dst: &str) -> Summary {
-    let (t, c) = (p.first().copied().unwrap_or(0), p.get(1).copied().unwrap_or(0));
+    let (t, c) = (
+        p.first().copied().unwrap_or(0),
+        p.get(1).copied().unwrap_or(0),
+    );
     let what = match t {
         0 => "echo reply".to_string(),
         3 => format!("destination unreachable (code {c})"),
@@ -175,8 +218,20 @@ fn icmp(p: &[u8], src: &str, dst: &str) -> Summary {
 }
 
 fn tcp_flags(f: u8) -> String {
-    let names = [(0x02, "SYN"), (0x10, "ACK"), (0x01, "FIN"), (0x04, "RST"), (0x08, "PSH"), (0x20, "URG")];
-    names.iter().filter(|(b, _)| f & b != 0).map(|(_, n)| *n).collect::<Vec<_>>().join(",")
+    let names = [
+        (0x02, "SYN"),
+        (0x10, "ACK"),
+        (0x01, "FIN"),
+        (0x04, "RST"),
+        (0x08, "PSH"),
+        (0x20, "URG"),
+    ];
+    names
+        .iter()
+        .filter(|(b, _)| f & b != 0)
+        .map(|(_, n)| *n)
+        .collect::<Vec<_>>()
+        .join(",")
 }
 
 fn tcp(p: &[u8], src: &str, dst: &str) -> Summary {
@@ -188,13 +243,30 @@ fn tcp(p: &[u8], src: &str, dst: &str) -> Summary {
     let data = &p[doff..];
     let mut s = sum(
         "TCP",
-        format!("{src}:{sp} > {dst}:{dp} [{}] len {}", tcp_flags(p[13]), data.len()),
+        format!(
+            "{src}:{sp} > {dst}:{dp} [{}] len {}",
+            tcp_flags(p[13]),
+            data.len()
+        ),
     );
-    const HTTP: [&[u8]; 8] = [b"GET ", b"POST ", b"HEAD ", b"PUT ", b"CONNECT ", b"OPTIONS ", b"HTTP/1.", b"DELETE "];
+    const HTTP: [&[u8]; 8] = [
+        b"GET ",
+        b"POST ",
+        b"HEAD ",
+        b"PUT ",
+        b"CONNECT ",
+        b"OPTIONS ",
+        b"HTTP/1.",
+        b"DELETE ",
+    ];
     if HTTP.iter().any(|m| data.starts_with(m)) {
-        let line_end = data.iter().position(|&c| c == b'\r' || c == b'\n').unwrap_or(data.len());
+        let line_end = data
+            .iter()
+            .position(|&c| c == b'\r' || c == b'\n')
+            .unwrap_or(data.len());
         s.proto = "HTTP";
-        s.text.push_str(&format!(" | {}", text(&data[..line_end], 160)));
+        s.text
+            .push_str(&format!(" | {}", text(&data[..line_end], 160)));
         s.flags.push("http");
     }
     s
@@ -206,7 +278,11 @@ fn udp(p: &[u8], src: &str, dst: &str) -> Summary {
     }
     let (sp, dp) = (be16(p, 0), be16(p, 2));
     let ulen = usize::from(be16(p, 4));
-    let data = &p[8..if ulen >= 8 { ulen.min(p.len()) } else { p.len() }];
+    let data = &p[8..if ulen >= 8 {
+        ulen.min(p.len())
+    } else {
+        p.len()
+    }];
     let port = |n: u16| sp == n || dp == n;
     let head = format!("{src}:{sp} > {dst}:{dp}");
     if port(67) || port(68) {
@@ -230,11 +306,20 @@ fn udp(p: &[u8], src: &str, dst: &str) -> Summary {
         return s;
     }
     if port(1900) {
-        let end = data.iter().position(|&c| c == b'\r' || c == b'\n').unwrap_or(data.len());
+        let end = data
+            .iter()
+            .position(|&c| c == b'\r' || c == b'\n')
+            .unwrap_or(data.len());
         return sum("SSDP", format!("{head} {}", text(&data[..end], 120)));
     }
     if port(123) {
-        return sum("NTP", format!("{head} NTP mode {}", data.first().map(|b| b & 7).unwrap_or(0)));
+        return sum(
+            "NTP",
+            format!(
+                "{head} NTP mode {}",
+                data.first().map(|b| b & 7).unwrap_or(0)
+            ),
+        );
     }
     if port(546) || port(547) {
         return dhcp6(data, &head);
@@ -257,7 +342,11 @@ fn dhcp_type(t: u8) -> String {
 }
 
 fn ip_list(v: &[u8]) -> String {
-    v.chunks_exact(4).take(8).map(ip4).collect::<Vec<_>>().join(",")
+    v.chunks_exact(4)
+        .take(8)
+        .map(ip4)
+        .collect::<Vec<_>>()
+        .join(",")
 }
 
 /// RFC 3442 classless static routes (option 121, and Microsoft's 249).
@@ -271,8 +360,12 @@ fn routes(v: &[u8]) -> String {
             break;
         }
         let n = usize::from(width).div_ceil(8);
-        let Some(dest) = v.get(i + 1..i + 1 + n) else { break };
-        let Some(gw) = v.get(i + 1 + n..i + 5 + n) else { break };
+        let Some(dest) = v.get(i + 1..i + 1 + n) else {
+            break;
+        };
+        let Some(gw) = v.get(i + 1 + n..i + 5 + n) else {
+            break;
+        };
         let mut d = [0u8; 4];
         d[..n].copy_from_slice(dest);
         out.push(format!("{}/{width} via {}", ip4(&d), ip4(gw)));
@@ -283,7 +376,10 @@ fn routes(v: &[u8]) -> String {
 
 fn dhcp(d: &[u8], src_ip: &str) -> Summary {
     if d.len() < 240 || d[236..240] != [99, 130, 83, 99] {
-        return sum("DHCP", format!("BOOTP without DHCP options ({} bytes)", d.len()));
+        return sum(
+            "DHCP",
+            format!("BOOTP without DHCP options ({} bytes)", d.len()),
+        );
     }
     let op = d[0];
     let mut opts: Vec<(u8, &[u8])> = Vec::new();
@@ -298,7 +394,9 @@ fn dhcp(d: &[u8], src_ip: &str) -> Summary {
             break;
         }
         let Some(&l) = d.get(i + 1) else { break };
-        let Some(v) = d.get(i + 2..i + 2 + usize::from(l)) else { break };
+        let Some(v) = d.get(i + 2..i + 2 + usize::from(l)) else {
+            break;
+        };
         opts.push((code, v));
         i += 2 + usize::from(l);
     }
@@ -419,7 +517,10 @@ fn dns_name(msg: &[u8], mut off: usize) -> Option<(String, usize)> {
         }
         off += 1 + usize::from(l);
     }
-    Some((if name.is_empty() { ".".into() } else { name }, next.unwrap_or(off)))
+    Some((
+        if name.is_empty() { ".".into() } else { name },
+        next.unwrap_or(off),
+    ))
 }
 
 fn qtype(t: u16) -> String {
@@ -452,7 +553,9 @@ fn dns(d: &[u8]) -> (String, Vec<&'static str>) {
     let mut questions = Vec::new();
     let mut names = Vec::new();
     for _ in 0..qd.min(4) {
-        let Some((n, o)) = dns_name(d, off) else { break };
+        let Some((n, o)) = dns_name(d, off) else {
+            break;
+        };
         let t = be16(d, o);
         off = o + 4;
         questions.push(format!("{} {n}", qtype(t)));
@@ -461,18 +564,28 @@ fn dns(d: &[u8]) -> (String, Vec<&'static str>) {
     let mut t = format!(
         "{} {}",
         if response { "response" } else { "query" },
-        if questions.is_empty() { "(no question)".to_string() } else { questions.join(", ") }
+        if questions.is_empty() {
+            "(no question)".to_string()
+        } else {
+            questions.join(", ")
+        }
     );
     if response {
         let mut answers = Vec::new();
         for _ in 0..an.min(8) {
-            let Some((_, o)) = dns_name(d, off) else { break };
+            let Some((_, o)) = dns_name(d, off) else {
+                break;
+            };
             let (rt, rdlen) = (be16(d, o), usize::from(be16(d, o + 8)));
-            let Some(rdata) = d.get(o + 10..o + 10 + rdlen) else { break };
+            let Some(rdata) = d.get(o + 10..o + 10 + rdlen) else {
+                break;
+            };
             answers.push(match rt {
                 1 if rdlen == 4 => ip4(rdata),
                 28 if rdlen == 16 => ip6(rdata),
-                5 | 12 | 2 => dns_name(d, o + 10).map(|(n, _)| n).unwrap_or_else(|| "?".into()),
+                5 | 12 | 2 => dns_name(d, o + 10)
+                    .map(|(n, _)| n)
+                    .unwrap_or_else(|| "?".into()),
                 n => format!("{} ({} bytes)", qtype(n), rdlen),
             });
             off = o + 10 + rdlen;
@@ -487,8 +600,15 @@ fn dns(d: &[u8]) -> (String, Vec<&'static str>) {
             ));
         }
     }
-    let mut f = vec![if response { "dns-response" } else { "dns-query" }];
-    if names.iter().any(|n| n.to_ascii_lowercase().starts_with("wpad")) {
+    let mut f = vec![if response {
+        "dns-response"
+    } else {
+        "dns-query"
+    }];
+    if names
+        .iter()
+        .any(|n| n.to_ascii_lowercase().starts_with("wpad"))
+    {
         f.push("wpad");
     }
     (t, f)
@@ -512,7 +632,10 @@ fn ipv6(b: &[u8]) -> Summary {
         58 => icmp6(p, &src, &dst),
         17 => udp(p, &src, &dst),
         6 => tcp(p, &src, &dst),
-        n => sum("IPv6", format!("{src} > {dst} next header {n}, {} bytes", p.len())),
+        n => sum(
+            "IPv6",
+            format!("{src} > {dst} next header {n}, {} bytes", p.len()),
+        ),
     }
 }
 
@@ -522,8 +645,14 @@ fn icmp6(p: &[u8], src: &str, dst: &str) -> Summary {
     match t {
         133 => sum("ICMPv6", format!("{src} > {dst} router solicitation")),
         134 => ra(p, src),
-        135 => sum("ICMPv6", format!("{src} > {dst} neighbor solicitation who-has {}", target())),
-        136 => sum("ICMPv6", format!("{src} > {dst} neighbor advertisement {}", target())),
+        135 => sum(
+            "ICMPv6",
+            format!("{src} > {dst} neighbor solicitation who-has {}", target()),
+        ),
+        136 => sum(
+            "ICMPv6",
+            format!("{src} > {dst} neighbor advertisement {}", target()),
+        ),
         137 => {
             let mut s = sum("ICMPv6", format!("{src} > {dst} redirect to {}", target()));
             s.flags.push("redirect");
@@ -561,7 +690,7 @@ fn ra(p: &[u8], src: &str) -> Summary {
         }
         let Some(o) = p.get(off..off + ol) else { break };
         match ot {
-            1 => t.push_str(&format!(" from-mac {}", mac(&o[2..])) ),
+            1 => t.push_str(&format!(" from-mac {}", mac(&o[2..]))),
             3 if ol >= 32 => t.push_str(&format!(" prefix {}/{}", ip6(&o[16..32]), o[2])),
             5 if ol >= 8 => t.push_str(&format!(" mtu {}", be32(o, 4))),
             25 if ol >= 24 => {
@@ -650,7 +779,9 @@ pub fn dhcp_discover(mac: [u8; 6], xid: u32) -> Vec<u8> {
     b.extend([53, 1, 1]);
     b.extend([61, 7, 1]);
     b.extend(mac);
-    let wanted = [1u8, 3, 6, 12, 15, 28, 31, 33, 42, 44, 66, 67, 119, 121, 249, 252];
+    let wanted = [
+        1u8, 3, 6, 12, 15, 28, 31, 33, 42, 44, 66, 67, 119, 121, 249, 252,
+    ];
     b.push(55);
     b.push(wanted.len() as u8);
     b.extend(wanted);
@@ -694,14 +825,32 @@ mod tests {
     fn dhcp_offer_with_router_dns_routes_wpad() {
         let s = summarize(&offer());
         assert_eq!(s.proto, "DHCP");
-        assert!(s.text.starts_with("OFFER xid 4e534255 you 10.0.0.2 server 10.0.0.1"), "{}", s.text);
+        assert!(
+            s.text
+                .starts_with("OFFER xid 4e534255 you 10.0.0.2 server 10.0.0.1"),
+            "{}",
+            s.text
+        );
         assert!(s.text.contains("mask 255.255.255.0"));
         assert!(s.text.contains("router 10.0.0.1"));
         assert!(s.text.contains("dns 10.0.0.1,8.8.8.8"));
         assert!(s.text.contains("lease 3600s"));
-        assert!(s.text.contains("routes(121) 0.0.0.0/1 via 10.0.0.1, 128.0.0.0/1 via 10.0.0.1"), "{}", s.text);
+        assert!(
+            s.text
+                .contains("routes(121) 0.0.0.0/1 via 10.0.0.1, 128.0.0.0/1 via 10.0.0.1"),
+            "{}",
+            s.text
+        );
         assert!(s.text.contains("wpad http://10.0.0.1/wpad.dat"));
-        for f in ["dhcp", "dhcp-server", "router", "dns-server", "routes", "wpad", "broadcast"] {
+        for f in [
+            "dhcp",
+            "dhcp-server",
+            "router",
+            "dns-server",
+            "routes",
+            "wpad",
+            "broadcast",
+        ] {
             assert!(s.flags.contains(&f), "{f} in {:?}", s.flags);
         }
     }
@@ -738,11 +887,17 @@ mod tests {
         assert_eq!(s.text, "who-has 10.0.0.2 tell 10.0.0.1 (1a:2b:3c:4d:5e:6f)");
         assert_eq!(s.flags, vec!["arp", "broadcast"]);
         f[21] = 2;
-        assert_eq!(summarize(&f).text, "10.0.0.1 is-at 1a:2b:3c:4d:5e:6f (to 10.0.0.2)");
+        assert_eq!(
+            summarize(&f).text,
+            "10.0.0.1 is-at 1a:2b:3c:4d:5e:6f (to 10.0.0.2)"
+        );
         f[21] = 1;
         f[38..42].copy_from_slice(&[10, 0, 0, 1]);
         assert!(summarize(&f).text.starts_with("announce 10.0.0.1"));
-        assert_eq!(summarize(&f[..30]).text, "ARP (not Ethernet/IPv4, 16 bytes)");
+        assert_eq!(
+            summarize(&f[..30]).text,
+            "ARP (not Ethernet/IPv4, 16 bytes)"
+        );
     }
 
     fn dns_query(name: &str, qt: u16) -> Vec<u8> {
@@ -760,7 +915,15 @@ mod tests {
     #[test]
     fn dns_query_and_response() {
         let q = dns_query("wpad.lan", 1);
-        let f = udp_frame(DEV_MAC, FAKE_MAC, [10, 0, 0, 1], [10, 0, 0, 2], 40000, 53, &q);
+        let f = udp_frame(
+            DEV_MAC,
+            FAKE_MAC,
+            [10, 0, 0, 1],
+            [10, 0, 0, 2],
+            40000,
+            53,
+            &q,
+        );
         let s = summarize(&f);
         assert_eq!(s.proto, "DNS");
         assert_eq!(s.text, "10.0.0.1:40000 > 10.0.0.2:53 query A wpad.lan");
@@ -771,8 +934,19 @@ mod tests {
         r[3] = 0x80;
         r[7] = 1;
         r.extend([0xC0, 12, 0, 1, 0, 1, 0, 0, 0, 60, 0, 4, 10, 0, 0, 1]);
-        let f = udp_frame(DEV_MAC, FAKE_MAC, [10, 0, 0, 1], [10, 0, 0, 2], 53, 40000, &r);
-        assert_eq!(summarize(&f).text, "10.0.0.1:53 > 10.0.0.2:40000 response A wpad.lan = 10.0.0.1");
+        let f = udp_frame(
+            DEV_MAC,
+            FAKE_MAC,
+            [10, 0, 0, 1],
+            [10, 0, 0, 2],
+            53,
+            40000,
+            &r,
+        );
+        assert_eq!(
+            summarize(&f).text,
+            "10.0.0.1:53 > 10.0.0.2:40000 response A wpad.lan = 10.0.0.1"
+        );
         // A pointer loop or a name running off the end is not followed forever.
         let mut bad = vec![0x12, 0x34, 0x01, 0x00, 0, 1, 0, 0, 0, 0, 0, 0, 0xC0, 12];
         let f = udp_frame(DEV_MAC, FAKE_MAC, [10, 0, 0, 1], [10, 0, 0, 2], 1, 53, &bad);
@@ -787,7 +961,9 @@ mod tests {
     fn tcp_http_and_ipv6_ra() {
         let mut f = vec![0u8; 14];
         f[12] = 0x08;
-        let mut ip = vec![0x45, 0, 0, 0, 0, 0, 0x40, 0, 64, 6, 0, 0, 10, 0, 0, 2, 10, 0, 0, 1];
+        let mut ip = vec![
+            0x45, 0, 0, 0, 0, 0, 0x40, 0, 64, 6, 0, 0, 10, 0, 0, 2, 10, 0, 0, 1,
+        ];
         let mut tcp = vec![0u8; 20];
         tcp[0..2].copy_from_slice(&50000u16.to_be_bytes());
         tcp[2..4].copy_from_slice(&80u16.to_be_bytes());
@@ -800,11 +976,16 @@ mod tests {
         f.extend(tcp);
         let s = summarize(&f);
         assert_eq!(s.proto, "HTTP");
-        assert_eq!(s.text, "10.0.0.2:50000 > 10.0.0.1:80 [ACK,PSH] len 31 | GET /evil HTTP/1.1");
+        assert_eq!(
+            s.text,
+            "10.0.0.2:50000 > 10.0.0.1:80 [ACK,PSH] len 31 | GET /evil HTTP/1.1"
+        );
 
         // Router advertisement with a prefix and RDNSS.
         let mut ra = vec![134, 0, 0, 0, 64, 0x40, 0x07, 0x08, 0, 0, 0, 0, 0, 0, 0, 0];
-        let mut pi = vec![3, 4, 64, 0xC0, 0, 0, 0x0E, 0x10, 0, 0, 0x0E, 0x10, 0, 0, 0, 0];
+        let mut pi = vec![
+            3, 4, 64, 0xC0, 0, 0, 0x0E, 0x10, 0, 0, 0x0E, 0x10, 0, 0, 0, 0,
+        ];
         pi.extend([0x20, 0x01, 0x0d, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
         ra.extend(pi);
         let mut rdnss = vec![25, 3, 0, 0, 0, 0, 0x0E, 0x10];
@@ -847,7 +1028,10 @@ mod tests {
         f.extend(vec![0x60; 200]);
         let _ = summarize(&f);
         assert_eq!(ip6(&[0; 16]), "::");
-        assert_eq!(ip6(&[0x20, 1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 1]), "2001:0:0:1::1");
+        assert_eq!(
+            ip6(&[0x20, 1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 1]),
+            "2001:0:0:1::1"
+        );
         assert_eq!(routes(&[33, 1, 2]), "bad width 33");
         assert_eq!(routes(&[24, 10, 0]), "");
     }

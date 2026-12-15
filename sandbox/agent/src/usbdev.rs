@@ -65,7 +65,9 @@ impl Tree for SysTree {
 }
 
 fn hex8(t: &dyn Tree, dir: &str, attr: &str) -> u8 {
-    t.attr(dir, attr).and_then(|v| u32::from_str_radix(&v, 16).ok()).unwrap_or(0) as u8
+    t.attr(dir, attr)
+        .and_then(|v| u32::from_str_radix(&v, 16).ok())
+        .unwrap_or(0) as u8
 }
 
 /// Reads every device and interface below `root` that is on one of `buses` (root hubs skipped).
@@ -79,23 +81,34 @@ pub fn snapshot_of(t: &dyn Tree, buses: &[u16]) -> Snapshot {
     // Devices first, so interfaces can name their device's IDs.
     let mut ids: HashMap<String, (String, u16, u8)> = HashMap::new();
     for name in names.iter().filter(|n| !n.contains(':')) {
-        let Some(bus) = sysfs::entry_bus(name) else { continue };
+        let Some(bus) = sysfs::entry_bus(name) else {
+            continue;
+        };
         if !buses.contains(&bus) {
             continue;
         }
         let d = name.as_str();
         let vid_pid = format!(
             "{}:{}",
-            t.attr(d, "idVendor").map(|v| tidy(&v, 4)).unwrap_or_else(|| "????".into()),
-            t.attr(d, "idProduct").map(|v| tidy(&v, 4)).unwrap_or_else(|| "????".into())
+            t.attr(d, "idVendor")
+                .map(|v| tidy(&v, 4))
+                .unwrap_or_else(|| "????".into()),
+            t.attr(d, "idProduct")
+                .map(|v| tidy(&v, 4))
+                .unwrap_or_else(|| "????".into())
         );
-        let devnum = t.attr(d, "devnum").and_then(|v| v.parse::<u8>().ok()).unwrap_or(0);
+        let devnum = t
+            .attr(d, "devnum")
+            .and_then(|v| v.parse::<u8>().ok())
+            .unwrap_or(0);
         let mut desc = format!(
             "{vid_pid} class {:02x}/{:02x}/{:02x} speed {}M dev {devnum}",
             hex8(t, d, "bDeviceClass"),
             hex8(t, d, "bDeviceSubClass"),
             hex8(t, d, "bDeviceProtocol"),
-            t.attr(d, "speed").map(|v| tidy(&v, 8)).unwrap_or_else(|| "?".into()),
+            t.attr(d, "speed")
+                .map(|v| tidy(&v, 8))
+                .unwrap_or_else(|| "?".into()),
         );
         for attr in ["manufacturer", "product", "serial"] {
             if let Some(v) = t.attr(d, attr) {
@@ -110,14 +123,19 @@ pub fn snapshot_of(t: &dyn Tree, buses: &[u16]) -> Snapshot {
     }
     for name in names.iter().filter(|n| n.contains(':')) {
         let parent = name.split(':').next().unwrap_or("");
-        let Some((vid_pid, bus, devnum)) = ids.get(parent).cloned() else { continue };
+        let Some((vid_pid, bus, devnum)) = ids.get(parent).cloned() else {
+            continue;
+        };
         let d = name.as_str();
         let ifnum = hex8(t, d, "bInterfaceNumber");
         let class = hex8(t, d, "bInterfaceClass");
         let eps: Vec<u8> = t
             .list(d)
             .iter()
-            .filter_map(|e| e.strip_prefix("ep_").and_then(|h| u8::from_str_radix(h, 16).ok()))
+            .filter_map(|e| {
+                e.strip_prefix("ep_")
+                    .and_then(|h| u8::from_str_radix(h, 16).ok())
+            })
             .collect();
         for &ep in &eps {
             s.classes.ep.insert((bus, devnum, ep), class);
@@ -127,11 +145,16 @@ pub fn snapshot_of(t: &dyn Tree, buses: &[u16]) -> Snapshot {
             "{vid_pid} iface {ifnum} class {class:02x}/{:02x}/{:02x} driver {} eps {}",
             hex8(t, d, "bInterfaceSubClass"),
             hex8(t, d, "bInterfaceProtocol"),
-            t.driver(d).map(|v| tidy(&v, 32)).unwrap_or_else(|| "none".into()),
+            t.driver(d)
+                .map(|v| tidy(&v, 32))
+                .unwrap_or_else(|| "none".into()),
             if eps.is_empty() {
                 "-".to_string()
             } else {
-                eps.iter().map(|e| format!("{e:02x}")).collect::<Vec<_>>().join(",")
+                eps.iter()
+                    .map(|e| format!("{e:02x}"))
+                    .collect::<Vec<_>>()
+                    .join(",")
             }
         );
         s.entries.insert(name.clone(), desc);
@@ -177,7 +200,11 @@ mod tests {
                 .0
                 .keys()
                 .filter_map(|k| {
-                    let rest = if dir.is_empty() { Some(k.as_str()) } else { k.strip_prefix(&format!("{dir}/")) }?;
+                    let rest = if dir.is_empty() {
+                        Some(k.as_str())
+                    } else {
+                        k.strip_prefix(&format!("{dir}/"))
+                    }?;
                     Some(rest.split('/').next()?.to_string())
                 })
                 .collect();
@@ -185,7 +212,9 @@ mod tests {
             v
         }
         fn attr(&self, dir: &str, name: &str) -> Option<String> {
-            self.0.get(&format!("{dir}/{name}")).map(|s| s.trim().to_string())
+            self.0
+                .get(&format!("{dir}/{name}"))
+                .map(|s| s.trim().to_string())
         }
         fn driver(&self, dir: &str) -> Option<String> {
             self.1.get(dir).cloned()
@@ -197,10 +226,23 @@ mod tests {
         let mut t = Mem::default();
         // Root hub, a device on the vhci bus 3 with a HID interface, and a device on bus 1.
         t.put("usb3", "idVendor", "1d6b");
-        for (a, v) in [("idVendor", "0483"), ("idProduct", "5740"), ("devnum", "2"), ("bDeviceClass", "00"), ("speed", "12"), ("product", "Flipper\u{7} Zero\n"), ("bConfigurationValue", "1")] {
+        for (a, v) in [
+            ("idVendor", "0483"),
+            ("idProduct", "5740"),
+            ("devnum", "2"),
+            ("bDeviceClass", "00"),
+            ("speed", "12"),
+            ("product", "Flipper\u{7} Zero\n"),
+            ("bConfigurationValue", "1"),
+        ] {
             t.put("3-1", a, v);
         }
-        for (a, v) in [("bInterfaceNumber", "00"), ("bInterfaceClass", "03"), ("bInterfaceSubClass", "01"), ("bInterfaceProtocol", "01")] {
+        for (a, v) in [
+            ("bInterfaceNumber", "00"),
+            ("bInterfaceClass", "03"),
+            ("bInterfaceSubClass", "01"),
+            ("bInterfaceProtocol", "01"),
+        ] {
             t.put("3-1:1.0", a, v);
         }
         t.put("3-1:1.0/ep_81", "bEndpointAddress", "81");
@@ -212,7 +254,10 @@ mod tests {
             s1.entries["3-1"],
             "0483:5740 class 00/00/00 speed 12M dev 2 product \"Flipper Zero\" config 1"
         );
-        assert_eq!(s1.entries["3-1:1.0"], "0483:5740 iface 0 class 03/01/01 driver none eps 81");
+        assert_eq!(
+            s1.entries["3-1:1.0"],
+            "0483:5740 iface 0 class 03/01/01 driver none eps 81"
+        );
         assert_eq!(s1.classes.class_for(3, 2, 0x81, None), 3);
         assert_eq!(s1.classes.class_for(3, 2, 0x02, None), 0);
         let set_idle = [0x21, 0x0A, 0, 0, 0, 0, 0, 0];
@@ -238,7 +283,10 @@ mod tests {
         let ch = diff(&s2.entries, &s3.entries);
         assert_eq!(ch.len(), 2, "{ch:?}");
         assert!(ch.iter().any(|l| l.starts_with("usb change 3-1 0483:5741")));
-        assert!(ch.iter().any(|l| l.starts_with("usb change 3-1:1.0 0483:5741 iface 0 class 08")));
+        assert!(
+            ch.iter()
+                .any(|l| l.starts_with("usb change 3-1:1.0 0483:5741 iface 0 class 08"))
+        );
         let gone = diff(&s3.entries, &empty);
         assert_eq!(gone.len(), 2);
         assert!(gone.iter().all(|l| l.starts_with("usb remove ")));

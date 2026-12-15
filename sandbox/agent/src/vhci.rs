@@ -44,7 +44,10 @@ pub fn parse_status(text: &str) -> Vec<Port> {
                 port: f.get(1)?.parse().ok()?,
                 sta: f.get(2)?.parse().ok()?,
                 spd: f.get(3).and_then(|s| s.parse().ok()).unwrap_or(0),
-                devid: f.get(4).and_then(|s| u32::from_str_radix(s, 16).ok()).unwrap_or(0),
+                devid: f
+                    .get(4)
+                    .and_then(|s| u32::from_str_radix(s, 16).ok())
+                    .unwrap_or(0),
                 sockfd: f.get(5).and_then(|s| s.parse().ok()).unwrap_or(0),
                 busid: f.get(6).unwrap_or(&"").to_string(),
             })
@@ -154,14 +157,27 @@ hs  zz 004\n";
     #[test]
     fn not_ready_controller_and_file_names() {
         // status_show_not_ready prints a longer sockfd column; still parsed.
-        let p = parse_status("hub port sta spd dev      sockfd local_busid\nhs  0016 001 000 00000000 0000000000000000 0-0\n");
+        let p = parse_status(
+            "hub port sta spd dev      sockfd local_busid\nhs  0016 001 000 00000000 0000000000000000 0-0\n",
+        );
         assert_eq!(p[0].port, 16);
         assert_eq!(p[0].sta, 1);
-        let names: Vec<String> = ["attach", "status.10", "status", "status.2", "statusx", "status.1", "detach"]
-            .iter()
-            .map(|s| s.to_string())
-            .collect();
-        assert_eq!(status_files(&names), vec!["status", "status.1", "status.2", "status.10"]);
+        let names: Vec<String> = [
+            "attach",
+            "status.10",
+            "status",
+            "status.2",
+            "statusx",
+            "status.1",
+            "detach",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+        assert_eq!(
+            status_files(&names),
+            vec!["status", "status.1", "status.2", "status.10"]
+        );
         assert_eq!(attach_line(1, 5, (1 << 16) | 2, 3), "1 5 65538 3");
     }
 }

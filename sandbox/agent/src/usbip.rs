@@ -137,7 +137,9 @@ fn read_common<R: Read>(r: &mut R, code: u16) -> Result<u32, String> {
     let h = read_exact(r, 8, "header")?;
     let got = be16(&h, 2);
     if got != code {
-        return Err(format!("unexpected reply code {got:#06x} (want {code:#06x})"));
+        return Err(format!(
+            "unexpected reply code {got:#06x} (want {code:#06x})"
+        ));
     }
     Ok(be32(&h, 4))
 }
@@ -156,7 +158,11 @@ pub fn read_devlist<R: Read>(r: &mut R) -> Result<Vec<UsbDevice>, String> {
     for i in 0..n {
         let b = read_exact(r, DEVICE_LEN, &format!("device {i}"))?;
         let mut d = parse_device(&b).ok_or("short device record")?;
-        let ifs = read_exact(r, 4 * d.num_interfaces as usize, &format!("interfaces of device {i}"))?;
+        let ifs = read_exact(
+            r,
+            4 * d.num_interfaces as usize,
+            &format!("interfaces of device {i}"),
+        )?;
         d.interfaces = ifs.chunks_exact(4).map(|c| (c[0], c[1], c[2])).collect();
         out.push(d);
     }
@@ -192,7 +198,8 @@ fn connect(addr: SocketAddr) -> Result<TcpStream, String> {
 /// Asks the host what it exports.
 pub fn devlist(addr: SocketAddr) -> Result<Vec<UsbDevice>, String> {
     let mut s = connect(addr)?;
-    s.write_all(&req_devlist()).map_err(|e| format!("send DEVLIST: {e}"))?;
+    s.write_all(&req_devlist())
+        .map_err(|e| format!("send DEVLIST: {e}"))?;
     read_devlist(&mut s)
 }
 
@@ -212,7 +219,15 @@ pub fn import(addr: SocketAddr, busid: &str) -> Result<(TcpStream, UsbDevice), S
 pub mod tests {
     use super::*;
 
-    pub fn device_bytes(busid: &str, busnum: u32, devnum: u32, speed: u32, vid: u16, pid: u16, nif: u8) -> Vec<u8> {
+    pub fn device_bytes(
+        busid: &str,
+        busnum: u32,
+        devnum: u32,
+        speed: u32,
+        vid: u16,
+        pid: u16,
+        nif: u8,
+    ) -> Vec<u8> {
         let mut b = vec![0u8; DEVICE_LEN];
         let path = format!("/devices/usb{busnum}/{busid}");
         b[..path.len()].copy_from_slice(path.as_bytes());
@@ -276,13 +291,25 @@ pub mod tests {
         }
         let mut bad = r.clone();
         bad[3] = 0x03;
-        assert!(read_devlist(&mut &bad[..]).unwrap_err().contains("reply code"));
+        assert!(
+            read_devlist(&mut &bad[..])
+                .unwrap_err()
+                .contains("reply code")
+        );
         let mut refused = r.clone();
         refused[7] = 1;
-        assert!(read_devlist(&mut &refused[..]).unwrap_err().contains("status 1"));
+        assert!(
+            read_devlist(&mut &refused[..])
+                .unwrap_err()
+                .contains("status 1")
+        );
         let mut huge = r.clone();
         huge[8..12].copy_from_slice(&100_000u32.to_be_bytes());
-        assert!(read_devlist(&mut &huge[..]).unwrap_err().contains("implausible"));
+        assert!(
+            read_devlist(&mut &huge[..])
+                .unwrap_err()
+                .contains("implausible")
+        );
         let empty = [0x01, 0x11, 0x00, 0x05, 0, 0, 0, 0, 0, 0, 0, 0];
         assert_eq!(read_devlist(&mut &empty[..]).unwrap(), vec![]);
     }
@@ -296,7 +323,11 @@ pub mod tests {
         assert_eq!(d.devid(), 0x0001_0007);
         assert_eq!(d.speed, 2);
         for cut in 0..r.len() {
-            assert!(read_import(&mut &r[..cut]).unwrap_err().contains("truncated"));
+            assert!(
+                read_import(&mut &r[..cut])
+                    .unwrap_err()
+                    .contains("truncated")
+            );
         }
         let busy = [0x01, 0x11, 0x00, 0x03, 0, 0, 0, 2];
         assert!(read_import(&mut &busy[..]).unwrap_err().contains("busy"));

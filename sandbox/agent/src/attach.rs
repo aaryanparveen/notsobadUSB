@@ -4,9 +4,9 @@
 
 use std::io::Write;
 use std::os::fd::AsRawFd;
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{RecvTimeoutError, Sender};
-use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use crate::agent::{config, out, stopping};
@@ -57,7 +57,9 @@ pub fn start() -> Sender<()> {
 
 /// Drops entries whose vhci port went free. True when nothing is attached any more.
 fn check_ports() -> bool {
-    let Ok(ports) = vhci::read_ports() else { return false };
+    let Ok(ports) = vhci::read_ports() else {
+        return false;
+    };
     let mut a = attached();
     a.retain(|x| {
         let still = ports.iter().any(|p| p.port == x.port && p.sta != vhci::ST_FREE);
@@ -123,7 +125,11 @@ fn attach_all(explicit: bool, last_error: &mut Instant) {
             d.class,
             d.subclass,
             d.protocol,
-            if ifs.is_empty() { "-".into() } else { ifs.join(",") }
+            if ifs.is_empty() {
+                "-".into()
+            } else {
+                ifs.join(",")
+            }
         ));
         let _g = BUSY.lock().unwrap_or_else(|p| p.into_inner());
         if stopping() {
@@ -133,7 +139,12 @@ fn attach_all(explicit: bool, last_error: &mut Instant) {
             Ok((a, speed)) => {
                 out().emit(
                     "ATTACHED",
-                    &[&a.busid, &a.vid_pid, usbip::speed_name(speed), &a.port.to_string()],
+                    &[
+                        &a.busid,
+                        &a.vid_pid,
+                        usbip::speed_name(speed),
+                        &a.port.to_string(),
+                    ],
                 );
                 attached().push(a);
             }
@@ -153,7 +164,14 @@ fn attach_one(busid: &str) -> Result<(Attached, u32), String> {
     for _ in 0..16 {
         let ports = vhci::read_ports().map_err(|e| e.to_string())?;
         let port = vhci::pick_free(&ports, hub, &tried).ok_or_else(|| {
-            format!("no free vhci port on the {} hub", if hub == vhci::Hub::Super { "super-speed" } else { "high-speed" })
+            format!(
+                "no free vhci port on the {} hub",
+                if hub == vhci::Hub::Super {
+                    "super-speed"
+                } else {
+                    "high-speed"
+                }
+            )
         })?;
         let line = vhci::attach_line(port, fd, dev.devid(), dev.speed);
         let r = std::fs::OpenOptions::new()
@@ -165,7 +183,11 @@ fn attach_one(busid: &str) -> Result<(Attached, u32), String> {
                 // vhci_hcd holds its own reference to the socket now; like usbip(8), close ours.
                 drop(stream);
                 return Ok((
-                    Attached { busid: dev.busid.clone(), vid_pid: dev.vid_pid(), port },
+                    Attached {
+                        busid: dev.busid.clone(),
+                        vid_pid: dev.vid_pid(),
+                        port,
+                    },
                     dev.speed,
                 ));
             }
@@ -185,7 +207,11 @@ pub fn detach_all() {
     if let Ok(ports) = vhci::read_ports() {
         for p in ports.iter().filter(|p| p.sta != vhci::ST_FREE) {
             if !list.iter().any(|a| a.port == p.port) {
-                list.push(Attached { busid: p.busid.clone(), vid_pid: "?".into(), port: p.port });
+                list.push(Attached {
+                    busid: p.busid.clone(),
+                    vid_pid: "?".into(),
+                    port: p.port,
+                });
             }
         }
     }
@@ -195,7 +221,10 @@ pub fn detach_all() {
             .open(format!("{}/detach", vhci::BASE))
             .and_then(|mut f| f.write_all(a.port.to_string().as_bytes()));
         match r {
-            Ok(()) => out().status(&format!("usbip: detached {} ({}) from vhci port {}", a.busid, a.vid_pid, a.port)),
+            Ok(()) => out().status(&format!(
+                "usbip: detached {} ({}) from vhci port {}",
+                a.busid, a.vid_pid, a.port
+            )),
             Err(e) => out().error(&format!("usbip: detach port {} ({}): {e}", a.port, a.busid)),
         }
     }

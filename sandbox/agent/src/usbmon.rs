@@ -104,7 +104,21 @@ impl SetupMemory {
         }
     }
     pub fn take(&mut self, h: &Hdr) -> Option<[u8; 8]> {
-        if h.typ == b'C' || h.typ == b'E' { self.m.remove(&h.id) } else { None }
+        if h.typ == b'C' || h.typ == b'E' {
+            self.m.remove(&h.id)
+        } else {
+            None
+        }
+    }
+}
+
+/// Whether an event is a half of a transfer that PKT lines show: control setups, OUT data
+/// going to the device, IN data coming back (a failed completion with no data is not shown).
+pub fn is_shown(h: &Hdr) -> bool {
+    match h.typ {
+        b'S' => h.has_setup() || !h.is_in(),
+        b'C' => h.is_in() && !(h.status != 0 && h.len_urb == 0),
+        _ => false,
     }
 }
 
@@ -113,16 +127,13 @@ impl SetupMemory {
 /// `setup` is the remembered setup packet for a control completion.
 pub fn pkt_fields(h: &Hdr, data: &[u8], class: u8, setup: Option<[u8; 8]>) -> Option<[String; 8]> {
     let data = if h.flag_data == 0 { data } else { &[][..] };
+    if !is_shown(h) || (h.typ == b'C' && h.status != 0 && data.is_empty()) {
+        return None;
+    }
     let (dir_in, setup) = match h.typ {
         b'S' if h.has_setup() => (h.setup[0] & 0x80 != 0, Some(h.setup)),
-        b'S' if !h.is_in() => (false, None),
-        b'C' if h.is_in() => {
-            if h.status != 0 && data.is_empty() && h.len_urb == 0 {
-                return None;
-            }
-            (true, if h.xfer == 2 { setup } else { None })
-        }
-        _ => return None,
+        b'S' => (false, None),
+        _ => (true, if h.xfer == 2 { setup } else { None }),
     };
     let shown = &data[..data.len().min(PKT_DATA_MAX)];
     Some([
@@ -131,7 +142,9 @@ pub fn pkt_fields(h: &Hdr, data: &[u8], class: u8, setup: Option<[u8; 8]>) -> Op
         format!("{:02X}", h.epnum),
         xfer_name(h.xfer).to_string(),
         format!("{class:02X}"),
-        setup.map(|s| crate::proto::hex(&s)).unwrap_or_else(|| "-".into()),
+        setup
+            .map(|s| crate::proto::hex(&s))
+            .unwrap_or_else(|| "-".into()),
         h.len_urb.to_string(),
         crate::proto::hex(shown),
     ])
@@ -177,7 +190,19 @@ pub mod tests {
     use super::*;
 
     #[allow(clippy::too_many_arguments)]
-    pub fn raw(typ: u8, xfer: u8, ep: u8, dev: u8, bus: u16, flag_setup: u8, flag_data: u8, status: i32, len_urb: u32, len_cap: u32, setup: [u8; 8]) -> [u8; HDR_LEN] {
+    pub fn raw(
+        typ: u8,
+        xfer: u8,
+        ep: u8,
+        dev: u8,
+        bus: u16,
+        flag_setup: u8,
+        flag_data: u8,
+        status: i32,
+        len_urb: u32,
+        len_cap: u32,
+        setup: [u8; 8],
+    ) -> [u8; HDR_LEN] {
         let mut b = [0u8; HDR_LEN];
         b[0..8].copy_from_slice(&0xFFFF_8880_1234_5678u64.to_le_bytes());
         b[8] = typ;
@@ -203,7 +228,10 @@ pub mod tests {
         let b = raw(b'S', 2, 0x80, 5, 3, 0, b'<', -115, 18, 0, GET_DESC);
         let h = parse_hdr(&b).unwrap();
         assert_eq!(h.id, 0xFFFF_8880_1234_5678);
-        assert_eq!((h.typ, h.xfer, h.epnum, h.devnum, h.busnum), (b'S', 2, 0x80, 5, 3));
+        assert_eq!(
+            (h.typ, h.xfer, h.epnum, h.devnum, h.busnum),
+            (b'S', 2, 0x80, 5, 3)
+        );
         assert_eq!(h.flag_setup, 0);
         assert_eq!(h.flag_data, b'<' as i8);
         assert_eq!(h.status, -115);

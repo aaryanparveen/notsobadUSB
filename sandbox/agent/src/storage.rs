@@ -115,18 +115,27 @@ pub fn run_scan<D: Counted>(dev: &mut D, lun: u8, emit: &mut dyn FnMut(&str, Vec
         why.get_or_insert_with(|| "the read budget ran out".into());
     }
     if let Some(why) = why {
-        emit("INCOMPLETE", vec![format!("unit {lun}: listing cut short: {why}")]);
+        emit(
+            "INCOMPLETE",
+            vec![format!("unit {lun}: listing cut short: {why}")],
+        );
     }
     emit(
         "STATUS",
-        vec![format!("unit {lun}: listing done, {} KiB read", dev.read_bytes() / 1024)],
+        vec![format!(
+            "unit {lun}: listing done, {} KiB read",
+            dev.read_bytes() / 1024
+        )],
     );
 }
 
 /// What the agent says for a unit whose child walker died.
 pub fn crashed_lines(lun: u8) -> [(&'static str, String); 2] {
     [
-        ("NOTE", format!("unit {lun}: the file system could not be parsed")),
+        (
+            "NOTE",
+            format!("unit {lun}: the file system could not be parsed"),
+        ),
         (
             "INCOMPLETE",
             format!("unit {lun}: listing cut short: the parser stopped on malformed data"),
@@ -166,7 +175,9 @@ mod linux {
             self.blocks
         }
         fn read(&mut self, lba: u64, count: u32) -> Result<Vec<u8>, String> {
-            let end = lba.checked_add(u64::from(count)).ok_or("read past the end")?;
+            let end = lba
+                .checked_add(u64::from(count))
+                .ok_or("read past the end")?;
             if end > self.blocks {
                 return Err("read past the end".into());
             }
@@ -219,11 +230,22 @@ mod linux {
             Ok(f) => f,
             Err(e) => {
                 out.emit("NOTE", &[&format!("unit {lun}: cannot open {node}: {e}")]);
-                out.emit("INCOMPLETE", &[&format!("unit {lun}: listing cut short: the disk could not be opened")]);
+                out.emit(
+                    "INCOMPLETE",
+                    &[&format!(
+                        "unit {lun}: listing cut short: the disk could not be opened"
+                    )],
+                );
                 return 1;
             }
         };
-        let mut dev = BlockDev { f, bs, blocks, read_bytes: 0, read_errors: 0 };
+        let mut dev = BlockDev {
+            f,
+            bs,
+            blocks,
+            read_bytes: 0,
+            read_errors: 0,
+        };
         run_scan(&mut dev, lun, &mut |kind, fields| {
             let refs: Vec<&str> = fields.iter().map(String::as_str).collect();
             out.emit(kind, &refs);
@@ -232,7 +254,8 @@ mod linux {
     }
 
     /// Children still walking a disk, killed on STOP.
-    pub static CHILDREN: Mutex<Vec<Arc<Mutex<Option<std::process::Child>>>>> = Mutex::new(Vec::new());
+    pub static CHILDREN: Mutex<Vec<Arc<Mutex<Option<std::process::Child>>>>> =
+        Mutex::new(Vec::new());
 
     pub fn kill_children() {
         let list = std::mem::take(&mut *CHILDREN.lock().unwrap_or_else(|p| p.into_inner()));
@@ -264,7 +287,11 @@ mod linux {
         let lun = sysfs::real(&dev)
             .and_then(|p| p.rsplit('/').next().and_then(lun_of))
             .unwrap_or(0);
-        let attr = |a: &str| sysfs::read(dev.join(a)).map(|s| tidy(&s, 64)).unwrap_or_default();
+        let attr = |a: &str| {
+            sysfs::read(dev.join(a))
+                .map(|s| tidy(&s, 64))
+                .unwrap_or_default()
+        };
         let (vendor, model, rev) = (attr("vendor"), attr("model"), attr("rev"));
         let default_bs = if cdrom { 2048 } else { 512 };
         let bs = sysfs::read_u64(sys.join("queue/logical_block_size"))
@@ -272,7 +299,8 @@ mod linux {
             .filter(|b| (512..=65536).contains(b))
             .unwrap_or(default_bs);
         let blocks = size512.saturating_mul(512) / u64::from(bs);
-        let scsi_type = sysfs::read_u64(dev.join("type")).unwrap_or(if cdrom { 5 } else { 0 }) as u8;
+        let scsi_type =
+            sysfs::read_u64(dev.join("type")).unwrap_or(if cdrom { 5 } else { 0 }) as u8;
         let removable = sysfs::read(sys.join("removable")).is_some_and(|r| r == "1");
         let node = Path::new("/dev").join(&name);
         let mut error = String::new();
@@ -283,13 +311,25 @@ mod linux {
         } else if blocks == 0 {
             error = "no medium (size 0)".into();
         }
-        let f = disk_fields(lun, &vendor, &model, &rev, blocks, bs, scsi_type, removable, &error);
+        let f = disk_fields(
+            lun, &vendor, &model, &rev, blocks, bs, scsi_type, removable, &error,
+        );
         let refs: Vec<&str> = f.iter().map(String::as_str).collect();
         out.emit("DISK", &refs);
         out.status(&format!("storage: /dev/{name} is unit {lun} ({vendor} {model}), {blocks} blocks of {bs} bytes, opened read-only, not mounted"));
         if cdrom {
-            out.emit("NOTE", &[&format!("unit {lun}: ISO9660 listing is not available in the agent yet")]);
-            out.emit("INCOMPLETE", &[&format!("unit {lun}: listing cut short: CD-ROM contents are not listed by the agent yet")]);
+            out.emit(
+                "NOTE",
+                &[&format!(
+                    "unit {lun}: ISO9660 listing is not available in the agent yet"
+                )],
+            );
+            out.emit(
+                "INCOMPLETE",
+                &[&format!(
+                    "unit {lun}: listing cut short: CD-ROM contents are not listed by the agent yet"
+                )],
+            );
             return;
         }
         if !error.is_empty() {
@@ -312,14 +352,25 @@ mod linux {
         let mut child = match spawned {
             Ok(c) => c,
             Err(e) => {
-                out.emit("NOTE", &[&format!("unit {lun}: the walker could not start: {e}")]);
-                out.emit("INCOMPLETE", &[&format!("unit {lun}: listing cut short: the walker could not start")]);
+                out.emit(
+                    "NOTE",
+                    &[&format!("unit {lun}: the walker could not start: {e}")],
+                );
+                out.emit(
+                    "INCOMPLETE",
+                    &[&format!(
+                        "unit {lun}: listing cut short: the walker could not start"
+                    )],
+                );
                 return;
             }
         };
         let stdout = child.stdout.take();
         let slot = Arc::new(Mutex::new(Some(child)));
-        CHILDREN.lock().unwrap_or_else(|p| p.into_inner()).push(slot.clone());
+        CHILDREN
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .push(slot.clone());
         // Watchdog: a device that answers every read slowly can't hold the walk forever.
         let wd = slot.clone();
         std::thread::spawn(move || {
@@ -370,7 +421,13 @@ mod linux {
             out.emit(k1, &[&t1]);
             if !saw_incomplete {
                 if timed_out {
-                    out.emit("INCOMPLETE", &[&format!("unit {lun}: listing cut short: the walk took longer than {} minutes", WALK_TIMEOUT.as_secs() / 60)]);
+                    out.emit(
+                        "INCOMPLETE",
+                        &[&format!(
+                            "unit {lun}: listing cut short: the walk took longer than {} minutes",
+                            WALK_TIMEOUT.as_secs() / 60
+                        )],
+                    );
                 } else {
                     out.emit(k2, &[&t2]);
                 }
@@ -467,32 +524,81 @@ mod tests {
 
     fn collect(dev: &mut Mem, lun: u8) -> Vec<String> {
         let mut lines = Vec::new();
-        run_scan(dev, lun, &mut |k, f| lines.push(crate::proto::format_line(k, &f.iter().map(String::as_str).collect::<Vec<_>>())));
+        run_scan(dev, lun, &mut |k, f| {
+            lines.push(crate::proto::format_line(
+                k,
+                &f.iter().map(String::as_str).collect::<Vec<_>>(),
+            ))
+        });
         lines
     }
 
     #[test]
     fn fat_stick_lines_match_the_app() {
-        let mut dev = Mem { data: fat12(), bs: 512, read_bytes: 0, read_errors: 0, fail: false };
+        let mut dev = Mem {
+            data: fat12(),
+            bs: 512,
+            read_bytes: 0,
+            read_errors: 0,
+            fail: false,
+        };
         let lines = collect(&mut dev, 1);
-        let vol = lines.iter().find(|l| l.starts_with("NSBU\tVOL\t")).expect("VOL line");
-        assert_eq!(vol, "NSBU\tVOL\t1\t0\tnone\tsuperfloppy\tFAT12\t0\t64\tTESTVOL");
-        let auto = lines.iter().find(|l| l.contains("AUTORUN")).expect("autorun line");
-        assert_eq!(auto, "NSBU\tFILE\t1\t0\t\\AUTORUN.INF\tfalse\t20\tfalse\tfalse\t2024-05-17 12:00\tautorun");
-        let evil = lines.iter().find(|l| l.contains("EVIL")).expect("evil line");
-        assert!(evil.starts_with("NSBU\tFILE\t1\t0\t\\EVIL.EXE\tfalse\t0\ttrue\tfalse\t"), "{evil}");
+        let vol = lines
+            .iter()
+            .find(|l| l.starts_with("NSBU\tVOL\t"))
+            .expect("VOL line");
+        assert_eq!(
+            vol,
+            "NSBU\tVOL\t1\t0\tnone\tsuperfloppy\tFAT12\t0\t64\tTESTVOL"
+        );
+        let auto = lines
+            .iter()
+            .find(|l| l.contains("AUTORUN"))
+            .expect("autorun line");
+        assert_eq!(
+            auto,
+            "NSBU\tFILE\t1\t0\t\\AUTORUN.INF\tfalse\t20\tfalse\tfalse\t2024-05-17 12:00\tautorun"
+        );
+        let evil = lines
+            .iter()
+            .find(|l| l.contains("EVIL"))
+            .expect("evil line");
+        assert!(
+            evil.starts_with("NSBU\tFILE\t1\t0\t\\EVIL.EXE\tfalse\t0\ttrue\tfalse\t"),
+            "{evil}"
+        );
         assert!(evil.ends_with("\texecutable"));
-        assert!(!lines.iter().any(|l| l.starts_with("NSBU\tINCOMPLETE")), "{lines:?}");
-        assert!(lines.last().unwrap().starts_with("NSBU\tSTATUS\tunit 1: listing done, "));
+        assert!(
+            !lines.iter().any(|l| l.starts_with("NSBU\tINCOMPLETE")),
+            "{lines:?}"
+        );
+        assert!(
+            lines
+                .last()
+                .unwrap()
+                .starts_with("NSBU\tSTATUS\tunit 1: listing done, ")
+        );
     }
 
     #[test]
     fn failed_reads_mark_the_listing_incomplete() {
-        let mut dev = Mem { data: fat12(), bs: 512, read_bytes: 0, read_errors: 0, fail: true };
+        let mut dev = Mem {
+            data: fat12(),
+            bs: 512,
+            read_bytes: 0,
+            read_errors: 0,
+            fail: true,
+        };
         let lines = collect(&mut dev, 0);
         assert!(lines.iter().any(|l| l.starts_with("NSBU\tNOTE\tunit 0: ")));
-        let inc = lines.iter().find(|l| l.starts_with("NSBU\tINCOMPLETE\t")).expect("INCOMPLETE");
-        assert!(inc.starts_with("NSBU\tINCOMPLETE\tunit 0: listing cut short: "), "{inc}");
+        let inc = lines
+            .iter()
+            .find(|l| l.starts_with("NSBU\tINCOMPLETE\t"))
+            .expect("INCOMPLETE");
+        assert!(
+            inc.starts_with("NSBU\tINCOMPLETE\tunit 0: listing cut short: "),
+            "{inc}"
+        );
     }
 
     #[test]
@@ -501,7 +607,13 @@ mod tests {
         assert_eq!(lun_of("2:0:0:300"), Some(255));
         assert_eq!(lun_of("host2"), None);
         assert_eq!(
-            crate::proto::format_line("DISK", &disk_fields(0, "SanDisk", "Cruzer", "1.00", 100, 512, 0, true, "").iter().map(String::as_str).collect::<Vec<_>>()),
+            crate::proto::format_line(
+                "DISK",
+                &disk_fields(0, "SanDisk", "Cruzer", "1.00", 100, 512, 0, true, "")
+                    .iter()
+                    .map(String::as_str)
+                    .collect::<Vec<_>>()
+            ),
             "NSBU\tDISK\t0\tSanDisk\tCruzer\t1.00\t100\t512\t0\ttrue\t"
         );
         let [(k1, _), (k2, t2)] = crashed_lines(3);

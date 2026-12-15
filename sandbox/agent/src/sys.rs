@@ -81,7 +81,12 @@ fn cstr(s: &str) -> io::Result<CString> {
 /// ioctl with a pointer argument. The pointee must be what `req` expects.
 pub unsafe fn ioctl_ptr<T>(fd: RawFd, req: u64, arg: *mut T) -> io::Result<usize> {
     // SAFETY: forwarded from the caller.
-    unsafe { sys(SYS_IOCTL, [fd as usize, req as usize, arg as usize, 0, 0, 0]) }
+    unsafe {
+        sys(
+            SYS_IOCTL,
+            [fd as usize, req as usize, arg as usize, 0, 0, 0],
+        )
+    }
 }
 
 /// ioctl with an integer argument.
@@ -93,7 +98,13 @@ pub fn ioctl_int(fd: RawFd, req: u64, arg: usize) -> io::Result<usize> {
 pub fn mknod(path: &Path, mode: u32, dev: u64) -> io::Result<()> {
     let p = cpath(path)?;
     // SAFETY: p is a NUL-terminated string that outlives the call.
-    unsafe { sys(SYS_MKNOD, [p.as_ptr() as usize, mode as usize, dev as usize, 0, 0, 0]) }.map(|_| ())
+    unsafe {
+        sys(
+            SYS_MKNOD,
+            [p.as_ptr() as usize, mode as usize, dev as usize, 0, 0, 0],
+        )
+    }
+    .map(|_| ())
 }
 
 pub fn mount(src: &str, target: &str, fstype: &str, flags: usize) -> io::Result<()> {
@@ -102,7 +113,14 @@ pub fn mount(src: &str, target: &str, fstype: &str, flags: usize) -> io::Result<
     unsafe {
         sys(
             SYS_MOUNT,
-            [s.as_ptr() as usize, t.as_ptr() as usize, f.as_ptr() as usize, flags, 0, 0],
+            [
+                s.as_ptr() as usize,
+                t.as_ptr() as usize,
+                f.as_ptr() as usize,
+                flags,
+                0,
+                0,
+            ],
         )
     }
     .map(|_| ())
@@ -117,14 +135,25 @@ pub fn socket(domain: usize, ty: usize, proto: usize) -> io::Result<OwnedFd> {
 
 pub fn bind(fd: RawFd, addr: &[u8]) -> io::Result<()> {
     // SAFETY: addr is valid for addr.len() bytes.
-    unsafe { sys(SYS_BIND, [fd as usize, addr.as_ptr() as usize, addr.len(), 0, 0, 0]) }.map(|_| ())
+    unsafe {
+        sys(
+            SYS_BIND,
+            [fd as usize, addr.as_ptr() as usize, addr.len(), 0, 0, 0],
+        )
+    }
+    .map(|_| ())
 }
 
 pub fn setsockopt_int(fd: RawFd, level: usize, name: usize, val: i32) -> io::Result<()> {
     let v = val;
     // SAFETY: &v is valid for 4 bytes during the call.
-    unsafe { sys(SYS_SETSOCKOPT, [fd as usize, level, name, &v as *const i32 as usize, 4, 0]) }
-        .map(|_| ())
+    unsafe {
+        sys(
+            SYS_SETSOCKOPT,
+            [fd as usize, level, name, &v as *const i32 as usize, 4, 0],
+        )
+    }
+    .map(|_| ())
 }
 
 /// recvfrom with a sockaddr buffer; returns (bytes, address length).
@@ -168,7 +197,13 @@ pub fn inotify_init() -> io::Result<OwnedFd> {
 pub fn inotify_add_watch(fd: RawFd, path: &Path, mask: u32) -> io::Result<()> {
     let p = cpath(path)?;
     // SAFETY: p is a NUL-terminated string that outlives the call.
-    unsafe { sys(SYS_INOTIFY_ADD_WATCH, [fd as usize, p.as_ptr() as usize, mask as usize, 0, 0, 0]) }.map(|_| ())
+    unsafe {
+        sys(
+            SYS_INOTIFY_ADD_WATCH,
+            [fd as usize, p.as_ptr() as usize, mask as usize, 0, 0, 0],
+        )
+    }
+    .map(|_| ())
 }
 
 /// Waits up to `timeout_ms` for `fd` to become readable.
@@ -176,7 +211,12 @@ pub fn poll_in(fd: RawFd, timeout_ms: i32) -> io::Result<bool> {
     // struct pollfd { int fd; short events; short revents; }, POLLIN = 1
     let mut pfd: [i32; 2] = [fd, 1];
     // SAFETY: pfd is one valid struct pollfd for the call.
-    let n = unsafe { sys(SYS_POLL, [pfd.as_mut_ptr() as usize, 1, timeout_ms as usize, 0, 0, 0]) }?;
+    let n = unsafe {
+        sys(
+            SYS_POLL,
+            [pfd.as_mut_ptr() as usize, 1, timeout_ms as usize, 0, 0, 0],
+        )
+    }?;
     Ok(n > 0)
 }
 
@@ -199,7 +239,11 @@ pub fn ensure_node(node: &Path, sys_dev: &Path, block: bool) -> io::Result<()> {
     if let Some(dir) = node.parent() {
         let _ = std::fs::create_dir_all(dir);
     }
-    let mode = if block { S_IFBLK | 0o400 } else { S_IFCHR | 0o600 };
+    let mode = if block {
+        S_IFBLK | 0o400
+    } else {
+        S_IFCHR | 0o600
+    };
     match mknod(node, mode, crate::sysfs::makedev(maj, min)) {
         Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Ok(()),
         r => r,

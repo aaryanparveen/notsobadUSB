@@ -20,7 +20,8 @@ pub fn clean(s: &str) -> String {
 
 /// One complete line, without the trailing newline.
 pub fn format_line(kind: &str, fields: &[&str]) -> String {
-    let mut l = String::with_capacity(8 + kind.len() + fields.iter().map(|f| f.len() + 1).sum::<usize>());
+    let mut l =
+        String::with_capacity(8 + kind.len() + fields.iter().map(|f| f.len() + 1).sum::<usize>());
     l.push_str(PREFIX);
     l.push('\t');
     l.push_str(&clean(kind));
@@ -52,8 +53,16 @@ pub fn base64(b: &[u8]) -> String {
             | u32::from(*c.get(2).unwrap_or(&0));
         s.push(T[(n >> 18) as usize & 63] as char);
         s.push(T[(n >> 12) as usize & 63] as char);
-        s.push(if c.len() > 1 { T[(n >> 6) as usize & 63] as char } else { '=' });
-        s.push(if c.len() > 2 { T[n as usize & 63] as char } else { '=' });
+        s.push(if c.len() > 1 {
+            T[(n >> 6) as usize & 63] as char
+        } else {
+            '='
+        });
+        s.push(if c.len() > 2 {
+            T[n as usize & 63] as char
+        } else {
+            '='
+        });
     }
     s
 }
@@ -213,7 +222,10 @@ pub mod tests {
         assert_eq!(base64(b"foo"), "Zm9v");
         assert_eq!(base64(b"foobar"), "Zm9vYmFy");
         assert_eq!(base64(&[0xFF, 0xEE, 0xDD, 0xCC]), "/+7dzA==");
-        assert_eq!(escape(b"ok \\ \x00\x1b\xff\t"), "ok \\x5C \\x00\\x1B\\xFF\\x09");
+        assert_eq!(
+            escape(b"ok \\ \x00\x1b\xff\t"),
+            "ok \\x5C \\x00\\x1B\\xFF\\x09"
+        );
         assert_eq!(tidy("  San\u{7}Disk \n", 64), "SanDisk");
     }
 
@@ -223,7 +235,10 @@ pub mod tests {
         assert_eq!(parse_command(" stop "), Some(Command::Stop));
         assert_eq!(parse_command("NUDGE"), Some(Command::Nudge));
         assert_eq!(parse_command("   "), None);
-        assert_eq!(parse_command("rm -rf"), Some(Command::Unknown("rm -rf".into())));
+        assert_eq!(
+            parse_command("rm -rf"),
+            Some(Command::Unknown("rm -rf".into()))
+        );
         let mut sp = LineSplitter::default();
         assert_eq!(sp.feed(b"ATT", 16), Vec::<String>::new());
         assert_eq!(sp.feed(b"ACH\r\nNUDGE\n\nST", 16), vec!["ATTACH", "NUDGE"]);

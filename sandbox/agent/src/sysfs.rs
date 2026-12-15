@@ -17,13 +17,14 @@ pub fn list(dir: impl AsRef<Path>) -> Vec<String> {
 
 /// A sysfs attribute, trimmed. `None` if missing or unreadable.
 pub fn read(path: impl AsRef<Path>) -> Option<String> {
-    std::fs::read_to_string(path).ok().map(|s| s.trim().to_string())
+    std::fs::read_to_string(path)
+        .ok()
+        .map(|s| s.trim().to_string())
 }
 
 pub fn read_u64(path: impl AsRef<Path>) -> Option<u64> {
     read(path)?.parse().ok()
 }
-
 
 /// The real device path behind a /sys/class or /sys/block entry.
 pub fn real(path: impl AsRef<Path>) -> Option<String> {
@@ -73,7 +74,10 @@ mod tests {
         assert_eq!(makedev(8, 0), 0x800);
         assert_eq!(makedev(13, 64), 0xD40);
         // Minors above 255 go to the high bits.
-        assert_eq!(makedev(189, 300), (300 & 0xFF) | (189 << 8) | ((300 & !0xFF) << 12));
+        assert_eq!(
+            makedev(189, 300),
+            (300 & 0xFF) | (189 << 8) | ((300 & !0xFF) << 12)
+        );
     }
 
     #[test]
