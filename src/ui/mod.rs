@@ -374,7 +374,8 @@ impl App {
         };
         args.push(id.to_string());
         args.push(fingerprint.to_string());
-        if cmd == "capture" && self.settings.defender_scan {
+        let scan = cmd == "capture" && self.settings.defender_scan;
+        if scan {
             args.push("scan".into());
         }
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -387,9 +388,10 @@ impl App {
             .spawn();
         match spawned {
             Ok(mut child) => {
-                // A new capture starts from a clean view (an earlier one's files are gone).
+                // A new capture starts from a clean view (an earlier one's files are gone). With
+                // a Defender scan asked for, every unit it lists must end up with a result.
                 if let Some(d) = self.model.device_mut(id) {
-                    d.capture = None;
+                    d.capture = scan.then(state::CaptureView::with_defender_scan);
                 }
                 if cmd == "sandbox" {
                     say("MODE", "sandbox");
@@ -431,6 +433,7 @@ impl App {
                                     | "AV"
                                     | "AVDONE"
                                     | "AVOK"
+                                    | "AVSKIP"
                                     | "VMETA"
                                     | "GAP"
                             ) {

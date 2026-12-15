@@ -3,7 +3,7 @@
 use eframe::egui::{self, Align2, Color32, Context, Painter, Pos2, Rect, Sense, Ui, pos2, vec2};
 
 use super::gfx::Pt;
-use super::state::{CapFile, CapGap, CaptureView};
+use super::state::{AvVerdict, CapFile, CapGap, CaptureView, unit_label};
 use super::theme::*;
 use super::widgets::{self, Badge, Btn, Cx};
 use super::{App, Tab};
@@ -2132,7 +2132,7 @@ fn storage_summary(c: &CaptureView) -> String {
         let vols: Vec<String> = c
             .volumes
             .iter()
-            .filter(|v| v.lun == d.lun)
+            .filter(|v| v.unit == d.unit)
             .map(|v| {
                 if v.label.is_empty() {
                     v.fs.clone()
@@ -2143,8 +2143,8 @@ fn storage_summary(c: &CaptureView) -> String {
             .collect();
         out.push(if d.error.is_empty() {
             format!(
-                "unit {}: \"{} {}\", {size}, {}",
-                d.lun,
+                "{}: \"{} {}\", {size}, {}",
+                unit_label(d.unit),
                 d.vendor,
                 d.product,
                 if vols.is_empty() {
@@ -2155,8 +2155,11 @@ fn storage_summary(c: &CaptureView) -> String {
             )
         } else {
             format!(
-                "unit {}: \"{} {}\", not read: {}",
-                d.lun, d.vendor, d.product, d.error
+                "{}: \"{} {}\", not read: {}",
+                unit_label(d.unit),
+                d.vendor,
+                d.product,
+                d.error
             )
         });
     }
@@ -2177,22 +2180,14 @@ fn storage_summary(c: &CaptureView) -> String {
             "data outside any file system in {data_gaps} place(s)"
         ));
     }
-    match c.av_done {
-        Some((n, 0, true)) => out.push(format!(
-            "Microsoft Defender: {n} file(s) scanned, nothing found"
-        )),
-        Some((n, 0, false)) => out.push(format!(
-            "Microsoft Defender: {n} file(s) scanned (not all), nothing found"
-        )),
-        Some((n, hits, _)) => {
-            out.push(format!(
-                "Microsoft Defender: {hits} detection(s) in {n} file(s):"
-            ));
-            for (_, _, p, t) in c.av.iter().take(4) {
+    // Per unit, and never "nothing found" for files Defender did not scan.
+    for (u, v) in c.av_units() {
+        out.push(v.text(u));
+        if matches!(v, AvVerdict::Found(_)) {
+            for (_, _, p, t) in c.av.iter().filter(|a| a.0 == u).take(4) {
                 out.push(format!("  {}  {t}", shown_path(p)));
             }
         }
-        None => {}
     }
     if c.listing_incomplete() {
         out.push("The listing is incomplete (a limit or read error cut it short).".into());
@@ -2229,7 +2224,7 @@ fn captured_storage(cx: &mut Cx, ui: &Ui, p: &Painter, c: &mut Col, cap: &Captur
     );
     c.y += 14.0;
     for d in &cap.disks {
-        sec(cx, p, c, &format!("UNIT {}", d.lun), None);
+        sec(cx, p, c, &unit_label(d.unit).to_uppercase(), None);
         kv(cx, ui, p, c, "Vendor", &format!("\"{}\"", d.vendor));
         kv(cx, ui, p, c, "Product", &format!("\"{}\"", d.product));
         kv(cx, ui, p, c, "Revision", &format!("\"{}\"", d.revision));
@@ -2267,7 +2262,7 @@ fn captured_storage(cx: &mut Cx, ui: &Ui, p: &Painter, c: &mut Col, cap: &Captur
         if !d.error.is_empty() {
             kv(cx, ui, p, c, "Not read", &d.error);
         }
-        for v in cap.volumes.iter().filter(|v| v.lun == d.lun) {
+        for v in cap.volumes.iter().filter(|v| v.unit == d.unit) {
             let size =
                 crate::win::human_bytes(v.sectors.saturating_mul(d.block_size.max(512) as u64));
             let label = if v.label.is_empty() {
@@ -2301,7 +2296,7 @@ fn captured_storage(cx: &mut Cx, ui: &Ui, p: &Painter, c: &mut Col, cap: &Captur
             c.x = saved;
             c.w += 16.0;
         }
-        let gaps: Vec<&CapGap> = cap.gaps.iter().filter(|g| g.lun == d.lun).collect();
+        let gaps: Vec<&CapGap> = cap.gaps.iter().filter(|g| g.unit == d.unit).collect();
         if !gaps.is_empty() {
             c.y += 8.0;
             sec(cx, p, c, "OUTSIDE ANY FILE SYSTEM", None);
@@ -2326,6 +2321,36 @@ fn captured_storage(cx: &mut Cx, ui: &Ui, p: &Painter, c: &mut Col, cap: &Captur
         for n in &cap.disk_notes {
             wrap_text(cx, p, c, n, ui_f(12.5), T2, 17.0);
         }
+        if cap.notes_dropped > 0 {
+            wrap_text(
+                cx,
+                p,
+                c,
+                &format!("{} more note(s) not kept.", cap.notes_dropped),
+                ui_f(12.5),
+                T3,
+                17.0,
+            );
+        }
+    }
+    if cap.lines_dropped > 0 || cap.not_kept > 0 || cap.pkts_dropped > 0 {
+        let mut lost = Vec::new();
+        if cap.lines_dropped > 0 {
+            lost.push(format!("{} line(s) from the reader were not taken", cap.lines_dropped));
+        }
+        if cap.not_kept > 0 {
+            lost.push(format!(
+                "{} unit(s), volume(s) or gap(s) past the limits were not kept",
+                cap.not_kept
+            ));
+        }
+        if cap.pkts_dropped > 0 {
+            lost.push(format!(
+                "{} packet(s) came faster than the app could keep them",
+                cap.pkts_dropped
+            ));
+        }
+        wrap_text(cx, p, c, &format!("{}.", lost.join("; ")), ui_f(12.5), AMBER, 17.0);
     }
     let flagged: Vec<&CapFile> = cap
         .files
@@ -2347,24 +2372,39 @@ fn captured_storage(cx: &mut Cx, ui: &Ui, p: &Painter, c: &mut Col, cap: &Captur
             String::new()
         }
     );
-    if let Some((n, hits, complete)) = cap.av_done {
+    let av_units = cap.av_units();
+    if !av_units.is_empty() {
         c.y += 12.0;
-        let note = format!(
-            "{n} file(s) scanned{}",
-            if complete { "" } else { ", not all" }
+        let clean = av_units
+            .iter()
+            .all(|(_, v)| matches!(v, AvVerdict::Clean(_)));
+        sec(
+            cx,
+            p,
+            c,
+            "MICROSOFT DEFENDER",
+            Some(if clean { "every file scanned" } else { "not every file scanned" }),
         );
-        sec(cx, p, c, "MICROSOFT DEFENDER", Some(&note));
-        if hits == 0 {
+        for (u, v) in &av_units {
+            let tone = match v {
+                AvVerdict::Found(_) => VERM,
+                AvVerdict::Clean(_) => T2,
+                _ => AMBER,
+            };
+            wrap_text(cx, p, c, &v.text(*u), ui_f(12.5), tone, 17.0);
+        }
+        if clean {
             wrap_text(
                 cx,
                 p,
                 c,
-                "Nothing found. Its files were copied out read-only, marked as from the internet, scanned and deleted again.",
+                "Its files were copied out read-only, marked as from the internet, scanned and deleted again.",
                 ui_f(12.5),
-                T2,
+                T3,
                 17.0,
             );
-        } else {
+        }
+        if !cap.av.is_empty() {
             for (_, _, path, threat) in &cap.av {
                 widgets::clip(
                     cx.ctx,
@@ -2383,6 +2423,17 @@ fn captured_storage(cx: &mut Cx, ui: &Ui, p: &Painter, c: &mut Col, cap: &Captur
                     VERM,
                 );
                 c.y += 20.0;
+            }
+            if cap.av_dropped > 0 {
+                wrap_text(
+                    cx,
+                    p,
+                    c,
+                    &format!("and {} more detection(s)", cap.av_dropped),
+                    ui_f(12.5),
+                    VERM,
+                    17.0,
+                );
             }
         }
     }
@@ -2442,7 +2493,7 @@ fn captured_storage(cx: &mut Cx, ui: &Ui, p: &Painter, c: &mut Col, cap: &Captur
 
 /// Flags that describe a file without making it suspicious by themselves (a stick that boots
 /// has an EFI partition; a downloaded file keeps its Zone.Identifier stream).
-const INFO_FLAGS: [&str; 3] = ["zone-id", "deleted", "hidden-partition"];
+const INFO_FLAGS: [&str; 4] = ["zone-id", "deleted", "hidden-partition", "alt-name"];
 
 /// A path as stored, with names that would be invisible shown as such (worms name the folder
 /// they hide your files in with a space or a no-break space).
@@ -2463,6 +2514,7 @@ pub(super) fn shown_path(path: &str) -> String {
                         '\u{202E}' => "[RTL]".to_string(),
                         '\u{200E}'
                         | '\u{200F}'
+                        | '\u{061C}'
                         | '\u{202A}'..='\u{202D}'
                         | '\u{2066}'..='\u{2069}' => "[BIDI]".to_string(),
                         c if c.is_control() => "?".to_string(),
@@ -2503,7 +2555,7 @@ fn file_row(cx: &mut Cx, ui: &Ui, p: &Painter, c: &mut Col, f: &CapFile) {
     if !tip.is_empty() {
         ui.interact(
             row,
-            ui.id().with(("file", &f.path, f.lun, f.volume)),
+            ui.id().with(("file", &f.path, f.unit, f.volume)),
             Sense::hover(),
         )
         .on_hover_text(tip.join("\n"));

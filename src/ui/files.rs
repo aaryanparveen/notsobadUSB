@@ -3,7 +3,7 @@
 //! along the top, a breadcrumb, the folder's entries with their size, time, attributes and
 //! flags, and everything known about the selected entry below.
 
-use super::state::{CapFile, CaptureView};
+use super::state::{AvVerdict, CapFile, CaptureView};
 use super::theme::*;
 use super::widgets::{self, Cx};
 use eframe::egui::{self, Align2, Painter, Rect, Sense, Ui, pos2, vec2};
@@ -21,7 +21,7 @@ pub enum SortBy {
 #[derive(Default)]
 pub struct FilesView {
     device: String,
-    pub volume: Option<(u8, usize)>,
+    pub volume: Option<(u16, usize)>,
     /// The folder shown: "" is the volume's root, else "\dir\sub".
     pub dir: String,
     pub selected: Option<String>,
@@ -37,7 +37,7 @@ pub struct FilesView {
 /// Folder -> its entries (indices into the file list), plus folders that only exist as
 /// parents of other entries. Rebuilt when the listing or the volume changes.
 struct Index {
-    key: (usize, usize, (u8, usize)),
+    key: (usize, usize, (u16, usize)),
     children: HashMap<String, Vec<usize>>,
     implied: HashMap<String, BTreeSet<String>>,
 }
@@ -53,12 +53,12 @@ fn leaf(path: &str) -> &str {
     path.rsplit('\\').next().unwrap_or(path)
 }
 
-fn build(files: &[CapFile], vol: (u8, usize)) -> Index {
+fn build(files: &[CapFile], vol: (u16, usize)) -> Index {
     let mut children: HashMap<String, Vec<usize>> = HashMap::new();
     let mut implied: HashMap<String, BTreeSet<String>> = HashMap::new();
     let mut explicit_dirs: BTreeSet<&str> = BTreeSet::new();
     for (i, f) in files.iter().enumerate() {
-        if (f.lun, f.volume) != vol {
+        if (f.unit, f.volume) != vol {
             continue;
         }
         if f.dir {
@@ -107,6 +107,9 @@ pub fn explain(flag: &str) -> &'static str {
         "index-only" => "only in the root folder's index, not in the file records",
         "fat-ambiguous" => "on a FAT volume other systems would read differently than Windows",
         "odd-time" => "its timestamps look forged",
+        "alt-name" => {
+            "Linux and macOS show it under another name (Rock Ridge); Windows shows this one"
+        }
         _ => "",
     }
 }
@@ -132,7 +135,7 @@ fn attrs_words(a: &str) -> String {
     w.join(", ")
 }
 
-const INFO: [&str; 3] = ["zone-id", "deleted", "hidden-partition"];
+const INFO: [&str; 4] = ["zone-id", "deleted", "hidden-partition", "alt-name"];
 
 fn risky(f: &CapFile) -> bool {
     f.flags.iter().any(|x| !INFO.contains(&x.as_str()))
@@ -200,14 +203,14 @@ pub fn tab(
     };
 
     // ---- volumes
-    let mut vols: Vec<(u8, usize, String, bool)> = cap
+    let mut vols: Vec<(u16, usize, String, bool)> = cap
         .volumes
         .iter()
         .map(|vl| {
             let size = cap
                 .disks
                 .iter()
-                .find(|d| d.lun == vl.lun)
+                .find(|d| d.unit == vl.unit)
                 .map(|d| {
                     crate::win::human_bytes(vl.sectors.saturating_mul(d.block_size.max(512) as u64))
                 })
@@ -218,7 +221,7 @@ pub fn tab(
                 format!(" \"{}\"", vl.label)
             };
             (
-                vl.lun,
+                vl.unit,
                 vl.index,
                 format!("{}{label} {size}", vl.fs),
                 vl.hidden,
@@ -229,9 +232,9 @@ pub fn tab(
     for f in cap.files.iter() {
         if !vols
             .iter()
-            .any(|(l, i, _, _)| (*l, *i) == (f.lun, f.volume))
+            .any(|(l, i, _, _)| (*l, *i) == (f.unit, f.volume))
         {
-            vols.push((f.lun, f.volume, format!("volume {}", f.volume), false));
+            vols.push((f.unit, f.volume, format!("volume {}", f.volume), false));
         }
     }
     if v.volume.is_none() || !vols.iter().any(|(l, i, _, _)| Some((*l, *i)) == v.volume) {
@@ -655,7 +658,7 @@ pub fn tab(
     if let Some(sel) = v.selected.clone() {
         if let Some(f) = files
             .iter()
-            .find(|f| (f.lun, f.volume) == vol && f.path == sel)
+            .find(|f| (f.unit, f.volume) == vol && f.path == sel)
         {
             y += 14.0;
             p.rect_filled(Rect::from_min_size(pos2(x0, y), vec2(w, 1.0)), 0.0, RULE);
@@ -725,13 +728,13 @@ pub fn tab(
             let prefix = format!("{}:", f.path);
             for s in files
                 .iter()
-                .filter(|g| (g.lun, g.volume) == vol && g.path.starts_with(&prefix))
+                .filter(|g| (g.unit, g.volume) == vol && g.path.starts_with(&prefix))
             {
                 kv(
                     "Stream",
                     &format!(
                         "{}  {}",
-                        &s.path[prefix.len()..],
+                        super::inspector::shown_path(&s.path[prefix.len()..]),
                         crate::win::human_bytes(s.size)
                     ),
                     if risky(s) { VERM } else { T2 },
@@ -746,15 +749,25 @@ pub fn tab(
                 hit = true;
                 kv("Defender", threat, VERM);
             }
-            if !hit && cap.av_done.is_some() && !f.dir {
-                if cap.av_ok.contains(&(vol.0, vol.1, f.path.clone())) {
-                    kv("Defender", "scanned whole, nothing found", T2);
-                } else {
-                    kv(
-                        "Defender",
-                        "not scanned (deleted, an alternate stream, cut at the size limit, skipped, or the scan didn't run)",
-                        AMBER,
-                    );
+            if !hit && cap.av_asked() && !f.dir {
+                match cap.av_verdict(vol.0) {
+                    // The scan ran: this file is clean only if it was scanned whole.
+                    AvVerdict::Clean(_) | AvVerdict::Partly { .. } | AvVerdict::Found(_) => {
+                        if cap.av_ok.contains(&(vol.0, vol.1, f.path.clone())) {
+                            kv("Defender", "scanned whole, nothing found", T2);
+                        } else if cap.av_done.get(&vol.0).is_some_and(|d| d.ran) {
+                            kv(
+                                "Defender",
+                                "not scanned (deleted, an alternate stream, cut at the size limit, or skipped)",
+                                AMBER,
+                            );
+                        } else {
+                            kv("Defender", "not scanned: the scan did not run", AMBER);
+                        }
+                    }
+                    AvVerdict::NotScanned(why) => {
+                        kv("Defender", &format!("not scanned: {why}"), AMBER);
+                    }
                 }
             }
         }
@@ -787,7 +800,7 @@ mod tests {
 
     fn f(path: &str, dir: bool) -> CapFile {
         CapFile {
-            lun: 0,
+            unit: 0,
             volume: 0,
             path: path.into(),
             dir,

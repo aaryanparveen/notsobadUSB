@@ -58,10 +58,14 @@ pub struct Packet {
     /// Interface class the endpoint belongs to (0 for the device's EP0 requests).
     pub class: u8,
     pub setup: Option<[u8; 8]>,
-    /// Real length (data is capped at 4 KiB).
+    /// Real length (data is capped at [`MAX_PACKET_DATA`]).
     pub len: u32,
     pub data: Vec<u8>,
 }
+
+/// Most data bytes kept per packet (the helper sends at most this much; a line claiming more
+/// is cut here).
+pub const MAX_PACKET_DATA: usize = 4096;
 
 impl Packet {
     /// Parses the fields of a helper `PKT` line (after the kind).
@@ -81,12 +85,13 @@ impl Packet {
         let setup = match it.next()? {
             "-" => None,
             h => {
-                let b = unhex(h);
+                let b = unhex(h.as_bytes());
                 (b.len() == 8).then(|| [b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7]])
             }
         };
         let len = it.next()?.parse().ok()?;
-        let data = unhex(it.next().unwrap_or(""));
+        let hex = it.next().unwrap_or("").as_bytes();
+        let data = unhex(&hex[..hex.len().min(MAX_PACKET_DATA * 2)]);
         Some(Packet {
             no,
             device: device.to_string(),
@@ -102,8 +107,7 @@ impl Packet {
     }
 }
 
-fn unhex(h: &str) -> Vec<u8> {
-    let b = h.as_bytes();
+fn unhex(b: &[u8]) -> Vec<u8> {
     (0..b.len() / 2)
         .filter_map(|i| {
             std::str::from_utf8(&b[i * 2..i * 2 + 2])
@@ -112,6 +116,80 @@ fn unhex(h: &str) -> Vec<u8> {
         })
         .collect()
 }
+
+/// A storage unit's id as people read it: "unit 2", or "unit 1:0" for interface 1, LUN 0.
+pub fn unit_label(unit: u16) -> String {
+    crate::gate::msc::unit_name(unit)
+}
+
+/// Characters that must never reach the screen as they are: control characters, direction
+/// overrides and marks, and invisible ones.
+fn hidden_char(c: char) -> bool {
+    c.is_control()
+        || matches!(
+            c,
+            '\u{200B}'..='\u{200F}'
+                | '\u{061C}'
+                | '\u{202A}'..='\u{202E}'
+                | '\u{2066}'..='\u{2069}'
+                | '\u{FEFF}'
+                | '\u{00AD}'
+        )
+}
+
+/// A name or label from a device or the VM (vendor, product, volume label, threat name...):
+/// `crate::win::sanitize` (control, bidi and invisible characters out, at most ~240 bytes).
+fn clean_name(s: &str) -> String {
+    crate::win::sanitize(s)
+}
+
+/// Free text from a device or the VM (notes, status, serial output): control, bidi and
+/// invisible characters become spaces, at most `max` characters.
+fn clean_text(s: &str, max: usize) -> String {
+    let mut out = String::with_capacity(s.len().min(max));
+    for (i, c) in s.chars().enumerate() {
+        if i >= max {
+            out.push('…');
+            break;
+        }
+        out.push(if hidden_char(c) { ' ' } else { c });
+    }
+    out
+}
+
+/// Caps on what one capture keeps (the helper and the VM are not trusted to be brief).
+const MAX_DISKS: usize = 64;
+const MAX_VOLUMES: usize = 256;
+const MAX_GAPS: usize = 256;
+const MAX_VMETA: usize = 64;
+const MAX_FILES: usize = 20_000;
+/// Path bytes kept over all files.
+const MAX_FILE_BYTES: usize = 32 << 20;
+/// Longest path kept (longer ones are counted as not kept).
+const MAX_PATH_BYTES: usize = 8192;
+const MAX_FLAGS: usize = 32;
+const MAX_DISK_NOTES: usize = 200;
+const MAX_NOTE_CHARS: usize = 1000;
+const MAX_STATUS_CHARS: usize = 400;
+const MAX_ACTIVITY: usize = 300;
+const MAX_NET_LINES: usize = 2000;
+const MAX_NET_CHARS: usize = 600;
+const MAX_NET_FLAGS: usize = 64;
+const MAX_SERIAL_BYTES: usize = 200_000;
+const MAX_TYPED_BYTES: usize = 80_000;
+const MAX_AV: usize = 1000;
+const MAX_AV_OK: usize = 20_000;
+const MAX_AV_UNITS: usize = 256;
+/// Network signals the verdict looks at: always kept, however many others came first.
+const VERDICT_NET_FLAGS: [&str; 7] = [
+    "route-hijack",
+    "wpad",
+    "rogue-ra",
+    "dhcp-offer",
+    "default-route",
+    "dns-server",
+    "routes",
+];
 
 /// What a capture has seen so far. Kept in memory only.
 #[derive(Clone, Default)]
@@ -133,7 +211,19 @@ pub struct CaptureView {
     pub gaps: Vec<CapGap>,
     /// Files past the cap, not kept.
     pub files_dropped: u32,
+    /// Path bytes of the files kept.
+    files_bytes: usize,
     pub disk_notes: Vec<String>,
+    /// Notes past the cap, not kept (the incomplete flag never depends on them).
+    pub notes_dropped: u32,
+    /// Units, volumes, gaps or partition details past the caps, not kept: the listing can't be
+    /// called complete.
+    pub not_kept: u32,
+    /// Lines the app could not take (too long, or the helper's queue overflowed): the listing
+    /// can't be called complete.
+    pub lines_dropped: u64,
+    /// Packets the app could not keep up with (not in the packet view).
+    pub pkts_dropped: u64,
     /// Running in the sandbox VM (real drivers) rather than under the capture driver.
     pub sandbox: bool,
     /// What a fake network adapter sent: "proto  summary  [flags]", newest last, capped.
@@ -142,21 +232,102 @@ pub struct CaptureView {
     pub net_flags: std::collections::BTreeSet<String>,
     /// What a serial port printed.
     pub serial: String,
-    /// Microsoft Defender's detections in the stick's files: (path on the stick, threat).
-    pub av: Vec<(u8, usize, String, String)>,
+    /// A Defender scan of its files was asked for.
+    pub av_requested: bool,
+    /// Microsoft Defender's detections: (unit, volume, path on the stick, threat).
+    pub av: Vec<(u16, usize, String, String)>,
+    /// Detections past the cap, not kept.
+    pub av_dropped: u32,
     /// Files Defender scanned whole and found nothing in: (unit, volume, path). Anything not
     /// here and not in `av` was not scanned (cut, skipped, deleted, or no scan ran).
-    pub av_ok: std::collections::HashSet<(u8, usize, String)>,
-    /// Defender's scan finished: files scanned, detections, complete or partial.
-    pub av_done: Option<(u32, u32, bool)>,
+    pub av_ok: std::collections::HashSet<(u16, usize, String)>,
+    /// Each unit's AVDONE.
+    pub av_done: std::collections::BTreeMap<u16, AvDone>,
+    /// Units the reader did not hand to Defender, and why (AVSKIP).
+    pub av_skip: std::collections::BTreeMap<u16, String>,
     /// The reader said its listing was cut short (an INCOMPLETE line, or a note marked
     /// "incomplete: "). A flag, so no cap on stored notes can lose it.
     pub incomplete: bool,
 }
 
+/// What Defender's scan of one unit came to (an AVDONE line).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct AvDone {
+    /// Files whose copy was started.
+    pub copied: u32,
+    pub hits: u32,
+    /// Every listed file was copied whole.
+    pub complete: bool,
+    /// Defender really scanned (false for a line without the field).
+    pub ran: bool,
+    pub listed: u32,
+    pub whole: u32,
+    pub not_copied: u32,
+    /// Why the scan did not run.
+    pub why: String,
+}
+
+impl AvDone {
+    fn parse(t: &str) -> Option<(u16, AvDone)> {
+        let f: Vec<&str> = t.split('\t').collect();
+        let n = |i: usize| f.get(i).and_then(|v| v.parse().ok()).unwrap_or(0);
+        Some((
+            f.first()?.parse().ok()?,
+            AvDone {
+                copied: n(1),
+                hits: n(2),
+                complete: f.get(3) == Some(&"complete"),
+                ran: f.get(4) == Some(&"true"),
+                listed: n(5),
+                whole: n(6),
+                not_copied: n(7),
+                why: f
+                    .get(8)
+                    .map(|s| clean_text(s, MAX_STATUS_CHARS))
+                    .unwrap_or_default(),
+            },
+        ))
+    }
+}
+
+/// What can be said about Defender and one unit.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum AvVerdict {
+    /// This many detections on the unit (whatever else happened).
+    Found(usize),
+    /// Defender did not scan the unit, for this reason.
+    NotScanned(String),
+    /// Scanned, and every listed file on the unit was scanned whole: nothing found.
+    Clean(usize),
+    /// Scanned, nothing found in `ok` files, but `unscanned` listed files were not scanned
+    /// whole (0 when the count is unknown but not everything was scanned).
+    Partly { ok: usize, unscanned: usize },
+}
+
+impl AvVerdict {
+    /// One line about `unit`. Never "nothing found" unless every listed file was scanned.
+    pub fn text(&self, unit: u16) -> String {
+        let u = unit_label(unit);
+        match self {
+            AvVerdict::Found(n) => format!("Microsoft Defender: {n} detection(s) on {u}"),
+            AvVerdict::NotScanned(why) => format!("Defender did not scan {u} ({why})"),
+            AvVerdict::Clean(n) => {
+                format!("Microsoft Defender: {u}, {n} file(s) scanned, nothing found")
+            }
+            AvVerdict::Partly { ok, unscanned: 0 } => format!(
+                "Microsoft Defender: {u}, nothing found in the {ok} file(s) scanned, but not every file was scanned"
+            ),
+            AvVerdict::Partly { ok, unscanned } => format!(
+                "Microsoft Defender: {u}, nothing found in {ok} file(s); {unscanned} not scanned"
+            ),
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct CapDisk {
-    pub lun: u8,
+    /// `(interface << 8) | LUN` (see [`unit_label`]).
+    pub unit: u16,
     pub vendor: String,
     pub product: String,
     pub revision: String,
@@ -170,7 +341,7 @@ pub struct CapDisk {
 
 #[derive(Clone, Debug, Default)]
 pub struct CapVolume {
-    pub lun: u8,
+    pub unit: u16,
     pub index: usize,
     pub scheme: String,
     pub part_type: String,
@@ -189,7 +360,7 @@ pub struct CapVolume {
 /// between a file system's end and its partition's end. `nonzero`: data was found there.
 #[derive(Clone, Debug, Default)]
 pub struct CapGap {
-    pub lun: u8,
+    pub unit: u16,
     pub start: u64,
     pub sectors: u64,
     pub kind: String,
@@ -199,8 +370,10 @@ pub struct CapGap {
 
 #[derive(Clone, Debug, Default)]
 pub struct CapFile {
-    pub lun: u8,
+    pub unit: u16,
     pub volume: usize,
+    /// As the stick stores it (the identity Defender's lines refer to); draw it through
+    /// `inspector::shown_path`.
     pub path: String,
     pub dir: bool,
     pub size: u64,
@@ -217,11 +390,322 @@ pub struct CapFile {
 }
 
 impl CaptureView {
+    /// An empty view for a capture that was asked to have Defender scan what it reads.
+    pub fn with_defender_scan() -> CaptureView {
+        CaptureView {
+            av_requested: true,
+            ..Default::default()
+        }
+    }
+
     /// The stick's listing is incomplete: a limit, budget, loop or read error cut it short
-    /// (the parser prefixes those notes with "incomplete: "), files were dropped, or a unit
-    /// could not be read at all. Whatever was not listed can't be called clean.
+    /// (the parser prefixes those notes with "incomplete: "), files or other parts of it were
+    /// not kept, lines were lost, or a unit could not be read at all. Whatever was not listed
+    /// can't be called clean.
     pub fn listing_incomplete(&self) -> bool {
-        self.incomplete || self.files_dropped > 0 || self.disks.iter().any(|d| !d.error.is_empty())
+        self.incomplete
+            || self.files_dropped > 0
+            || self.not_kept > 0
+            || self.lines_dropped > 0
+            || self.disks.iter().any(|d| !d.error.is_empty())
+    }
+
+    /// Whether anything about Defender should be said at all.
+    pub fn av_asked(&self) -> bool {
+        self.av_requested
+            || !self.av_done.is_empty()
+            || !self.av_skip.is_empty()
+            || !self.av.is_empty()
+    }
+
+    /// Defender's result for every unit the capture saw (none when no scan was asked for).
+    pub fn av_units(&self) -> Vec<(u16, AvVerdict)> {
+        if !self.av_asked() {
+            return Vec::new();
+        }
+        let mut units: BTreeSet<u16> = self.disks.iter().map(|d| d.unit).collect();
+        units.extend(self.av_done.keys().copied());
+        units.extend(self.av_skip.keys().copied());
+        units.extend(self.av.iter().map(|a| a.0));
+        units.extend(self.files.iter().map(|f| f.unit));
+        units
+            .into_iter()
+            .map(|u| (u, self.av_verdict(u)))
+            .collect()
+    }
+
+    /// Defender's result for one unit.
+    pub fn av_verdict(&self, unit: u16) -> AvVerdict {
+        let hits = self.av.iter().filter(|a| a.0 == unit).count();
+        if hits > 0 {
+            return AvVerdict::Found(hits);
+        }
+        let Some(done) = self.av_done.get(&unit) else {
+            return AvVerdict::NotScanned(match self.av_skip.get(&unit) {
+                Some(why) => why.clone(),
+                None if self.live => "not finished yet".into(),
+                None => "no result came back".into(),
+            });
+        };
+        if !done.ran {
+            return AvVerdict::NotScanned(if done.why.is_empty() {
+                "the scan did not run".into()
+            } else {
+                done.why.clone()
+            });
+        }
+        let mut ok = 0usize;
+        let mut unscanned = 0usize;
+        for f in self
+            .files
+            .iter()
+            .filter(|f| f.unit == unit && !f.dir && !f.deleted)
+        {
+            if self
+                .av_ok
+                .contains(&(f.unit, f.volume, f.path.clone()))
+            {
+                ok += 1;
+            } else {
+                unscanned += 1;
+            }
+        }
+        if unscanned == 0 && done.complete && done.not_copied == 0 && self.files_dropped == 0 {
+            AvVerdict::Clean(ok)
+        } else {
+            AvVerdict::Partly {
+                ok,
+                unscanned: unscanned.max(done.not_copied as usize),
+            }
+        }
+    }
+
+    /// Folds one helper line (kind, then its tab-separated fields) into the view. Every string
+    /// that will be drawn is cleaned here, and every list is capped; whatever a cap drops that
+    /// the listing depends on marks it incomplete.
+    pub fn apply_line(&mut self, kind: &str, text: &str) {
+        match kind {
+            "KEY" => {
+                self.keys += 1;
+                if self.typed.len() < MAX_TYPED_BYTES {
+                    let mut ch = text.chars();
+                    match (ch.next(), ch.next()) {
+                        (Some(c), None) if !hidden_char(c) => self.typed.push(c),
+                        (Some(c), None) => self.typed.push_str(&format!("[U+{:04X}]", c as u32)),
+                        _ => {
+                            let k: String = clean_name(text).chars().take(24).collect();
+                            self.typed.push_str(&format!("[{k}]"));
+                            if text == "ENTER" {
+                                self.typed.push('\n');
+                            }
+                        }
+                    }
+                }
+            }
+            "STATUS" => {
+                self.live = true;
+                self.status = clean_text(text, MAX_STATUS_CHARS);
+                self.notes.push(self.status.clone());
+            }
+            "MOUSE" | "RAW" | "KMSG" => self.notes.push(clean_text(text, MAX_STATUS_CHARS)),
+            "MODE" => self.sandbox = text == "sandbox",
+            "AV" => {
+                self.av_requested = true;
+                let f: Vec<&str> = text.splitn(4, '\t').collect();
+                if let (Some(u), Some(v), Some(p), Some(t)) = (
+                    f.first().and_then(|x| x.parse::<u16>().ok()),
+                    f.get(1).and_then(|x| x.parse::<usize>().ok()),
+                    f.get(2),
+                    f.get(3),
+                ) {
+                    if self.av.len() < MAX_AV {
+                        self.av.push((u, v, p.to_string(), clean_name(t)));
+                    } else {
+                        self.av_dropped += 1;
+                    }
+                }
+            }
+            "AVOK" => {
+                self.av_requested = true;
+                let f: Vec<&str> = text.splitn(3, '\t').collect();
+                if let (Some(u), Some(v), Some(p)) = (
+                    f.first().and_then(|x| x.parse::<u16>().ok()),
+                    f.get(1).and_then(|x| x.parse::<usize>().ok()),
+                    f.get(2),
+                ) {
+                    // Past the cap a file just looks unscanned.
+                    if self.av_ok.len() < MAX_AV_OK {
+                        self.av_ok.insert((u, v, p.to_string()));
+                    }
+                }
+            }
+            "AVDONE" => {
+                self.av_requested = true;
+                if let Some((u, d)) = AvDone::parse(text) {
+                    if self.av_done.len() < MAX_AV_UNITS || self.av_done.contains_key(&u) {
+                        self.av_done.insert(u, d);
+                    }
+                }
+            }
+            "AVSKIP" => {
+                self.av_requested = true;
+                let mut f = text.splitn(2, '\t');
+                if let Some(u) = f.next().and_then(|x| x.parse::<u16>().ok()) {
+                    if self.av_skip.len() < MAX_AV_UNITS || self.av_skip.contains_key(&u) {
+                        let why = clean_text(f.next().unwrap_or(""), MAX_STATUS_CHARS);
+                        self.av_skip.insert(u, why);
+                    }
+                }
+            }
+            "ATTACHED" => {
+                self.live = true;
+                self.status = clean_text(
+                    &format!("attached in the VM: {}", text.replace('\t', "  ")),
+                    MAX_STATUS_CHARS,
+                );
+                self.notes.push(self.status.clone());
+            }
+            "NET" => {
+                let mut f = text.splitn(3, '\t');
+                let (proto, sum, flags) = (
+                    clean_name(f.next().unwrap_or("")),
+                    clean_text(f.next().unwrap_or(""), MAX_NET_CHARS),
+                    f.next().unwrap_or(""),
+                );
+                let flags: Vec<String> = flags
+                    .split(',')
+                    .map(clean_name)
+                    .filter(|x| !x.is_empty())
+                    .take(MAX_FLAGS)
+                    .collect();
+                for fl in &flags {
+                    if self.net_flags.len() < MAX_NET_FLAGS
+                        || VERDICT_NET_FLAGS.contains(&fl.as_str())
+                    {
+                        self.net_flags.insert(fl.clone());
+                    }
+                }
+                if self.net.len() >= MAX_NET_LINES {
+                    self.net.drain(..500);
+                }
+                self.net.push(if flags.is_empty() {
+                    format!("{proto}  {sum}")
+                } else {
+                    format!("{proto}  {sum}  [{}]", flags.join(","))
+                });
+            }
+            "SERIAL" => {
+                if self.serial.len() < MAX_SERIAL_BYTES {
+                    let room = MAX_SERIAL_BYTES - self.serial.len();
+                    self.serial.push_str(&clean_text(text, room));
+                    self.serial.push('\n');
+                }
+            }
+            "DISK" => match CapDisk::parse(text) {
+                Some(d) => {
+                    if let Some(i) = self.disks.iter().position(|x| x.unit == d.unit) {
+                        // One unit reported twice: its listings may be mixed. Never let the
+                        // second report clear the first one's error.
+                        self.incomplete = true;
+                        let note = format!(
+                            "{} was reported twice; what is listed for it may be mixed",
+                            unit_label(d.unit)
+                        );
+                        let old = &mut self.disks[i];
+                        if !d.error.is_empty() && old.error != d.error {
+                            old.error = if old.error.is_empty() {
+                                d.error
+                            } else {
+                                clean_text(&format!("{}; {}", old.error, d.error), 2000)
+                            };
+                        }
+                        self.push_note(note, true);
+                    } else if self.disks.len() < MAX_DISKS {
+                        self.disks.push(d);
+                    } else {
+                        self.not_kept += 1;
+                    }
+                }
+                None => self.not_kept += 1,
+            },
+            "VOL" => match CapVolume::parse(text) {
+                Some(v) if self.volumes.len() < MAX_VOLUMES => self.volumes.push(v),
+                _ => self.not_kept += 1,
+            },
+            "VMETA" => {
+                let f: Vec<&str> = text.splitn(4, '\t').collect();
+                if let (Some(u), Some(i), Some(k), Some(v)) = (
+                    f.first().and_then(|x| x.parse::<u16>().ok()),
+                    f.get(1).and_then(|x| x.parse::<usize>().ok()),
+                    f.get(2),
+                    f.get(3),
+                ) {
+                    if let Some(vol) = self
+                        .volumes
+                        .iter_mut()
+                        .find(|x| x.unit == u && x.index == i)
+                    {
+                        if vol.meta.len() < MAX_VMETA {
+                            vol.meta.push((clean_name(k), clean_name(v)));
+                        }
+                    }
+                }
+            }
+            "GAP" => match CapGap::parse(text) {
+                Some(g) if self.gaps.len() < MAX_GAPS => self.gaps.push(g),
+                _ => self.not_kept += 1,
+            },
+            "FILE" => match CapFile::parse(text) {
+                Some(f)
+                    if self.files.len() < MAX_FILES
+                        && f.path.len() <= MAX_PATH_BYTES
+                        && self.files_bytes + f.path.len() <= MAX_FILE_BYTES =>
+                {
+                    self.files_bytes += f.path.len();
+                    std::sync::Arc::make_mut(&mut self.files).push(f)
+                }
+                Some(_) => self.files_dropped += 1,
+                // A file line we can't read is a file we can't show.
+                None => self.incomplete = true,
+            },
+            "NOTE" | "INCOMPLETE" => {
+                let t = clean_text(text, MAX_NOTE_CHARS);
+                let inc = kind == "INCOMPLETE" || t.contains("incomplete: ");
+                if inc {
+                    self.incomplete = true;
+                }
+                self.push_note(t, kind == "INCOMPLETE");
+            }
+            "DROPPED" => {
+                let mut f = text.split('\t');
+                let mut n = || f.next().and_then(|x| x.parse::<u64>().ok()).unwrap_or(0);
+                let (pkts, lines) = (n(), n());
+                self.pkts_dropped = self.pkts_dropped.saturating_add(pkts);
+                self.lines_dropped = self.lines_dropped.saturating_add(lines);
+            }
+            "DONE" | "ERROR" => {
+                self.live = false;
+                self.failed = kind == "ERROR";
+                self.status = clean_text(text, MAX_STATUS_CHARS);
+                self.notes.push(self.status.clone());
+            }
+            "END" => self.live = false, // the helper exited
+            _ => {}
+        }
+        if self.notes.len() > MAX_ACTIVITY {
+            self.notes.drain(..100);
+        }
+    }
+
+    /// A storage note; the reasons a listing is incomplete get room past the cap.
+    fn push_note(&mut self, t: String, incomplete: bool) {
+        if self.disk_notes.len() < MAX_DISK_NOTES
+            || (incomplete && self.disk_notes.len() < 2 * MAX_DISK_NOTES)
+        {
+            self.disk_notes.push(t);
+        } else {
+            self.notes_dropped += 1;
+        }
     }
 }
 
@@ -229,15 +713,18 @@ impl CapDisk {
     fn parse(t: &str) -> Option<CapDisk> {
         let f: Vec<&str> = t.split('\t').collect();
         Some(CapDisk {
-            lun: f.first()?.parse().ok()?,
-            vendor: f.get(1)?.to_string(),
-            product: f.get(2)?.to_string(),
-            revision: f.get(3)?.to_string(),
+            unit: f.first()?.parse().ok()?,
+            vendor: clean_name(f.get(1)?),
+            product: clean_name(f.get(2)?),
+            revision: clean_name(f.get(3)?),
             blocks: f.get(4)?.parse().unwrap_or(0),
             block_size: f.get(5)?.parse().unwrap_or(0),
             device_type: f.get(6)?.parse().unwrap_or(0),
             removable: f.get(7) == Some(&"true"),
-            error: f.get(8).map(|s| s.to_string()).unwrap_or_default(),
+            error: f
+                .get(8)
+                .map(|s| clean_text(s, MAX_STATUS_CHARS))
+                .unwrap_or_default(),
         })
     }
 }
@@ -246,16 +733,16 @@ impl CapVolume {
     fn parse(t: &str) -> Option<CapVolume> {
         let f: Vec<&str> = t.split('\t').collect();
         Some(CapVolume {
-            lun: f.first()?.parse().ok()?,
+            unit: f.first()?.parse().ok()?,
             index: f.get(1)?.parse().ok()?,
-            scheme: f.get(2)?.to_string(),
-            part_type: f.get(3)?.to_string(),
-            fs: f.get(4)?.to_string(),
+            scheme: clean_name(f.get(2)?),
+            part_type: clean_name(f.get(3)?),
+            fs: clean_name(f.get(4)?),
             start: f.get(5)?.parse().unwrap_or(0),
             sectors: f.get(6)?.parse().unwrap_or(0),
-            label: f.get(7).map(|s| s.to_string()).unwrap_or_default(),
+            label: f.get(7).map(|s| clean_name(s)).unwrap_or_default(),
             hidden: f.get(8) == Some(&"true"),
-            part_name: f.get(9).map(|s| s.to_string()).unwrap_or_default(),
+            part_name: f.get(9).map(|s| clean_name(s)).unwrap_or_default(),
             meta: Vec::new(),
         })
     }
@@ -265,10 +752,10 @@ impl CapGap {
     fn parse(t: &str) -> Option<CapGap> {
         let f: Vec<&str> = t.split('\t').collect();
         Some(CapGap {
-            lun: f.first()?.parse().ok()?,
+            unit: f.first()?.parse().ok()?,
             start: f.get(1)?.parse().ok()?,
             sectors: f.get(2)?.parse().ok()?,
-            kind: f.get(3)?.to_string(),
+            kind: clean_name(f.get(3)?),
             nonzero: f.get(4) == Some(&"true"),
             sampled: f.get(5).and_then(|v| v.parse().ok()).unwrap_or(0),
         })
@@ -279,26 +766,27 @@ impl CapFile {
     fn parse(t: &str) -> Option<CapFile> {
         let f: Vec<&str> = t.split('\t').collect();
         Some(CapFile {
-            lun: f.first()?.parse().ok()?,
+            unit: f.first()?.parse().ok()?,
             volume: f.get(1)?.parse().ok()?,
             path: f.get(2)?.to_string(),
             dir: f.get(3) == Some(&"true"),
             size: f.get(4)?.parse().unwrap_or(0),
             hidden: f.get(5) == Some(&"true"),
             system: f.get(6) == Some(&"true"),
-            modified: f.get(7).map(|s| s.to_string()).unwrap_or_default(),
+            modified: f.get(7).map(|s| clean_name(s)).unwrap_or_default(),
             flags: f
                 .get(8)
                 .map(|s| {
                     s.split(',')
+                        .map(clean_name)
                         .filter(|x| !x.is_empty())
-                        .map(String::from)
+                        .take(MAX_FLAGS)
                         .collect()
                 })
                 .unwrap_or_default(),
-            created: f.get(9).map(|s| s.to_string()).unwrap_or_default(),
-            accessed: f.get(10).map(|s| s.to_string()).unwrap_or_default(),
-            attrs: f.get(11).map(|s| s.to_string()).unwrap_or_default(),
+            created: f.get(9).map(|s| clean_name(s)).unwrap_or_default(),
+            accessed: f.get(10).map(|s| clean_name(s)).unwrap_or_default(),
+            attrs: f.get(11).map(|s| clean_name(s)).unwrap_or_default(),
             deleted: f.get(12) == Some(&"true"),
         })
     }
@@ -1108,153 +1596,9 @@ impl Model {
             }
             Event::Capture { root, kind, text } => {
                 if let Some(d) = self.device_mut(root) {
-                    let c = d.capture.get_or_insert_with(CaptureView::default);
-                    match kind.as_str() {
-                        "KEY" => {
-                            c.keys += 1;
-                            if c.typed.chars().count() < 20_000 {
-                                if text.chars().count() == 1 {
-                                    c.typed.push_str(text);
-                                } else {
-                                    c.typed.push_str(&format!("[{text}]"));
-                                    if text == "ENTER" {
-                                        c.typed.push('\n');
-                                    }
-                                }
-                            }
-                        }
-                        "STATUS" => {
-                            c.live = true;
-                            c.status = text.clone();
-                            c.notes.push(text.clone());
-                        }
-                        "MOUSE" | "RAW" | "KMSG" => c.notes.push(text.clone()),
-                        "MODE" => c.sandbox = text == "sandbox",
-                        "AV" => {
-                            let f: Vec<&str> = text.splitn(4, '\t').collect();
-                            if let (Some(l), Some(v), Some(p), Some(t)) = (
-                                f.first().and_then(|x| x.parse::<u8>().ok()),
-                                f.get(1).and_then(|x| x.parse::<usize>().ok()),
-                                f.get(2),
-                                f.get(3),
-                            ) {
-                                if c.av.len() < 1000 {
-                                    c.av.push((l, v, p.to_string(), t.to_string()));
-                                }
-                            }
-                        }
-                        "AVOK" => {
-                            let f: Vec<&str> = text.splitn(3, '\t').collect();
-                            if let (Some(l), Some(v), Some(p)) = (
-                                f.first().and_then(|x| x.parse::<u8>().ok()),
-                                f.get(1).and_then(|x| x.parse::<usize>().ok()),
-                                f.get(2),
-                            ) {
-                                if c.av_ok.len() < 20_000 {
-                                    c.av_ok.insert((l, v, p.to_string()));
-                                }
-                            }
-                        }
-                        "AVDONE" => {
-                            let f: Vec<&str> = text.split('\t').collect();
-                            let n = |i: usize| f.get(i).and_then(|v| v.parse().ok()).unwrap_or(0);
-                            c.av_done = Some((n(1), n(2), f.get(3) == Some(&"complete")));
-                        }
-                        "ATTACHED" => {
-                            c.live = true;
-                            c.status = format!("attached in the VM: {}", text.replace('\t', "  "));
-                            c.notes.push(c.status.clone());
-                        }
-                        "NET" => {
-                            let mut f = text.splitn(3, '\t');
-                            let (proto, sum, flags) = (
-                                f.next().unwrap_or(""),
-                                f.next().unwrap_or(""),
-                                f.next().unwrap_or(""),
-                            );
-                            for fl in flags.split(',').filter(|x| !x.is_empty()) {
-                                c.net_flags.insert(fl.to_string());
-                            }
-                            if c.net.len() >= 2000 {
-                                c.net.drain(..500);
-                            }
-                            c.net.push(if flags.is_empty() {
-                                format!("{proto}  {sum}")
-                            } else {
-                                format!("{proto}  {sum}  [{flags}]")
-                            });
-                        }
-                        "SERIAL" => {
-                            if c.serial.len() < 200_000 {
-                                c.serial.push_str(text);
-                                c.serial.push('\n');
-                            }
-                        }
-                        "DISK" => {
-                            if let Some(d) = CapDisk::parse(text) {
-                                c.disks.retain(|x| x.lun != d.lun);
-                                c.disks.push(d);
-                            }
-                        }
-                        "VOL" => {
-                            if let Some(v) = CapVolume::parse(text) {
-                                c.volumes.push(v);
-                            }
-                        }
-                        "VMETA" => {
-                            let f: Vec<&str> = text.splitn(4, '\t').collect();
-                            if let (Some(l), Some(i), Some(k), Some(v)) = (
-                                f.first().and_then(|x| x.parse::<u8>().ok()),
-                                f.get(1).and_then(|x| x.parse::<usize>().ok()),
-                                f.get(2),
-                                f.get(3),
-                            ) {
-                                if let Some(vol) =
-                                    c.volumes.iter_mut().find(|x| x.lun == l && x.index == i)
-                                {
-                                    if vol.meta.len() < 64 {
-                                        vol.meta.push((k.to_string(), v.to_string()));
-                                    }
-                                }
-                            }
-                        }
-                        "GAP" => {
-                            if let Some(g) = CapGap::parse(text) {
-                                if c.gaps.len() < 256 {
-                                    c.gaps.push(g);
-                                }
-                            }
-                        }
-                        "FILE" => match CapFile::parse(text) {
-                            Some(f) if c.files.len() < 20_000 => {
-                                std::sync::Arc::make_mut(&mut c.files).push(f)
-                            }
-                            Some(_) => c.files_dropped += 1,
-                            // A file line we can't read is a file we can't show.
-                            None => c.incomplete = true,
-                        },
-                        "NOTE" | "INCOMPLETE" => {
-                            if kind == "INCOMPLETE" || text.contains("incomplete: ") {
-                                c.incomplete = true;
-                            }
-                            if c.disk_notes.len() < 200 {
-                                c.disk_notes.push(text.clone());
-                            } else if kind == "INCOMPLETE" {
-                                // The reason it is incomplete is always kept.
-                                c.disk_notes.push(text.clone());
-                            }
-                        }
-                        "DONE" | "ERROR" => {
-                            c.live = false;
-                            c.failed = kind == "ERROR";
-                            c.status = text.clone();
-                            c.notes.push(text.clone());
-                        }
-                        _ => c.live = false, // END: the helper exited
-                    }
-                    if c.notes.len() > 300 {
-                        c.notes.drain(..100);
-                    }
+                    d.capture
+                        .get_or_insert_with(CaptureView::default)
+                        .apply_line(kind, text);
                 }
                 if kind == "DONE" || kind == "ERROR" {
                     let (icon, tone) = if kind == "DONE" {
@@ -1262,7 +1606,7 @@ impl Model {
                     } else {
                         (RowIcon::Warn, 1)
                     };
-                    self.push_row(&s, icon, "Capture ended", text.clone(), tone);
+                    self.push_row(&s, icon, "Capture ended", clean_text(text, 300), tone);
                 }
             }
             Event::ShortcutPassed { combo } => {
@@ -1286,5 +1630,237 @@ impl Model {
             Event::CodeExhausted => {}
             Event::RunSelfTest | Event::ShowWindow | Event::Tray(_) | Event::Quit => {}
         }
+    }
+}
+
+#[cfg(test)]
+mod capture_tests {
+    use super::*;
+
+    fn view(lines: &[(&str, &str)]) -> CaptureView {
+        let mut c = CaptureView::default();
+        for (k, t) in lines {
+            c.apply_line(k, t);
+        }
+        c
+    }
+
+    fn file(unit: u16, path: &str) -> String {
+        format!("{unit}\t0\t{path}\tfalse\t10\tfalse\tfalse\t\t\t\t\t\tfalse")
+    }
+
+    /// Two mass-storage interfaces each have a LUN 0: interface 1's clean unit must not replace
+    /// interface 0's failing one, nor its AVOK clear interface 0's file of the same name.
+    #[test]
+    fn units_on_two_interfaces_do_not_collide() {
+        let a = 0u16; // interface 0, LUN 0
+        let b = crate::gate::msc::unit_id(1, 0);
+        let c = view(&[
+            ("DISK", &format!("{a}\tEvil\tA\t1\t0\t512\t0\ttrue\tnot ready (no medium)")),
+            ("INCOMPLETE", "unit 0: not read: not ready"),
+            ("DISK", &format!("{b}\tNice\tB\t1\t100\t512\t0\ttrue\t")),
+            ("FILE", &file(a, "\\run.exe")),
+            ("FILE", &file(b, "\\run.exe")),
+            ("AVOK", &format!("{b}\t0\t\\run.exe")),
+            ("AVDONE", &format!("{b}\t1\t0\tcomplete\ttrue\t1\t1\t0\t")),
+        ]);
+        assert_eq!(c.disks.len(), 2);
+        assert_eq!(c.disks[0].error, "not ready (no medium)");
+        assert!(c.listing_incomplete());
+        assert!(c.av_ok.contains(&(b, 0, "\\run.exe".into())));
+        assert!(!c.av_ok.contains(&(a, 0, "\\run.exe".into())));
+        assert_eq!(c.av_verdict(b), AvVerdict::Clean(1));
+        // Unit 0 was never scanned: said so, by its own name.
+        assert!(matches!(c.av_verdict(a), AvVerdict::NotScanned(_)));
+        assert_eq!(unit_label(b), "unit 1:0");
+    }
+
+    #[test]
+    fn a_unit_reported_twice_keeps_its_error() {
+        let c = view(&[
+            ("DISK", "0\tA\tB\t1\t0\t512\t0\ttrue\tread failed"),
+            ("DISK", "0\tA\tB\t1\t100\t512\t0\ttrue\t"),
+        ]);
+        assert_eq!(c.disks.len(), 1);
+        assert_eq!(c.disks[0].error, "read failed");
+        assert!(c.incomplete);
+    }
+
+    #[test]
+    fn nothing_found_only_when_every_file_was_scanned() {
+        let base = [
+            ("DISK", "0\tA\tB\t1\t100\t512\t0\ttrue\t"),
+            ("FILE", "0\t0\t\\a.txt\tfalse\t1\tfalse\tfalse\t\t\t\t\t\tfalse"),
+            ("FILE", "0\t0\t\\b.exe\tfalse\t1\tfalse\tfalse\t\t\t\t\t\tfalse"),
+            ("FILE", "0\t0\t\\dir\ttrue\t0\tfalse\tfalse\t\t\t\t\t\tfalse"),
+            ("FILE", "0\t0\t\\gone.exe\tfalse\t1\tfalse\tfalse\t\t\t\t\t\ttrue"),
+            ("AVOK", "0\t0\t\\a.txt"),
+        ];
+        // The scan ran, but \b.exe has no AVOK: not "nothing found".
+        let mut c = view(&base);
+        c.apply_line("AVDONE", "0\t2\t0\tcomplete\ttrue\t2\t2\t0\t");
+        assert_eq!(c.av_verdict(0), AvVerdict::Partly { ok: 1, unscanned: 1 });
+        assert!(c.av_verdict(0).text(0).contains("1 not scanned"));
+        // Both scanned: nothing found (directories and deleted entries don't count).
+        c.apply_line("AVOK", "0\t0\t\\b.exe");
+        assert_eq!(c.av_verdict(0), AvVerdict::Clean(2));
+        assert!(c.av_verdict(0).text(0).contains("nothing found"));
+        // The same, but the scan did not run (MpCmdRun failed): never "nothing found".
+        let mut c = view(&base);
+        c.apply_line("AVOK", "0\t0\t\\b.exe");
+        c.apply_line(
+            "AVDONE",
+            "0\t2\t0\tcomplete\tfalse\t2\t2\t0\tMpCmdRun failed: hr = 0x800106BA",
+        );
+        let v = c.av_verdict(0);
+        assert_eq!(v.text(0), "Defender did not scan unit 0 (MpCmdRun failed: hr = 0x800106BA)");
+        // An AVDONE from before the `ran` field: not a scan either.
+        let mut c = view(&base);
+        c.apply_line("AVOK", "0\t0\t\\b.exe");
+        c.apply_line("AVDONE", "0\t2\t0\tcomplete");
+        assert!(matches!(c.av_verdict(0), AvVerdict::NotScanned(_)));
+        // Ran, every listed file has an AVOK, but the extraction was partial.
+        let mut c = view(&base);
+        c.apply_line("AVOK", "0\t0\t\\b.exe");
+        c.apply_line("AVDONE", "0\t2\t0\tpartial\ttrue\t3\t2\t1\t");
+        assert_eq!(c.av_verdict(0), AvVerdict::Partly { ok: 2, unscanned: 1 });
+    }
+
+    #[test]
+    fn every_listed_unit_gets_a_defender_line() {
+        let mut c = CaptureView::with_defender_scan();
+        for (k, t) in [
+            ("DISK", "0\tA\tB\t1\t100\t512\t0\ttrue\t"),
+            ("DISK", "1\tA\tCD\t1\t100\t2048\t5\ttrue\t"),
+            ("DISK", "2\tA\tC\t1\t100\t512\t0\ttrue\t"),
+            ("AVSKIP", "1\tCD contents are not copied out for scanning"),
+            ("AVDONE", "0\t0\t0\tcomplete\tfalse\t0\t0\t0\tno files to scan"),
+            ("END", ""),
+        ] {
+            c.apply_line(k, t);
+        }
+        let lines: Vec<String> = c.av_units().iter().map(|(u, v)| v.text(*u)).collect();
+        assert_eq!(
+            lines,
+            vec![
+                "Defender did not scan unit 0 (no files to scan)",
+                "Defender did not scan unit 1 (CD contents are not copied out for scanning)",
+                "Defender did not scan unit 2 (no result came back)",
+            ]
+        );
+        // Without a scan asked for, nothing is said.
+        let c = view(&[("DISK", "0\tA\tB\t1\t100\t512\t0\ttrue\t")]);
+        assert!(c.av_units().is_empty());
+    }
+
+    #[test]
+    fn detections_win_over_everything() {
+        let c = view(&[
+            ("DISK", "0\tA\tB\t1\t100\t512\t0\ttrue\t"),
+            ("AV", "0\t0\t\\x.exe\tTrojan:Win32/Test"),
+            ("AVDONE", "0\t1\t1\tcomplete\tfalse\t1\t0\t0\tstopped during the scan"),
+        ]);
+        assert_eq!(c.av_verdict(0), AvVerdict::Found(1));
+    }
+
+    #[test]
+    fn device_strings_are_cleaned_when_parsed() {
+        let c = view(&[
+            ("DISK", "0\tEvil\u{202E}rodneV\tStick\u{0007}\t1\t1\t512\t0\ttrue\t"),
+            ("VOL", "0\t0\tMBR\t0x0C\tFAT32\t0\t1\tLA\u{2067}BEL\tfalse\tpart\u{200B}name"),
+            ("VMETA", "0\t0\tOEM\u{202E}\tMS\u{0000}WIN"),
+            ("AV", "0\t0\t\\x.exe\tTrojan\u{202E}:exe"),
+            ("STATUS", "VM: \u{202E}gnihton"),
+            ("NOTE", "unit 0: \u{1B}[2Jcleared"),
+            ("KEY", "\u{202E}"),
+            ("KEY", "a"),
+        ]);
+        let all = [
+            c.disks[0].vendor.as_str(),
+            &c.disks[0].product,
+            &c.volumes[0].label,
+            &c.volumes[0].part_name,
+            &c.volumes[0].meta[0].0,
+            &c.volumes[0].meta[0].1,
+            &c.av[0].3,
+            &c.status,
+            &c.disk_notes[0],
+            &c.typed,
+        ];
+        for s in all {
+            assert!(!s.chars().any(hidden_char), "{s:?}");
+        }
+        assert_eq!(c.typed, "[U+202E]a");
+        // Paths stay as stored: they are what Defender's lines refer to.
+        assert_eq!(c.av[0].2, "\\x.exe");
+    }
+
+    #[test]
+    fn what_is_kept_is_capped_and_drops_are_counted() {
+        let mut c = CaptureView::default();
+        for i in 0..(MAX_VOLUMES + 5) {
+            c.apply_line("VOL", &format!("0\t{i}\tMBR\tt\tFAT\t0\t1\t\tfalse\t"));
+        }
+        assert_eq!(c.volumes.len(), MAX_VOLUMES);
+        assert_eq!(c.not_kept, 5);
+        assert!(c.listing_incomplete());
+        let mut c = CaptureView::default();
+        for i in 0..(MAX_GAPS + 1) {
+            c.apply_line("GAP", &format!("0\t{i}\t1\tunallocated\tfalse\t0"));
+        }
+        assert_eq!(c.gaps.len(), MAX_GAPS);
+        assert!(c.listing_incomplete());
+        // Notes: capped, but an INCOMPLETE always sets the flag.
+        let mut c = CaptureView::default();
+        for _ in 0..(3 * MAX_DISK_NOTES) {
+            c.apply_line("NOTE", &"x".repeat(5000));
+        }
+        assert_eq!(c.disk_notes.len(), MAX_DISK_NOTES);
+        assert!(c.disk_notes[0].chars().count() <= MAX_NOTE_CHARS + 1);
+        assert!(!c.incomplete);
+        for _ in 0..(3 * MAX_DISK_NOTES) {
+            c.apply_line("INCOMPLETE", "unit 0: cut");
+        }
+        assert!(c.incomplete);
+        assert_eq!(c.disk_notes.len(), 2 * MAX_DISK_NOTES);
+        assert!(c.notes_dropped > 0);
+        // Network: lines, line length and signals capped; the verdict's signals always kept.
+        let mut c = CaptureView::default();
+        for i in 0..200 {
+            c.apply_line("NET", &format!("udp\t{}\tjunk-{i}", "s".repeat(10_000)));
+        }
+        c.apply_line("NET", "udp\tx\troute-hijack");
+        assert!(c.net_flags.len() <= MAX_NET_FLAGS + VERDICT_NET_FLAGS.len());
+        assert!(c.net_flags.contains("route-hijack"));
+        assert!(c.net.iter().all(|l| l.chars().count() < MAX_NET_CHARS + 64));
+        // Serial output stays within its cap.
+        let mut c = CaptureView::default();
+        for _ in 0..10 {
+            c.apply_line("SERIAL", &"y".repeat(60_000));
+        }
+        assert!(c.serial.len() <= MAX_SERIAL_BYTES + 8);
+        // Over-long paths are counted, not kept.
+        let mut c = CaptureView::default();
+        c.apply_line("FILE", &file(0, &format!("\\{}", "p".repeat(MAX_PATH_BYTES))));
+        assert_eq!(c.files_dropped, 1);
+        assert!(c.listing_incomplete());
+        // Lines the reader could not hand over.
+        let mut c = CaptureView::default();
+        c.apply_line("DROPPED", "10\t0");
+        assert_eq!(c.pkts_dropped, 10);
+        assert!(!c.listing_incomplete());
+        c.apply_line("DROPPED", "0\t2");
+        assert!(c.listing_incomplete());
+    }
+
+    #[test]
+    fn packet_data_is_capped() {
+        let hex = "AB".repeat(100_000);
+        let p = Packet::parse(1, "dev", &format!("5\tin\t81\tbulk\t08\t-\t100000\t{hex}")).unwrap();
+        assert_eq!(p.data.len(), MAX_PACKET_DATA);
+        assert_eq!(p.len, 100_000);
+        // A multi-byte character at the cut does not break it.
+        let odd = format!("{}é{}", "A".repeat(MAX_PACKET_DATA * 2 - 1), "B".repeat(10));
+        assert!(Packet::parse(2, "dev", &format!("5\tin\t81\tbulk\t08\t-\t1\t{odd}")).is_some());
     }
 }

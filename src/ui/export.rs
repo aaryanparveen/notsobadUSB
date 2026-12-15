@@ -71,8 +71,8 @@ pub fn export(app: &App, id: &str) -> Result<String, String> {
             .iter()
             .map(|d| {
                 format!(
-                    "{{\"lun\": {}, \"vendor\": {}, \"product\": {}, \"revision\": {}, \"blocks\": {}, \"block_size\": {}, \"error\": {}}}",
-                    d.lun, j(&d.vendor), j(&d.product), j(&d.revision), d.blocks, d.block_size, j(&d.error)
+                    "{{\"unit\": {}, \"interface\": {}, \"lun\": {}, \"vendor\": {}, \"product\": {}, \"revision\": {}, \"blocks\": {}, \"block_size\": {}, \"scsi_type\": {}, \"error\": {}}}",
+                    d.unit, d.unit >> 8, d.unit & 0xFF, j(&d.vendor), j(&d.product), j(&d.revision), d.blocks, d.block_size, d.device_type, j(&d.error)
                 )
             })
             .collect();
@@ -82,8 +82,8 @@ pub fn export(app: &App, id: &str) -> Result<String, String> {
             .iter()
             .map(|v| {
                 format!(
-                    "{{\"lun\": {}, \"index\": {}, \"scheme\": {}, \"type\": {}, \"fs\": {}, \"label\": {}, \"sectors\": {}}}",
-                    v.lun, v.index, j(&v.scheme), j(&v.part_type), j(&v.fs), j(&v.label), v.sectors
+                    "{{\"unit\": {}, \"index\": {}, \"scheme\": {}, \"type\": {}, \"fs\": {}, \"label\": {}, \"sectors\": {}, \"hidden\": {}}}",
+                    v.unit, v.index, j(&v.scheme), j(&v.part_type), j(&v.fs), j(&v.label), v.sectors, v.hidden
                 )
             })
             .collect();
@@ -93,9 +93,12 @@ pub fn export(app: &App, id: &str) -> Result<String, String> {
             .iter()
             .map(|f| {
                 format!(
-                    "{{\"path\": {}, \"dir\": {}, \"size\": {}, \"hidden\": {}, \"modified\": {}, \"flags\": [{}]}}",
+                    "{{\"unit\": {}, \"volume\": {}, \"path\": {}, \"dir\": {}, \"deleted\": {}, \"size\": {}, \"hidden\": {}, \"modified\": {}, \"flags\": [{}]}}",
+                    f.unit,
+                    f.volume,
                     j(&f.path),
                     f.dir,
+                    f.deleted,
                     f.size,
                     f.hidden,
                     j(&f.modified),
@@ -105,6 +108,9 @@ pub fn export(app: &App, id: &str) -> Result<String, String> {
             .collect();
         kv("files", format!("[{}]", files.join(",\n    ")));
         kv("files_not_kept", c.files_dropped.to_string());
+        kv("parts_not_kept", c.not_kept.to_string());
+        kv("lines_not_taken", c.lines_dropped.to_string());
+        kv("packets_not_kept", c.pkts_dropped.to_string());
         kv(
             "network_signals",
             format!(
@@ -128,11 +134,32 @@ pub fn export(app: &App, id: &str) -> Result<String, String> {
             ),
         );
         kv("serial", j(&c.serial));
+        // Per unit: whether Defender really scanned, and what can be said.
+        let units: Vec<String> = c
+            .av_units()
+            .iter()
+            .map(|(u, v)| {
+                let d = c.av_done.get(u).cloned().unwrap_or_default();
+                format!(
+                    "{{\"unit\": {u}, \"result\": {}, \"avdone\": {}, \"ran\": {}, \"complete\": {}, \"listed\": {}, \"copied_whole\": {}, \"not_copied\": {}, \"why_not\": {}}}",
+                    j(&v.text(*u)),
+                    c.av_done.contains_key(u),
+                    d.ran,
+                    d.complete,
+                    d.listed,
+                    d.whole,
+                    d.not_copied,
+                    j(c.av_skip.get(u).map(String::as_str).unwrap_or(&d.why))
+                )
+            })
+            .collect();
         kv(
             "defender",
             format!(
-                "{{\"done\": {}, \"detections\": [{}]}}",
-                c.av_done.is_some(),
+                "{{\"asked\": {}, \"units\": [{}], \"detections_not_kept\": {}, \"detections\": [{}]}}",
+                c.av_asked(),
+                units.join(", "),
+                c.av_dropped,
                 c.av.iter()
                     .map(|(l, v, p, t)| {
                         format!(
