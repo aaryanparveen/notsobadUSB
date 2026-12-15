@@ -32,6 +32,8 @@ pub struct DeviceEntry {
     pub burst: Option<(TimingRule, u32)>,
     pub held_keyboard: bool,
     pub letters: String,
+    /// Switched off by the keyboard shield, waiting for Allow (or unplug).
+    pub switched_off: bool,
 }
 
 /// IfaceClass as an orderable key.
@@ -218,6 +220,7 @@ impl Model {
                 burst: None,
                 held_keyboard: false,
                 letters: String::new(),
+                switched_off: false,
             });
         }
         m.selected = m.devices.first().map(|d| d.id.clone());
@@ -337,6 +340,7 @@ impl Model {
                                 burst: None,
                                 held_keyboard: false,
                                 letters: String::new(),
+                                switched_off: false,
                             },
                         );
                         self.selected = Some(root.clone());
@@ -490,6 +494,7 @@ impl Model {
                             burst: None,
                             held_keyboard: false,
                             letters: String::new(),
+                            switched_off: false,
                         },
                     );
                     self.selected = Some(root.clone());
@@ -513,6 +518,21 @@ impl Model {
                 for d in self.devices.iter_mut().filter(|d| d.present) {
                     d.dirty_since = Some(tick_ms());
                 }
+            }
+            Event::SwitchedOff { root, class } => {
+                if let Some(d) = self.device_mut(root) {
+                    d.switched_off = true;
+                    d.dirty_since = Some(tick_ms());
+                }
+                self.selected = Some(root.clone());
+                self.push_row(&s, RowIcon::Lock, "Device switched off", format!("untrusted {} · your own keyboard and mouse keep working", class.label().to_lowercase()), 2);
+            }
+            Event::SwitchedOffEnded { root, allowed } => {
+                if let Some(d) = self.device_mut(root) {
+                    d.switched_off = false;
+                    d.dirty_since = Some(tick_ms());
+                }
+                self.push_row(&s, if *allowed { RowIcon::Check } else { RowIcon::ArrowOut }, if *allowed { "Device allowed" } else { "Switched-off device unplugged" }, short_id(root), if *allowed { 3 } else { 0 });
             }
             Event::ShortcutPassed { combo } => {
                 self.push_row(&s, RowIcon::Warn, format!("{combo} reached Windows"), "within a minute of a USB device arriving; not blocked by any rule", 1);

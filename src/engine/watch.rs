@@ -102,6 +102,42 @@ fn usb_ish(inst: &str) -> bool {
     P.iter().any(|p| u.starts_with(p))
 }
 
+/// Switches an untrusted device off. Only when running elevated, never a hub (that would
+/// take down whatever is plugged in behind it). Not persistent: re-plugging brings it back
+/// as a new arrival, which is checked again.
+fn try_switch_off(shared: &super::Shared, root_upper: &str) -> bool {
+    use windows_sys::Win32::Devices::DeviceAndDriverInstallation::CM_Disable_DevNode;
+    const CM_DISABLE_ABSOLUTE: u32 = 0x1;
+    const CM_DISABLE_UI_NOT_OK: u32 = 0x4;
+    if !crate::gate::is_elevated() {
+        return false;
+    }
+    let Some(dn) = cfg::locate(root_upper, false) else { return false };
+    if cfg::is_hub(dn, root_upper) {
+        return false;
+    }
+    if unsafe { CM_Disable_DevNode(dn, CM_DISABLE_ABSOLUTE | CM_DISABLE_UI_NOT_OK) } != 0 {
+        return false;
+    }
+    if let Ok(mut s) = shared.switched_off.lock() {
+        s.insert(root_upper.to_string());
+    }
+    true
+}
+
+/// Switches a device back on (after you allowed it).
+pub fn switch_on(root_upper: &str) -> bool {
+    use windows_sys::Win32::Devices::DeviceAndDriverInstallation::CM_Enable_DevNode;
+    let Some(dn) = cfg::locate(root_upper, false) else { return false };
+    unsafe { CM_Enable_DevNode(dn, 0) == 0 }
+}
+
+/// True if a USB device other than `root` arrived within the settle window.
+fn other_device_settling(root_upper: &str, settle_ms: u64) -> bool {
+    let now = crate::win::tick_ms();
+    ARRIVALS.lock().ok().and_then(|a| a.as_ref().map(|m| m.iter().any(|(r, t)| r != root_upper && now.saturating_sub(*t) < settle_ms))).unwrap_or(false)
+}
+
 fn on_interface(arrival: bool, class_guid: GUID, path: String) {
     let Some(ctx) = CTX.get() else { return };
     let class = classify(&class_guid);
@@ -126,7 +162,9 @@ fn on_interface(arrival: bool, class_guid: GUID, path: String) {
     // user. Never inherited from a parent: a known device that grows a new keyboard
     // collection must still be held. (Child IDs of serial-numbered devices are stable across
     // ports, so a trusted mouse stays trusted on any port.)
-    let is_new = !shared.is_known(&upper);
+    let root_up = usb_root.as_deref().map(str::to_uppercase);
+    // Functions of a device you allowed after a switch-off count as known until it is unplugged.
+    let is_new = !shared.is_known(&upper) && !root_up.as_deref().is_some_and(|r| shared.root_allowed(r));
     let armed = shared.armed.load(Acquire);
 
     let _ = ctx.tx.send(Event::Iface(IfaceEvent {
@@ -155,6 +193,12 @@ fn on_interface(arrival: bool, class_guid: GUID, path: String) {
             }
         }
         shared.drop_session_trust(&upper);
+        // The device itself left (not a function going away because we switched it off).
+        if root_up.as_deref() == Some(upper.as_str()) && !shared.is_switched_off(&upper) {
+            if let Ok(mut a) = shared.allowed_roots.write() {
+                a.remove(&upper);
+            }
+        }
     }
     if !armed || !on_usb {
         return;
@@ -187,7 +231,21 @@ fn on_interface(arrival: bool, class_guid: GUID, path: String) {
                     }
                 }
             }
-            if is_new {
+            // Running as admin: switch the whole untrusted device off (Device Manager style).
+            // It then cannot type, click or press media keys, and nothing else needs holding:
+            // your own keyboard and mouse keep working.
+            let switched = is_new && root_up.as_deref().is_some_and(|r| shared.is_switched_off(r) || try_switch_off(shared, r));
+            if switched {
+                if let Some(r) = root_up.as_deref() {
+                    let _ = ctx.tx.send(Event::SwitchedOff { root: r.to_string(), class });
+                    let _ = ctx.tx.send(Event::Alert { level: AlertLevel::Danger, class, instance: instance.clone() });
+                    // Nothing else is settling: release the short all-keys hold right away.
+                    if !other_device_settling(r, cfg.settle_ms.load(Relaxed) as u64) {
+                        shared.end_reason(BlockReason::NewDevice, 0);
+                        shared.end_reason(BlockReason::KeyboardArrival, 0);
+                    }
+                }
+            } else if is_new {
                 // Deadline first, then mark the keyboard held: the bus must never see a held
                 // keyboard without its deadline (it would read that as 'cap reached').
                 announce(BlockReason::NewKeyboard, cfg.lock_ms.load(Relaxed) as u64);

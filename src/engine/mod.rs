@@ -176,6 +176,11 @@ pub enum Event {
     LockWorkstation { why: &'static str },
     /// A new unlock code for the held keyboard(s).
     UnlockCode(u32),
+    /// The shield switched an untrusted keyboard/mouse device off (Device Manager style) so
+    /// it can do nothing while your own keyboard and mouse keep working.
+    SwitchedOff { root: String, class: IfaceClass },
+    /// A switched-off device was unplugged, or you allowed it (`allowed`).
+    SwitchedOffEnded { root: String, allowed: bool },
     /// Keys that got through in the seconds before a threat was detected (memory only).
     Slipped(Vec<KeyEvent>),
     /// A Win / Ctrl+Alt shortcut reached Windows within a minute of a USB arrival (evidence
@@ -254,6 +259,11 @@ pub struct Shared {
     /// Trusted only until unplugged (devices without a unique serial: their instance ID is just
     /// "this port", so a different device of the same model on that port would inherit it).
     pub session_trusted: RwLock<HashSet<String>>,
+    /// USB roots the shield switched off (upper-case), until unplugged or allowed.
+    pub switched_off: Mutex<HashSet<String>>,
+    /// USB roots you allowed after a switch-off: their keyboard/mouse functions are trusted
+    /// until the device is unplugged.
+    pub allowed_roots: RwLock<HashSet<String>>,
     pub new_keyboards: Mutex<HashSet<String>>,
     /// Lock-free mirror of `new_keyboards.len()`. While non-zero the keyboard stays
     /// blocked regardless of deadlines: an attached unknown keyboard is never released
@@ -300,6 +310,8 @@ impl Shared {
             internal: RwLock::new(HashSet::new()),
             trusted: RwLock::new(HashSet::new()),
             session_trusted: RwLock::new(HashSet::new()),
+            switched_off: Mutex::new(HashSet::new()),
+            allowed_roots: RwLock::new(HashSet::new()),
             new_keyboards: Mutex::new(HashSet::new()),
             held_keyboards: AtomicU32::new(0),
             unlock_code: AtomicU32::new(0),
@@ -510,6 +522,24 @@ impl Shared {
         if let Ok(mut b) = self.baseline.write() {
             b.remove(instance_upper);
         }
+    }
+
+    pub fn root_allowed(&self, root_upper: &str) -> bool {
+        self.allowed_roots.read().map(|r| r.contains(root_upper)).unwrap_or(false)
+    }
+
+    pub fn is_switched_off(&self, root_upper: &str) -> bool {
+        self.switched_off.lock().map(|s| s.contains(root_upper)).unwrap_or(false)
+    }
+
+    /// Switched-off roots that are no longer plugged in (removed from the set).
+    pub fn switched_off_gone(&self) -> Vec<String> {
+        let Ok(mut s) = self.switched_off.lock() else { return Vec::new() };
+        let gone: Vec<String> = s.iter().filter(|r| crate::device::cfg::locate(r, false).is_none()).cloned().collect();
+        for g in &gone {
+            s.remove(g);
+        }
+        gone
     }
 
     pub fn is_known(&self, instance_upper: &str) -> bool {
@@ -724,6 +754,27 @@ impl Engine {
         if let Ok(mut t) = self.shared.trusted.write() {
             *t = ids.into_iter().map(|s| s.to_uppercase()).collect();
         }
+    }
+
+    /// Lets a switched-off device work: its functions are trusted until it is unplugged, then
+    /// it is switched back on. Only the app's UI calls this; the device itself is off and can
+    /// neither type nor click.
+    pub fn allow_switched_off(&self, root: &str) -> bool {
+        let up = root.to_uppercase();
+        if !self.shared.is_switched_off(&up) {
+            return false;
+        }
+        if let Ok(mut a) = self.shared.allowed_roots.write() {
+            a.insert(up.clone());
+        }
+        let ok = watch::switch_on(&up);
+        if ok {
+            if let Ok(mut s) = self.shared.switched_off.lock() {
+                s.remove(&up);
+            }
+            self.send(Event::SwitchedOffEnded { root: up, allowed: true });
+        }
+        ok
     }
 
     pub fn shutdown(&self) {

@@ -115,15 +115,34 @@ pub fn show(app: &mut App, ctx: &Context, ui: &mut Ui, r: Rect) {
         }
     }
 
-    // ---- approval card for devices the quarantine gate is holding
     let mut content_top = ty + 40.0;
-    if let Some(rep) = report.as_ref().filter(|r| r.driverless && r.present && app.model.gate.enabled) {
+    // ---- switched off by the keyboard shield: one click to allow (the device itself is
+    // off, so it cannot click this for itself)
+    let sel_id = app.model.selected.clone();
+    if let Some(id) = sel_id.filter(|id| app.model.device(id).is_some_and(|d| d.switched_off)) {
+        let bar = Rect::from_min_size(pos2(r.min.x, content_top), vec2(r.width(), 64.0));
+        p.rect_filled(bar, 0.0, VERM_FIELD);
+        p.rect_filled(Rect::from_min_size(bar.min, vec2(3.0, bar.height())), 0.0, VERM);
+        app.gfx.icon(ctx, &p, pos2(bar.min.x + 24.0, bar.min.y + 12.0), "lock", 1.0, VERM, 2);
+        p.text(pos2(bar.min.x + 44.0, bar.min.y + 18.0), Align2::LEFT_CENTER, "Switched off: it can't type or click. Your own keyboard and mouse work as normal.", uif(13.0), T1);
+        let mut cx = Cx { ctx, gfx: &mut app.gfx };
+        let w = widgets::button_w(ctx, "Allow it", false, true);
+        let br = Rect::from_min_size(pos2(bar.min.x + 44.0, bar.min.y + 30.0), vec2(w, 28.0));
+        if widgets::button(&mut cx, ui, &p, br, "Allow it", None, Btn::Primary, "allow-off").clicked() {
+            app.engine.allow_switched_off(&id);
+        }
+        p.text(pos2(br.max.x + 12.0, br.center().y), Align2::LEFT_CENTER, "until you unplug it · or leave it off", uif(12.0), T3);
+        content_top += 64.0;
+    }
+    // ---- approval card for devices the quarantine gate is holding
+    let sel_off = app.model.selected.as_deref().and_then(|id| app.model.device(id)).is_some_and(|d| d.switched_off);
+    if let Some(rep) = report.as_ref().filter(|r| r.driverless && r.present && app.model.gate.enabled && !sel_off) {
         let dev_id = app.model.selected.clone().unwrap_or_else(|| rep.instance.clone());
         let outcome = app.model.gate_outcome.as_ref().filter(|(d, _, _)| *d == dev_id).cloned();
         let busy = app.model.gate_busy;
         if app.model.gate_dismissed.contains(&dev_id) && !busy {
             // Collapsed: kept blocked this session.
-            let bar = Rect::from_min_size(pos2(r.min.x, ty + 40.0), vec2(r.width(), 40.0));
+            let bar = Rect::from_min_size(pos2(r.min.x, content_top), vec2(r.width(), 40.0));
             p.rect_filled(bar, 0.0, ASH_FIELD);
             app.gfx.icon(ctx, &p, pos2(bar.min.x + 24.0, bar.min.y + 12.0), "lock", 1.0, T3, 2);
             p.text(pos2(bar.min.x + 44.0, bar.center().y), Align2::LEFT_CENTER, "Kept blocked: no driver, nothing can reach this device.", uif(13.0), T2);
@@ -142,7 +161,7 @@ pub fn show(app: &mut App, ctx: &Context, ui: &mut Ui, r: Rect) {
                 _ => (AMBER_FIELD, AMBER),
             };
             const CARD_H: f32 = 132.0;
-            let bar = Rect::from_min_size(pos2(r.min.x, ty + 40.0), vec2(r.width(), CARD_H));
+            let bar = Rect::from_min_size(pos2(r.min.x, content_top), vec2(r.width(), CARD_H));
             p.rect_filled(bar, 0.0, field);
             p.rect_filled(Rect::from_min_size(bar.min, vec2(3.0, bar.height())), 0.0, accent);
             app.gfx.icon(ctx, &p, pos2(bar.min.x + 24.0, bar.min.y + 12.0), "lock", 1.0, accent, 2);
@@ -248,6 +267,7 @@ pub fn show(app: &mut App, ctx: &Context, ui: &mut Ui, r: Rect) {
             burst: e.and_then(|e| e.burst.map(|(r, n)| (super::rule_words(r), n))),
             arrived_after_arming: e.map(|e| e.origin == super::state::Origin::New).unwrap_or(false),
             first_seen: e.map(|e| e.first_seen.clone()).unwrap_or_default(),
+            switched_off: e.map(|e| e.switched_off).unwrap_or(false),
         }
     };
     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(content).layout(egui::Layout::top_down(egui::Align::Min)));
@@ -336,6 +356,7 @@ pub struct Situation {
     burst: Option<(&'static str, u32)>,
     arrived_after_arming: bool,
     first_seen: String,
+    switched_off: bool,
 }
 
 /// Plain-language account of what this device is, what it is doing and what the app is
@@ -351,6 +372,8 @@ fn story(r: &DeviceReport, s: &Situation) -> Vec<(Color32, String)> {
     )));
     if !s.present {
         out.push((T2, format!("Now: unplugged. First seen {}.", if s.first_seen.is_empty() { "earlier".into() } else { format!("at {}", s.first_seen) })));
+    } else if s.switched_off {
+        out.push((VERM, "Now: switched off by the keyboard shield because it has a keyboard or mouse you haven't trusted. Windows has it turned off, so it can't type, click or press media keys. Your own keyboard and mouse are not affected.".into()));
     } else if r.driverless && s.gate_on {
         out.push((AMBER, "Now: held by the quarantine gate. Windows has loaded no driver for it, so it cannot type, click, use the network or show files. Nothing it does reaches this PC until you decide on the card above.".into()));
     } else if r.driverless {

@@ -10,7 +10,7 @@ use std::sync::atomic::Ordering::*;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
 use std::time::Duration;
 
-use super::{Engine, Event, IfaceClass, Stamped, hook};
+use super::{BlockReason, Engine, Event, IfaceClass, Stamped, hook};
 use crate::win::{json_str, local_clock, local_timestamp, tick_ms};
 
 struct Journal {
@@ -112,6 +112,8 @@ fn to_json(ev: &Event, record_keys: bool) -> Option<String> {
         Event::Enumerated { .. } => return None,
         // Key content stays in memory; the journal only records that keys slipped through.
         Event::Slipped(keys) => format!("\"event\":\"KEYS_SLIPPED\",\"count\":{}", keys.iter().filter(|k| !k.up).count()),
+        Event::SwitchedOff { root, class } => format!("\"event\":\"SWITCHED_OFF\",\"root\":{},\"class\":{}", json_str(root), class_json(*class)),
+        Event::SwitchedOffEnded { root, allowed } => format!("\"event\":\"SWITCHED_OFF_ENDED\",\"root\":{},\"allowed\":{allowed}", json_str(root)),
         Event::ShortcutPassed { combo } => format!("\"event\":\"SHORTCUT_PASSED\",\"combo\":{}", json_str(combo)),
         Event::HookLate { count, max_ms } => format!("\"event\":\"HOOK_LATE\",\"count\":{count},\"max_ms\":{max_ms}"),
         Event::GateResult { action, ok, message } => format!("\"event\":\"GATE\",\"action\":{},\"ok\":{ok},\"message\":{}", json_str(action), json_str(message)),
@@ -175,6 +177,19 @@ pub fn spawn(engine: Engine, rx: Receiver<Event>, ui: Sender<Stamped>, wake: Box
             }
             if let Some(e) = late_ev {
                 batch.push(e);
+            }
+            // The all-keys hold after a new USB device only covers the moment before Windows
+            // shows whether it is a keyboard. 3 s after the latest arrival with no keyboard or
+            // mouse held, it ends (a keyboard that appears later is switched off or held then).
+            {
+                let now = tick_ms();
+                if shared.deadline(BlockReason::NewDevice) > now && now.saturating_sub(shared.last_usb_arrival.load(Acquire)) >= 3_000 && !shared.keyboard_held() {
+                    shared.end_reason(BlockReason::NewDevice, 0);
+                }
+            }
+            // A switched-off device that was unplugged: nothing left to decide.
+            for root in shared.switched_off_gone() {
+                batch.push(Event::SwitchedOffEnded { root, allowed: false });
             }
 
             let mut quit = false;

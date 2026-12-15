@@ -43,7 +43,7 @@ pub fn show(app: &mut App, ctx: &Context, ui: &mut Ui, r: Rect) {
             *y += widgets::section(cx, &p, pos2(x, *y), w, t, None) + 4.0;
         };
         head(&mut cx, &mut y, "KEYBOARD SHIELD");
-        changed |= stepper(&mut cx, ui, &p, x, &mut y, w, "Hold after a new device", "seconds keys are held while it settles", &mut s.settle_s, 3, 120, 1, "s");
+        changed |= stepper(&mut cx, ui, &p, x, &mut y, w, "Hold after a new device", "longest; ends after 3 s if it is no keyboard", &mut s.settle_s, 3, 120, 1, "s");
         changed |= stepper(&mut cx, ui, &p, x, &mut y, w, "Unknown-keyboard cap", "then Windows locks; never auto-released", &mut s.lock_s, 30, 900, 30, "s");
         changed |= switch(ui, &p, x, &mut y, w, "Hold on every keyboard arrival", "instance IDs can be cloned", &mut s.block_known_keyboards, "s1");
         changed |= switch(ui, &p, x, &mut y, w, "Typing-speed guard", "R1 burst · R2 robotic · R3 dwell", &mut s.typing_guard, "s2");
