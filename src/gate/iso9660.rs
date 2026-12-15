@@ -594,7 +594,10 @@ pub fn list(
         if dirs_read > limits.max_entries.saturating_add(1) {
             cut(
                 &mut out,
-                format!("more than {} folders: the rest not read", limits.max_entries),
+                format!(
+                    "more than {} folders: the rest not read",
+                    limits.max_entries
+                ),
             );
             break;
         }
@@ -726,7 +729,9 @@ pub fn list(
             if p.len() > MAX_PATH {
                 cut(
                     &mut out,
-                    format!("folder {p}: path longer than {MAX_PATH} bytes, its contents not listed"),
+                    format!(
+                        "folder {p}: path longer than {MAX_PATH} bytes, its contents not listed"
+                    ),
                 );
                 continue;
             }
@@ -1077,7 +1082,12 @@ mod tests {
         put(
             &mut img,
             20,
-            &[a, b, rec(b"DOCS", 29, 4096, 2, &[]), rec(b"X.TXT;1", 24, 1, 0, &[])],
+            &[
+                a,
+                b,
+                rec(b"DOCS", 29, 4096, 2, &[]),
+                rec(b"X.TXT;1", 24, 1, 0, &[]),
+            ],
         );
         let (_, got, l) = scan(img, &Limits::default());
         assert!(got.iter().any(|e| e.path == "\\DOCS"));
@@ -1090,7 +1100,11 @@ mod tests {
         // A folder claiming more than MAX_DIR_BYTES.
         let mut img = image(false);
         let [a, b] = dots(20, 20);
-        put(&mut img, 20, &[a, b, rec(b"BIG", 21, MAX_DIR_BYTES + 1, 2, &[])]);
+        put(
+            &mut img,
+            20,
+            &[a, b, rec(b"BIG", 21, MAX_DIR_BYTES + 1, 2, &[])],
+        );
         img[16 * 2048 + 80..16 * 2048 + 88].copy_from_slice(&both32(4000));
         let (_, _, l) = scan(img, &Limits::default());
         assert!(l.truncated);
@@ -1101,7 +1115,11 @@ mod tests {
         );
         // A clean disc is not incomplete.
         let (_, _, l) = scan(image(true), &Limits::default());
-        assert!(!l.truncated && l.incomplete.is_empty(), "{:?}", l.incomplete);
+        assert!(
+            !l.truncated && l.incomplete.is_empty(),
+            "{:?}",
+            l.incomplete
+        );
     }
 
     #[test]

@@ -486,8 +486,7 @@ pub fn parse(desc: &[u8]) -> (Layout, ReportMap) {
             }
             0x80 => {
                 // Input
-                let resolve =
-                    |&(p, a, z): &Run| (p.unwrap_or(g.page), a.min(z), a.max(z));
+                let resolve = |&(p, a, z): &Run| (p.unwrap_or(g.page), a.min(z), a.max(z));
                 let resolved: Vec<(u16, u16, u16)> = runs.iter().map(resolve).collect();
                 // What the field is: its usages and every alias of them.
                 let all: Vec<(u16, u16, u16)> = resolved
@@ -531,7 +530,10 @@ pub fn parse(desc: &[u8]) -> (Layout, ReportMap) {
                         }
                     } else if off as usize >= MAX_DESCRIPTOR * 8 {
                         if has_keys {
-                            note_lossy(&mut map, "a key field lies past the first 4 KiB of its report");
+                            note_lossy(
+                                &mut map,
+                                "a key field lies past the first 4 KiB of its report",
+                            );
                         }
                     } else {
                         let mut ends = Vec::with_capacity(resolved.len());
@@ -694,8 +696,7 @@ impl Field {
             let Some(raw) = bits(payload, at as usize, self.size) else {
                 break;
             };
-            let v = if self.logical_min < 0 && self.size < 32 && raw & (1 << (self.size - 1)) != 0
-            {
+            let v = if self.logical_min < 0 && self.size < 32 && raw & (1 << (self.size - 1)) != 0 {
                 raw as i64 - (1i64 << self.size)
             } else if self.logical_min < 0 {
                 raw as i32 as i64
@@ -1119,19 +1120,18 @@ impl Decoder {
 
 /// The boot keyboard report descriptor (HID 1.11, Appendix B.1).
 pub const BOOT_KEYBOARD: &[u8] = &[
-    0x05, 0x01, 0x09, 0x06, 0xA1, 0x01, 0x05, 0x07, 0x19, 0xE0, 0x29, 0xE7, 0x15, 0x00, 0x25,
-    0x01, 0x75, 0x01, 0x95, 0x08, 0x81, 0x02, 0x95, 0x01, 0x75, 0x08, 0x81, 0x01, 0x95, 0x05,
-    0x75, 0x01, 0x05, 0x08, 0x19, 0x01, 0x29, 0x05, 0x91, 0x02, 0x95, 0x01, 0x75, 0x03, 0x91,
-    0x01, 0x95, 0x06, 0x75, 0x08, 0x15, 0x00, 0x25, 0x65, 0x05, 0x07, 0x19, 0x00, 0x29, 0x65,
-    0x81, 0x00, 0xC0,
+    0x05, 0x01, 0x09, 0x06, 0xA1, 0x01, 0x05, 0x07, 0x19, 0xE0, 0x29, 0xE7, 0x15, 0x00, 0x25, 0x01,
+    0x75, 0x01, 0x95, 0x08, 0x81, 0x02, 0x95, 0x01, 0x75, 0x08, 0x81, 0x01, 0x95, 0x05, 0x75, 0x01,
+    0x05, 0x08, 0x19, 0x01, 0x29, 0x05, 0x91, 0x02, 0x95, 0x01, 0x75, 0x03, 0x91, 0x01, 0x95, 0x06,
+    0x75, 0x08, 0x15, 0x00, 0x25, 0x65, 0x05, 0x07, 0x19, 0x00, 0x29, 0x65, 0x81, 0x00, 0xC0,
 ];
 
 /// The boot mouse report descriptor (HID 1.11, Appendix B.2).
 pub const BOOT_MOUSE: &[u8] = &[
-    0x05, 0x01, 0x09, 0x02, 0xA1, 0x01, 0x09, 0x01, 0xA1, 0x00, 0x05, 0x09, 0x19, 0x01, 0x29,
-    0x03, 0x15, 0x00, 0x25, 0x01, 0x95, 0x03, 0x75, 0x01, 0x81, 0x02, 0x95, 0x01, 0x75, 0x05,
-    0x81, 0x01, 0x05, 0x01, 0x09, 0x30, 0x09, 0x31, 0x15, 0x81, 0x25, 0x7F, 0x75, 0x08, 0x95,
-    0x02, 0x81, 0x06, 0xC0, 0xC0,
+    0x05, 0x01, 0x09, 0x02, 0xA1, 0x01, 0x09, 0x01, 0xA1, 0x00, 0x05, 0x09, 0x19, 0x01, 0x29, 0x03,
+    0x15, 0x00, 0x25, 0x01, 0x95, 0x03, 0x75, 0x01, 0x81, 0x02, 0x95, 0x01, 0x75, 0x05, 0x81, 0x01,
+    0x05, 0x01, 0x09, 0x30, 0x09, 0x31, 0x15, 0x81, 0x25, 0x7F, 0x75, 0x08, 0x95, 0x02, 0x81, 0x06,
+    0xC0, 0xC0,
 ];
 
 /// wDescriptorLength of the report descriptor named in interface `iface`'s HID descriptor
@@ -1171,7 +1171,6 @@ pub fn mouse(payload: &[u8]) -> Option<(u8, i8, i8)> {
 }
 
 // ------------------------------------------------------------------ consumer / system control
-
 
 /// The (page, usage) pairs active in one report.
 fn active(r: &CtlReport, payload: &[u8]) -> Vec<(u16, u16)> {
@@ -1836,7 +1835,11 @@ mod tests {
     #[test]
     fn report_id_before_the_collection_is_the_keyboards() {
         // 05 01 09 06 85 01 A1 01 ...: the Report ID is a global in force inside.
-        let mut d = with(&[0x05, 0x01, 0x09, 0x06, 0x85, 0x01, 0xA1, 0x01], BOOT_FIELDS, &[0xC0]);
+        let mut d = with(
+            &[0x05, 0x01, 0x09, 0x06, 0x85, 0x01, 0xA1, 0x01],
+            BOOT_FIELDS,
+            &[0xC0],
+        );
         d.extend_from_slice(&[
             0x05, 0x01, 0x09, 0x02, 0x85, 0x02, 0xA1, 0x01, 0x09, 0x01, 0xA1, 0x00, 0x05, 0x09,
             0x19, 0x01, 0x29, 0x03, 0x15, 0x00, 0x25, 0x01, 0x95, 0x03, 0x75, 0x01, 0x81, 0x02,
@@ -1846,7 +1849,10 @@ mod tests {
         let (l, map) = parse(&d);
         assert_eq!((l.keyboard_id, l.mouse_id), (Some(1), Some(2)));
         assert!(l.has_keyboard && l.has_mouse && map.uses_ids && map.lossy.is_empty());
-        assert_eq!(shown(&type_out(&map, &win_r_cmd_enter(Some(1)))), "[WIN+R]cmd[ENTER]");
+        assert_eq!(
+            shown(&type_out(&map, &win_r_cmd_enter(Some(1)))),
+            "[WIN+R]cmd[ENTER]"
+        );
         let (p, _) = map.split(&[2, 0x01, 5, 0xFB]);
         let ptr = p[0].decoded.as_ref().unwrap().pointer.unwrap();
         assert_eq!((ptr.buttons, ptr.dx, ptr.dy), (1, 5, -5));
@@ -1856,7 +1862,9 @@ mod tests {
     fn extended_usages_name_a_keyboard() {
         // Usage Page FF, then Usage 0001:0006 (extended): Windows sees a Keyboard collection.
         let mut d = with(
-            &[0x05, 0xFF, 0x0B, 0x06, 0x00, 0x01, 0x00, 0xA1, 0x01, 0x85, 0x07],
+            &[
+                0x05, 0xFF, 0x0B, 0x06, 0x00, 0x01, 0x00, 0xA1, 0x01, 0x85, 0x07,
+            ],
             BOOT_FIELDS,
             &[0xC0],
         );
@@ -1869,7 +1877,10 @@ mod tests {
         let (l, map) = parse(&d);
         assert!(l.has_keyboard);
         assert_eq!(l.keyboard_id, Some(7));
-        assert_eq!(shown(&type_out(&map, &win_r_cmd_enter(Some(7)))), "[WIN+R]cmd[ENTER]");
+        assert_eq!(
+            shown(&type_out(&map, &win_r_cmd_enter(Some(7)))),
+            "[WIN+R]cmd[ENTER]"
+        );
         assert_eq!(
             type_out(&map, &[vec![8, 0x0B, 0x0C], vec![8, 0, 0]]),
             vec!["h", "i"]
@@ -1887,7 +1898,11 @@ mod tests {
         assert_eq!(
             type_out(
                 &map,
-                &[vec![0x59, 0, 0, 0], vec![0x62, 0, 0, 0], vec![0x58, 0, 0, 0]]
+                &[
+                    vec![0x59, 0, 0, 0],
+                    vec![0x62, 0, 0, 0],
+                    vec![0x58, 0, 0, 0]
+                ]
             ),
             vec!["KP_1", "KP_0", "KP_ENTER"]
         );
@@ -1912,7 +1927,12 @@ mod tests {
         assert_eq!(
             shown(&type_out(
                 &map,
-                &[r3(0x08, &[0x15]), r3(0, &[]), r3(0, &[0x06]), r3(0, &[0x06, 0x10])]
+                &[
+                    r3(0x08, &[0x15]),
+                    r3(0, &[]),
+                    r3(0, &[0x06]),
+                    r3(0, &[0x06, 0x10])
+                ]
             )),
             "[WIN+R]cm"
         );
@@ -1935,7 +1955,11 @@ mod tests {
         assert_eq!(
             type_out(
                 &map,
-                &[vec![0x15, 0, 0, 0, 0, 0, 0x08], vec![0; 7], vec![0x1E, 0, 0, 0, 0, 0, 0x20]]
+                &[
+                    vec![0x15, 0, 0, 0, 0, 0, 0x08],
+                    vec![0; 7],
+                    vec![0x1E, 0, 0, 0, 0, 0, 0x20]
+                ]
             ),
             vec!["WIN+R", "!"]
         );
@@ -2122,10 +2146,7 @@ mod tests {
         let (pieces, cut) = map.split(&t);
         assert!(!cut);
         assert_eq!(pieces.len(), 5);
-        assert_eq!(
-            type_out(&map, &[t]),
-            vec!["WIN+R", "n", "o", "VOLUME UP"]
-        );
+        assert_eq!(type_out(&map, &[t]), vec!["WIN+R", "n", "o", "VOLUME UP"]);
     }
 
     #[test]
@@ -2218,7 +2239,11 @@ mod tests {
         // The array says ErrorRollOver; the bitmap still says '1': '1' is shown, 'a' is kept
         // as held, and the report is suspicious.
         assert_eq!(feed(&[0, 1, 1, 1, 0x01, 0]), (vec!["1".to_string()], true));
-        assert_eq!(feed(&[0, 0x04, 0, 0, 0, 0]), (vec![], false), "a was still held");
+        assert_eq!(
+            feed(&[0, 0x04, 0, 0, 0, 0]),
+            (vec![], false),
+            "a was still held"
+        );
         assert_eq!(feed(&[0; 6]), (vec![], false));
         assert_eq!(feed(&[0, 0x04, 0, 0, 0, 0]), (vec!["a".to_string()], false));
         // A real key in another slot of the same rollover array is shown, and suspicious.
@@ -2284,7 +2309,9 @@ mod tests {
         deep.extend(std::iter::repeat_n(0xA4, 70));
         deep.extend_from_slice(&[0x19, 0x00, 0x29, 0x65, 0x75, 0x08, 0x95, 0x06, 0x81, 0x00]);
         assert!(!report_map(&deep).lossy.is_empty());
-        let wide = [0x05, 0x07, 0x19, 0x00, 0x29, 0x65, 0x75, 0x40, 0x95, 0x01, 0x81, 0x00];
+        let wide = [
+            0x05, 0x07, 0x19, 0x00, 0x29, 0x65, 0x75, 0x40, 0x95, 0x01, 0x81, 0x00,
+        ];
         assert!(!report_map(&wide).lossy.is_empty());
         let mut x = 0x1234_5678u32;
         let mut rnd = move || {

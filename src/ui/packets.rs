@@ -192,7 +192,9 @@ pub(super) fn safe_dir(path: &std::path::Path) -> Result<SafeDir, String> {
         )
     };
     if h.is_null() || h == INVALID_HANDLE_VALUE {
-        return Err(format!("could not open it (error {})", unsafe { GetLastError() }));
+        return Err(format!("could not open it (error {})", unsafe {
+            GetLastError()
+        }));
     }
     let held = crate::win::Handle(h);
     let mut info: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
@@ -232,9 +234,7 @@ pub(super) fn safe_dir(path: &std::path::Path) -> Result<SafeDir, String> {
             &mut sd,
         )
     };
-    let mine = rc == 0
-        && !owner.is_null()
-        && unsafe { EqualSid(owner, me.as_ptr() as PSID) } != 0;
+    let mine = rc == 0 && !owner.is_null() && unsafe { EqualSid(owner, me.as_ptr() as PSID) } != 0;
     if !sd.is_null() {
         unsafe { LocalFree(sd as _) };
     }
@@ -276,8 +276,7 @@ fn current_user_sid() -> Option<Vec<u8>> {
     }
     // u64 storage keeps TOKEN_USER aligned.
     let mut buf = vec![0u64; (len as usize).div_ceil(8)];
-    if unsafe { GetTokenInformation(tok.0, TokenUser, buf.as_mut_ptr().cast(), len, &mut len) }
-        == 0
+    if unsafe { GetTokenInformation(tok.0, TokenUser, buf.as_mut_ptr().cast(), len, &mut len) } == 0
     {
         return None;
     }
@@ -720,10 +719,19 @@ mod safe_dir_tests {
 
     #[test]
     fn final_paths_compare_without_their_prefix() {
-        assert!(same_path(r"\\?\C:\Users\me\Downloads", r"C:\Users\me\Downloads"));
-        assert!(same_path(r"\\?\C:\Users\me\Downloads", r"c:\users\ME\downloads\"));
+        assert!(same_path(
+            r"\\?\C:\Users\me\Downloads",
+            r"C:\Users\me\Downloads"
+        ));
+        assert!(same_path(
+            r"\\?\C:\Users\me\Downloads",
+            r"c:\users\ME\downloads\"
+        ));
         assert!(same_path(r"\\?\UNC\srv\share\d", r"\\srv\share\d"));
-        assert!(!same_path(r"\\?\C:\Windows\System32", r"C:\Users\me\Downloads"));
+        assert!(!same_path(
+            r"\\?\C:\Windows\System32",
+            r"C:\Users\me\Downloads"
+        ));
     }
 
     /// On a normal profile the user's own Downloads passes (run with --ignored; machines with

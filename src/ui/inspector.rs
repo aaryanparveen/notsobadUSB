@@ -65,6 +65,7 @@ pub fn show(app: &mut App, ctx: &Context, ui: &mut Ui, r: Rect) {
             .iter()
             .any(|f| f.flags.iter().any(|g| !INFO_FLAGS.contains(&g.as_str())))
             || c.listing_incomplete()
+            || c.keys_incomplete.is_some()
             || c.gaps.iter().any(|g| g.nonzero)
         {
             1
@@ -812,16 +813,22 @@ pub fn show(app: &mut App, ctx: &Context, ui: &mut Ui, r: Rect) {
             lines[lines.len().saturating_sub(keep)..].join("\n")
         } else {
             let lines: Vec<&str> = c.typed.lines().collect();
-            let tail = lines.len().saturating_sub(keep);
+            let warn = c.keys_incomplete.is_some() as usize;
+            let tail = lines.len().saturating_sub(keep.saturating_sub(warn).max(1));
             let t = lines[tail..].join("\n");
-            if t.is_empty() {
+            let body = if t.is_empty() {
                 if c.live {
-                    "nothing typed yet".into()
+                    "nothing typed yet".to_string()
                 } else {
-                    "nothing typed".into()
+                    "nothing typed".to_string()
                 }
             } else {
                 t
+            };
+            match &c.keys_incomplete {
+                // Never "nothing typed" without saying keys may be missing.
+                Some(why) => format!("keystrokes may be missing: {why}\n{body}"),
+                None => body,
             }
         };
         let tb = Rect::from_min_size(
@@ -2341,7 +2348,10 @@ fn captured_storage(cx: &mut Cx, ui: &Ui, p: &Painter, c: &mut Col, cap: &Captur
     if cap.lines_dropped > 0 || cap.not_kept > 0 || cap.pkts_dropped > 0 {
         let mut lost = Vec::new();
         if cap.lines_dropped > 0 {
-            lost.push(format!("{} line(s) from the reader were not taken", cap.lines_dropped));
+            lost.push(format!(
+                "{} line(s) from the reader were not taken",
+                cap.lines_dropped
+            ));
         }
         if cap.not_kept > 0 {
             lost.push(format!(
@@ -2355,7 +2365,15 @@ fn captured_storage(cx: &mut Cx, ui: &Ui, p: &Painter, c: &mut Col, cap: &Captur
                 cap.pkts_dropped
             ));
         }
-        wrap_text(cx, p, c, &format!("{}.", lost.join("; ")), ui_f(12.5), AMBER, 17.0);
+        wrap_text(
+            cx,
+            p,
+            c,
+            &format!("{}.", lost.join("; ")),
+            ui_f(12.5),
+            AMBER,
+            17.0,
+        );
     }
     let flagged: Vec<&CapFile> = cap
         .files
@@ -2388,7 +2406,11 @@ fn captured_storage(cx: &mut Cx, ui: &Ui, p: &Painter, c: &mut Col, cap: &Captur
             p,
             c,
             "MICROSOFT DEFENDER",
-            Some(if clean { "every file scanned" } else { "not every file scanned" }),
+            Some(if clean {
+                "every file scanned"
+            } else {
+                "not every file scanned"
+            }),
         );
         for (u, v) in &av_units {
             let tone = match v {

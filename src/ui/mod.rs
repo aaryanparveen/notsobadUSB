@@ -162,17 +162,31 @@ const MAX_CAPTURE_LINES_PER_FRAME: usize = 20_000;
 const MAX_HELPER_LINE: usize = 64 * 1024;
 /// The helper line kinds the app takes.
 const HELPER_KINDS: [&str; 22] = [
-    "STATUS", "KEY", "MOUSE", "RAW", "DONE", "ERROR", "PKT", "DISK", "VOL", "FILE", "NOTE",
-    "INCOMPLETE", "NET", "SERIAL", "KMSG", "ATTACHED", "AV", "AVDONE", "AVOK", "AVSKIP", "VMETA",
+    "STATUS",
+    "KEY",
+    "MOUSE",
+    "RAW",
+    "DONE",
+    "ERROR",
+    "PKT",
+    "DISK",
+    "VOL",
+    "FILE",
+    "NOTE",
+    "INCOMPLETE",
+    "NET",
+    "SERIAL",
+    "KMSG",
+    "ATTACHED",
+    "AV",
+    "AVDONE",
+    "AVOK",
+    "AVSKIP",
+    "VMETA",
     "GAP",
 ];
 
-fn capture_queue(
-    ctx: &Context,
-) -> (
-    crate::engine::CaptureTx,
-    Receiver<crate::engine::Stamped>,
-) {
+fn capture_queue(ctx: &Context) -> (crate::engine::CaptureTx, Receiver<crate::engine::Stamped>) {
     let ctx = ctx.clone();
     crate::engine::capture_queue(
         crate::engine::CAPTURE_QUEUE,
@@ -1277,7 +1291,10 @@ mod helper_pump_tests {
             .fold((0, 0), |a, b| (a.0 + b.0, a.1 + b.1));
         // Every packet is either delivered or counted; the over-long note is counted.
         assert_eq!(pkts + dropped.0, 50, "{kinds:?}");
-        assert!(dropped.0 > 0, "the flood should have overflowed a queue of 4");
+        assert!(
+            dropped.0 > 0,
+            "the flood should have overflowed a queue of 4"
+        );
         assert_eq!(dropped.1, 1);
         // The file line and END always arrive, END last; unknown kinds never do.
         assert!(kinds.contains(&"FILE"));

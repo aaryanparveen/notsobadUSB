@@ -870,15 +870,21 @@ fn hid_map(
         // guess; anything else cannot be decoded at all.
         None => match (d.bInterfaceSubClass, d.bInterfaceProtocol) {
             (1, 1) => {
-                incomplete("its report descriptor could not be read; reports are decoded as a boot keyboard's, which may be wrong");
+                incomplete(
+                    "its report descriptor could not be read; reports are decoded as a boot keyboard's, which may be wrong",
+                );
                 hidcap::report_map(hidcap::BOOT_KEYBOARD)
             }
             (1, 2) => {
-                incomplete("its report descriptor could not be read; reports are decoded as a boot mouse's, which may be wrong");
+                incomplete(
+                    "its report descriptor could not be read; reports are decoded as a boot mouse's, which may be wrong",
+                );
                 hidcap::report_map(hidcap::BOOT_MOUSE)
             }
             _ => {
-                incomplete("its report descriptor could not be read, so nothing it sends can be decoded");
+                incomplete(
+                    "its report descriptor could not be read, so nothing it sends can be decoded",
+                );
                 hidcap::ReportMap::default()
             }
         },
@@ -1526,11 +1532,7 @@ pub fn session(
         // closed enum allows.
         for f in cdc.iter().cloned() {
             let stop_ptr = stop as *const std::sync::atomic::AtomicBool as usize;
-            let what = format!(
-                "{} (interface {}) reader",
-                f.kind.label(),
-                f.control_iface
-            );
+            let what = format!("{} (interface {}) reader", f.kind.label(), f.control_iface);
             let (w, inst) = (what.clone(), instance.to_string());
             threads.push((
                 what,

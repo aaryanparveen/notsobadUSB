@@ -137,7 +137,10 @@ pub fn run_bounded(
     if let Some(mut so) = child.stdout.take() {
         std::thread::spawn(move || {
             let mut buf = Vec::new();
-            let _ = so.by_ref().take(max_out.saturating_add(1)).read_to_end(&mut buf);
+            let _ = so
+                .by_ref()
+                .take(max_out.saturating_add(1))
+                .read_to_end(&mut buf);
             let mut cut = buf.len() as u64 > max_out;
             buf.truncate(max_out as usize);
             if std::io::copy(&mut so, &mut std::io::sink()).unwrap_or(0) > 0 {
@@ -586,7 +589,9 @@ Resources               : 2 total\r\n\
     /// it names looking clean.
     #[test]
     fn a_report_cut_short_is_not_a_scan() {
-        let mut text = String::from("Scan starting...\r\nScan finished.\r\nScanning C:\\scan-ab found 1 threats.\r\n");
+        let mut text = String::from(
+            "Scan starting...\r\nScan finished.\r\nScanning C:\\scan-ab found 1 threats.\r\n",
+        );
         // Padding Defender could print (one long line per resource, say), then the threat.
         while text.len() < 64 * 1024 {
             text.push_str("    file                : C:\\scan-ab\\f00001.txt (padding)\r\n");
@@ -618,7 +623,12 @@ Resources               : 2 total\r\n\
             }
             other => panic!("{other:?}"),
         }
-        match run_bounded(cmd(&["/c", "echo", "hi"]), Duration::from_secs(30), &stop, 64) {
+        match run_bounded(
+            cmd(&["/c", "echo", "hi"]),
+            Duration::from_secs(30),
+            &stop,
+            64,
+        ) {
             Run::Exited(Some(0), out, cut) => {
                 assert!(!cut, "{out:?}");
             }

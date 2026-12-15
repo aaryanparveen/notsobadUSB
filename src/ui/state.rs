@@ -270,6 +270,9 @@ pub struct CaptureView {
     /// The reader said its listing was cut short (an INCOMPLETE line, or a note marked
     /// "incomplete: "). A flag, so no cap on stored notes can lose it.
     pub incomplete: bool,
+    /// What it typed may be missing keys (an undecodable report, a suspicious rollover, a
+    /// reader that stopped): said in its own words, apart from the storage listing.
+    pub keys_incomplete: Option<String>,
     /// The units those lines named ("unit N: ..."), so one unit's gap does not cast doubt on
     /// another's.
     pub incomplete_units: BTreeSet<u16>,
@@ -456,10 +459,7 @@ impl CaptureView {
         units.extend(self.av.iter().map(|a| a.0));
         units.extend(self.av_hits.keys().copied());
         units.extend(self.files.iter().map(|f| f.unit));
-        units
-            .into_iter()
-            .map(|u| (u, self.av_verdict(u)))
-            .collect()
+        units.into_iter().map(|u| (u, self.av_verdict(u))).collect()
     }
 
     /// Defender's result for one unit.
@@ -492,10 +492,7 @@ impl CaptureView {
             .iter()
             .filter(|f| f.unit == unit && !f.dir && !f.deleted)
         {
-            if self
-                .av_ok
-                .contains(&(f.unit, f.volume, f.path.clone()))
-            {
+            if self.av_ok.contains(&(f.unit, f.volume, f.path.clone())) {
                 ok += 1;
             } else {
                 unscanned += 1;
@@ -719,7 +716,18 @@ impl CaptureView {
                 let t = clean_text(text, MAX_NOTE_CHARS);
                 let inc = kind == "INCOMPLETE" || t.contains("incomplete: ");
                 if inc {
-                    self.mark_incomplete(unit_of_note(&t));
+                    let lower = t.to_lowercase();
+                    if lower.starts_with("keystrokes")
+                        || lower.starts_with("suspicious rollover")
+                        || lower.contains("stopped unexpectedly")
+                        || (lower.starts_with("interface") && lower.contains("reader"))
+                    {
+                        if self.keys_incomplete.is_none() {
+                            self.keys_incomplete = Some(t.clone());
+                        }
+                    } else {
+                        self.mark_incomplete(unit_of_note(&t));
+                    }
                 }
                 self.push_note(t, kind == "INCOMPLETE");
             }
@@ -748,7 +756,10 @@ impl CaptureView {
     fn mark_incomplete(&mut self, unit: Option<u16>) {
         self.incomplete = true;
         match unit {
-            Some(u) if self.incomplete_units.len() < MAX_AV_UNITS || self.incomplete_units.contains(&u) => {
+            Some(u)
+                if self.incomplete_units.len() < MAX_AV_UNITS
+                    || self.incomplete_units.contains(&u) =>
+            {
                 self.incomplete_units.insert(u);
             }
             _ => self.incomplete_unattributed = true,
@@ -1728,7 +1739,10 @@ mod capture_tests {
         let a = 0u16; // interface 0, LUN 0
         let b = crate::gate::msc::unit_id(1, 0);
         let c = view(&[
-            ("DISK", &format!("{a}\tEvil\tA\t1\t0\t512\t0\ttrue\tnot ready (no medium)")),
+            (
+                "DISK",
+                &format!("{a}\tEvil\tA\t1\t0\t512\t0\ttrue\tnot ready (no medium)"),
+            ),
             ("INCOMPLETE", "unit 0: not read: not ready"),
             ("DISK", &format!("{b}\tNice\tB\t1\t100\t512\t0\ttrue\t")),
             ("FILE", &file(a, "\\run.exe")),
@@ -1762,16 +1776,34 @@ mod capture_tests {
     fn nothing_found_only_when_every_file_was_scanned() {
         let base = [
             ("DISK", "0\tA\tB\t1\t100\t512\t0\ttrue\t"),
-            ("FILE", "0\t0\t\\a.txt\tfalse\t1\tfalse\tfalse\t\t\t\t\t\tfalse"),
-            ("FILE", "0\t0\t\\b.exe\tfalse\t1\tfalse\tfalse\t\t\t\t\t\tfalse"),
-            ("FILE", "0\t0\t\\dir\ttrue\t0\tfalse\tfalse\t\t\t\t\t\tfalse"),
-            ("FILE", "0\t0\t\\gone.exe\tfalse\t1\tfalse\tfalse\t\t\t\t\t\ttrue"),
+            (
+                "FILE",
+                "0\t0\t\\a.txt\tfalse\t1\tfalse\tfalse\t\t\t\t\t\tfalse",
+            ),
+            (
+                "FILE",
+                "0\t0\t\\b.exe\tfalse\t1\tfalse\tfalse\t\t\t\t\t\tfalse",
+            ),
+            (
+                "FILE",
+                "0\t0\t\\dir\ttrue\t0\tfalse\tfalse\t\t\t\t\t\tfalse",
+            ),
+            (
+                "FILE",
+                "0\t0\t\\gone.exe\tfalse\t1\tfalse\tfalse\t\t\t\t\t\ttrue",
+            ),
             ("AVOK", "0\t0\t\\a.txt"),
         ];
         // The scan ran, but \b.exe has no AVOK: not "nothing found".
         let mut c = view(&base);
         c.apply_line("AVDONE", "0\t2\t0\tcomplete\ttrue\t2\t2\t0\t");
-        assert_eq!(c.av_verdict(0), AvVerdict::Partly { ok: 1, unscanned: 1 });
+        assert_eq!(
+            c.av_verdict(0),
+            AvVerdict::Partly {
+                ok: 1,
+                unscanned: 1
+            }
+        );
         assert!(c.av_verdict(0).text(0).contains("1 not scanned"));
         // Both scanned: nothing found (directories and deleted entries don't count).
         c.apply_line("AVOK", "0\t0\t\\b.exe");
@@ -1785,7 +1817,10 @@ mod capture_tests {
             "0\t2\t0\tcomplete\tfalse\t2\t2\t0\tMpCmdRun failed: hr = 0x800106BA",
         );
         let v = c.av_verdict(0);
-        assert_eq!(v.text(0), "Defender did not scan unit 0 (MpCmdRun failed: hr = 0x800106BA)");
+        assert_eq!(
+            v.text(0),
+            "Defender did not scan unit 0 (MpCmdRun failed: hr = 0x800106BA)"
+        );
         // An AVDONE from before the `ran` field: not a scan either.
         let mut c = view(&base);
         c.apply_line("AVOK", "0\t0\t\\b.exe");
@@ -1795,7 +1830,13 @@ mod capture_tests {
         let mut c = view(&base);
         c.apply_line("AVOK", "0\t0\t\\b.exe");
         c.apply_line("AVDONE", "0\t2\t0\tpartial\ttrue\t3\t2\t1\t");
-        assert_eq!(c.av_verdict(0), AvVerdict::Partly { ok: 2, unscanned: 1 });
+        assert_eq!(
+            c.av_verdict(0),
+            AvVerdict::Partly {
+                ok: 2,
+                unscanned: 1
+            }
+        );
     }
 
     #[test]
@@ -1806,7 +1847,10 @@ mod capture_tests {
             ("DISK", "1\tA\tCD\t1\t100\t2048\t5\ttrue\t"),
             ("DISK", "2\tA\tC\t1\t100\t512\t0\ttrue\t"),
             ("AVSKIP", "1\tCD contents are not copied out for scanning"),
-            ("AVDONE", "0\t0\t0\tcomplete\tfalse\t0\t0\t0\tno files to scan"),
+            (
+                "AVDONE",
+                "0\t0\t0\tcomplete\tfalse\t0\t0\t0\tno files to scan",
+            ),
             ("END", ""),
         ] {
             c.apply_line(k, t);
@@ -1830,7 +1874,10 @@ mod capture_tests {
         let c = view(&[
             ("DISK", "0\tA\tB\t1\t100\t512\t0\ttrue\t"),
             ("AV", "0\t0\t\\x.exe\tTrojan:Win32/Test"),
-            ("AVDONE", "0\t1\t1\tcomplete\tfalse\t1\t0\t0\tstopped during the scan"),
+            (
+                "AVDONE",
+                "0\t1\t1\tcomplete\tfalse\t1\t0\t0\tstopped during the scan",
+            ),
         ]);
         assert_eq!(c.av_verdict(0), AvVerdict::Found(1));
     }
@@ -1842,14 +1889,20 @@ mod capture_tests {
         let base = [
             ("DISK", "0\tA\tB\t1\t100\t512\t0\ttrue\t"),
             ("DISK", "1\tA\tC\t1\t100\t512\t0\ttrue\t"),
-            ("FILE", "0\t0\t\\a.txt\tfalse\t1\tfalse\tfalse\t\t\t\t\t\tfalse"),
+            (
+                "FILE",
+                "0\t0\t\\a.txt\tfalse\t1\tfalse\tfalse\t\t\t\t\t\tfalse",
+            ),
             ("AVOK", "0\t0\t\\a.txt"),
             ("AVDONE", "0\t1\t0\tcomplete\ttrue\t1\t1\t0\t"),
         ];
         assert_eq!(view(&base).av_verdict(0), AvVerdict::Clean(1));
         let long = file(0, &format!("\\{}", "p".repeat(MAX_PATH_BYTES)));
         let cases: [(&str, &str); 7] = [
-            ("INCOMPLETE", "unit 0: listing cut short: the read budget ran out"),
+            (
+                "INCOMPLETE",
+                "unit 0: listing cut short: the read budget ran out",
+            ),
             ("NOTE", "unit 0: incomplete: folder \\x not read"),
             ("INCOMPLETE", "something was cut short somewhere"),
             ("FILE", "not a file line"),
@@ -1868,14 +1921,20 @@ mod capture_tests {
         }
         // A read error on the unit itself.
         let mut c = view(&base);
-        c.apply_line("DISK", "0\tA\tB\t1\t100\t512\t0\ttrue\tREAD at 5: command failed");
+        c.apply_line(
+            "DISK",
+            "0\tA\tB\t1\t100\t512\t0\ttrue\tREAD at 5: command failed",
+        );
         assert!(matches!(c.av_verdict(0), AvVerdict::Partly { .. }));
         // Volumes past the cap.
         let mut c = view(&base);
         c.not_kept = 1;
         assert!(matches!(c.av_verdict(0), AvVerdict::Partly { .. }));
         // Unit 1 (interface 0) or unit 1:0 being incomplete says nothing about unit 0.
-        for other in ["unit 1: listing cut short: x", "unit 1:0: CD listing cut short: UDF tree not listed"] {
+        for other in [
+            "unit 1: listing cut short: x",
+            "unit 1:0: CD listing cut short: UDF tree not listed",
+        ] {
             let mut c = view(&base);
             c.apply_line("INCOMPLETE", other);
             assert!(c.listing_incomplete());
@@ -1883,7 +1942,10 @@ mod capture_tests {
         }
         assert_eq!(unit_of_note("unit 1:0: x"), Some(256));
         assert_eq!(unit_of_note("unit 3: x"), Some(3));
-        assert_eq!(unit_of_note("unit 3 and the units after it: not read"), Some(3));
+        assert_eq!(
+            unit_of_note("unit 3 and the units after it: not read"),
+            Some(3)
+        );
         assert_eq!(unit_of_note("units: x"), None);
         assert_eq!(unit_of_note("unit 99999: x"), None);
     }
@@ -1900,7 +1962,10 @@ mod capture_tests {
         // A unit whose detections were all lost on the way, but whose AVDONE counted them.
         let c = view(&[
             ("DISK", "1\tA\tB\t1\t100\t512\t0\ttrue\t"),
-            ("FILE", "1\t0\t\\a.txt\tfalse\t1\tfalse\tfalse\t\t\t\t\t\tfalse"),
+            (
+                "FILE",
+                "1\t0\t\\a.txt\tfalse\t1\tfalse\tfalse\t\t\t\t\t\tfalse",
+            ),
             ("AVOK", "1\t0\t\\a.txt"),
             ("AVDONE", "1\t2\t3\tcomplete\ttrue\t1\t1\t0\t"),
         ]);
@@ -1908,7 +1973,10 @@ mod capture_tests {
         // Another unit's detections dropped past the cap: no unit is called clean.
         let mut c = view(&[
             ("DISK", "0\tA\tB\t1\t100\t512\t0\ttrue\t"),
-            ("FILE", "0\t0\t\\a.txt\tfalse\t1\tfalse\tfalse\t\t\t\t\t\tfalse"),
+            (
+                "FILE",
+                "0\t0\t\\a.txt\tfalse\t1\tfalse\tfalse\t\t\t\t\t\tfalse",
+            ),
             ("AVOK", "0\t0\t\\a.txt"),
             ("AVDONE", "0\t1\t0\tcomplete\ttrue\t1\t1\t0\t"),
         ]);
@@ -1920,8 +1988,14 @@ mod capture_tests {
     #[test]
     fn device_strings_are_cleaned_when_parsed() {
         let c = view(&[
-            ("DISK", "0\tEvil\u{202E}rodneV\tStick\u{0007}\t1\t1\t512\t0\ttrue\t"),
-            ("VOL", "0\t0\tMBR\t0x0C\tFAT32\t0\t1\tLA\u{2067}BEL\tfalse\tpart\u{200B}name"),
+            (
+                "DISK",
+                "0\tEvil\u{202E}rodneV\tStick\u{0007}\t1\t1\t512\t0\ttrue\t",
+            ),
+            (
+                "VOL",
+                "0\t0\tMBR\t0x0C\tFAT32\t0\t1\tLA\u{2067}BEL\tfalse\tpart\u{200B}name",
+            ),
             ("VMETA", "0\t0\tOEM\u{202E}\tMS\u{0000}WIN"),
             ("AV", "0\t0\t\\x.exe\tTrojan\u{202E}:exe"),
             ("STATUS", "VM: \u{202E}gnihton"),
@@ -1995,7 +2069,10 @@ mod capture_tests {
         assert!(c.serial.len() <= MAX_SERIAL_BYTES + 8);
         // Over-long paths are counted, not kept.
         let mut c = CaptureView::default();
-        c.apply_line("FILE", &file(0, &format!("\\{}", "p".repeat(MAX_PATH_BYTES))));
+        c.apply_line(
+            "FILE",
+            &file(0, &format!("\\{}", "p".repeat(MAX_PATH_BYTES))),
+        );
         assert_eq!(c.files_dropped, 1);
         assert!(c.listing_incomplete());
         // Lines the reader could not hand over.

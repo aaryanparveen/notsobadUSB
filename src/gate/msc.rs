@@ -1435,10 +1435,7 @@ pub fn scan(m: Msc, out: &Out, stop: &AtomicBool, defender: bool) {
             why.get_or_insert_with(|| "the read budget ran out".into());
         }
         if let Some(why) = why {
-            out.fields(
-                "INCOMPLETE",
-                &[format!("{name}: listing cut short: {why}")],
-            );
+            out.fields("INCOMPLETE", &[format!("{name}: listing cut short: {why}")]);
         }
         out.line(
             "STATUS",
