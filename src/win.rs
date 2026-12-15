@@ -565,7 +565,8 @@ pub fn windows_dir() -> std::path::PathBuf {
 /// A child process for privileged work, with a clean environment: nothing inherited from the
 /// desktop user's (HKCU\Environment is writable at medium integrity, and variables such as
 /// COR_PROFILER, DOTNET_STARTUP_HOOKS, PSModulePath or PATH would load their code into an
-/// elevated child). Only system locations, from the API; temp is %SystemRoot%\Temp.
+/// elevated child). Only system locations, from the API; temp and profile folders are an
+/// admin-only folder (%SystemRoot%\SystemTemp).
 pub fn privileged_command(exe: &std::path::Path) -> std::process::Command {
     use std::os::windows::process::CommandExt;
     let win = windows_dir();
@@ -573,7 +574,20 @@ pub fn privileged_command(exe: &std::path::Path) -> std::process::Command {
     let ps = sys.join(r"WindowsPowerShell\v1.0");
     let pf = program_files();
     let pd = program_data();
-    let temp = win.join("Temp");
+    // Temp and profile folders only administrators control: Windows 11's SystemTemp, else
+    // our own admin-only folder (users can create folders in %SystemRoot%\Temp).
+    let temp = {
+        let st = win.join("SystemTemp");
+        if st.is_dir() {
+            st
+        } else {
+            let own = program_data().join("notsobadUSB-run");
+            match secure_dir(&own, "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)") {
+                Ok(()) => own,
+                Err(_) => st, // missing: the child's temp writes fail rather than go elsewhere
+            }
+        }
+    };
     let drive = win.to_string_lossy().chars().take(2).collect::<String>();
     let cpus = std::thread::available_parallelism()
         .map(|n| n.get())
