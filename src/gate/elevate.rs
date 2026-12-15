@@ -402,11 +402,9 @@ pub fn cli(args: &[String]) -> u32 {
         "install-then" => {
             if !matches!(
                 args.get(1).map(String::as_str),
-                Some("enable" | "approve" | "capture-test" | "capture" | "sandbox")
+                Some("enable" | "approve" | "capture-test" | "capture")
             ) {
-                return fail(
-                    "install-then only runs enable, approve, capture-test, capture or sandbox",
-                );
+                return fail("install-then only runs enable, approve, capture-test or capture");
             }
             // Start the service now only if the gate is already on (approve); after an
             // enable it is started once the gate is on (below).
@@ -554,61 +552,6 @@ pub fn cli(args: &[String]) -> u32 {
                     EXIT_OK
                 }
                 Err(e) => fail(&format!("CAPTURE TEST FAILED\n{e}")),
-            }
-        }
-        // Sandbox setup: usbipd-win, the Alpine ISO (hash checked) and the agent, once.
-        "sandbox-setup" => {
-            let (Some(iso), Some(agent)) = (args.get(1), args.get(2)) else {
-                return fail("usage: --gate sandbox-setup <alpine iso> <agent> [usbipd-win msi]");
-            };
-            let msi = args.get(3).map(std::path::Path::new);
-            match super::sandbox::setup(
-                std::path::Path::new(iso),
-                std::path::Path::new(agent),
-                msi,
-                &mut log,
-            ) {
-                Ok(m) => {
-                    console(&format!("SANDBOX SETUP OK\n{m}"));
-                    EXIT_OK
-                }
-                Err(e) => fail(&format!("SANDBOX SETUP FAILED\n{e}")),
-            }
-        }
-        // Sandbox run: hands a device the gate holds to a disposable VM and streams what it
-        // does (same lines as a capture). The app closing our stdin stops it; teardown always runs.
-        "sandbox" => {
-            let (Some(id), Some(fp)) = (
-                args.get(1).filter(|i| super::safe_instance_id(i)),
-                args.get(2),
-            ) else {
-                return fail("usage: --gate sandbox <instance id> <fingerprint>");
-            };
-            if fp.len() != 16 || !fp.bytes().all(|b| b.is_ascii_hexdigit()) || args.len() > 3 {
-                return fail("refused: malformed fingerprint or extra arguments");
-            }
-            let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-            {
-                let stop = stop.clone();
-                std::thread::spawn(move || {
-                    commands(&mut |_| {}); // a sandbox run takes no commands
-                    stop.store(true, std::sync::atomic::Ordering::Release);
-                });
-            }
-            let out = super::capture::Out(std::io::stdout());
-            let mut quiet = |s: &str| log_line(s); // the gate log never gets what the device did
-            log_line(&format!("sandbox requested for {id}"));
-            match super::sandbox::session(id, fp, &out, &stop, &mut quiet) {
-                Ok(m) => {
-                    out.line("DONE", &m);
-                    log_line("sandbox run ended");
-                    EXIT_OK
-                }
-                Err(e) => {
-                    out.line("ERROR", &e);
-                    log_line(&format!("sandbox run failed: {e}"));
-                    EXIT_ERROR
-                }
             }
         }
         // Live capture: binds WinUSB to a device the gate holds and streams what it sends to

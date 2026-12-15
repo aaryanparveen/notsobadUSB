@@ -505,16 +505,15 @@ unsafe extern "system" fn service_main(_argc: u32, _argv: *mut windows_sys::core
                 }
             }
         }
-        // A capture or sandbox helper that died leaves its record (and its allow entry, VM,
-        // binding...): repair it within a minute instead of at the next gate operation. Cheap
-        // when nothing is recorded (two registry reads); recover() skips live helpers.
+        // A capture helper that died leaves its record (and its allow entry): repair it
+        // within a minute instead of at the next gate operation. Cheap when nothing is
+        // recorded (a registry read); recover() skips live helpers.
         if now - last_sweep > 60_000 {
             last_sweep = now;
             if records_exist() {
                 let l = super::lock(500);
                 if !l.busy() {
                     super::capture::recover(&mut log);
-                    super::sandbox::recover(&mut log);
                 }
             }
         }
@@ -540,11 +539,10 @@ unsafe extern "system" fn service_main(_argc: u32, _argv: *mut windows_sys::core
     report(SERVICE_STOPPED);
 }
 
-/// Some capture or sandbox run left a record (running or dead; recover() tells them apart).
+/// Some capture run left a record (running or dead; recover() tells them apart).
 fn records_exist() -> bool {
-    let capture = super::reg::open(super::reg::PRIVATE_ROOTS[0], false)
-        .is_some_and(|k| !k.subkeys().is_empty() || k.sz("Instance").is_some());
-    capture || super::sandbox::has_records()
+    super::reg::open(super::reg::PRIVATE_ROOTS[0], false)
+        .is_some_and(|k| !k.subkeys().is_empty() || k.sz("Instance").is_some())
 }
 
 fn delete_self() {

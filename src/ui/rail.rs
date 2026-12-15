@@ -346,19 +346,6 @@ fn layers(app: &mut App, ctx: &Context, ui: &mut Ui, r: Rect) -> f32 {
             on: hardening_on,
             enabled: true,
         },
-        L {
-            name: "SANDBOX",
-            sub: if app.settings.sandbox && !app.model.gate.enabled {
-                "needs the gate".into()
-            } else if app.settings.sandbox && !app.sandbox_ready {
-                "not set up".into()
-            } else {
-                String::new()
-            },
-            admin: true,
-            on: app.settings.sandbox,
-            enabled: true,
-        },
     ];
     let selftest = match &app.model.selftest {
         Some((true, at, _)) if sh.armed => format!("\nSelf-test passed {at}."),
@@ -462,11 +449,6 @@ fn layers(app: &mut App, ctx: &Context, ui: &mut Ui, r: Rect) -> f32 {
                         t.set(!hardening_on);
                     }
                     app.model.hardening_on = Toggle::ALL.iter().all(|t| t.is_on());
-                }
-                3 => {
-                    app.settings.sandbox = !app.settings.sandbox;
-                    app.sandbox_ready = crate::gate::sandbox::missing().is_none();
-                    let _ = app.settings.save();
                 }
                 _ => {}
             }

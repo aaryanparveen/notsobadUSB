@@ -31,8 +31,6 @@ pub struct Settings {
     pub run_as_admin: bool,
     /// Start a capture by itself when the gate holds a new device with a keyboard or mouse.
     pub auto_capture: bool,
-    /// The fourth layer: a held device can be sent to a throwaway Linux VM (off by default).
-    pub sandbox: bool,
     /// A captured stick's files are scanned by Microsoft Defender (copied out read-only).
     /// Device instance IDs the user trusts (upper-case).
     pub trusted: BTreeSet<String>,
@@ -60,7 +58,6 @@ impl Default for Settings {
             wipe_on_exit: true,
             run_as_admin: true,
             auto_capture: true,
-            sandbox: false,
             trusted: BTreeSet::new(),
             pins: Default::default(),
         }
@@ -121,7 +118,6 @@ impl Settings {
                 "wipe_on_exit" => s.wipe_on_exit = b(v).unwrap_or(s.wipe_on_exit),
                 "run_as_admin" => s.run_as_admin = b(v).unwrap_or(s.run_as_admin),
                 "auto_capture" => s.auto_capture = b(v).unwrap_or(s.auto_capture),
-                "sandbox" => s.sandbox = b(v).unwrap_or(s.sandbox),
                 "trusted" if !v.is_empty() => {
                     s.trusted.insert(v.to_uppercase());
                 }
@@ -179,7 +175,6 @@ impl Settings {
         kv("wipe_on_exit", self.wipe_on_exit.to_string());
         kv("run_as_admin", self.run_as_admin.to_string());
         kv("auto_capture", self.auto_capture.to_string());
-        kv("sandbox", self.sandbox.to_string());
         for t in &self.trusted {
             kv("trusted", t.clone());
         }

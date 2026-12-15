@@ -588,13 +588,6 @@ impl Out {
         self.line_raw(&format!("{kind}\t{}", clean.join("\t")));
     }
 
-    /// A line passed through from another source (the sandbox agent): kind, then its fields
-    /// as they are (tabs kept, line breaks dropped).
-    pub fn raw(&self, kind: &str, rest: &str) {
-        let rest: String = rest.chars().filter(|c| *c != '\r' && *c != '\n').collect();
-        self.line_raw(&format!("{kind}\t{rest}"));
-    }
-
     fn line_raw(&self, l: &str) {
         use std::io::Write;
         let mut o = self.0.lock();

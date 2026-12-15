@@ -319,7 +319,7 @@ pub fn tab(
         v.anchor = None;
         v.sel_scope = scope;
     }
-    let can_read = cap.live && !cap.sandbox;
+    let can_read = cap.live;
     let mut action: Option<FileAction> = None;
 
     // ---- one toolbar: [◂] volume ▾  \path\  ...  find · view ▾ · scan
@@ -869,11 +869,7 @@ pub fn tab(
                 ui.close();
             }
             let ok = can_read;
-            let why = if cap.sandbox {
-                "Not in sandbox runs."
-            } else {
-                "The capture has stopped: capture the device again."
-            };
+            let why = "The capture has stopped: capture the device again.";
             let label = if n_sel > 1 {
                 format!("Export {n_sel} items…")
             } else {
@@ -934,7 +930,7 @@ pub fn tab(
     if let Some((s, deleted)) = select {
         // Open it: properties left, content right (asked from the stick through the capture;
         // a deleted file too: what is still where its data was).
-        if cap.live && !cap.sandbox {
+        if cap.live {
             v.want_read = Some((vol.0, vol.1, s.clone(), deleted));
         }
         v.selected = Some(s.clone());
@@ -1464,7 +1460,7 @@ fn detail(
             crate::win::human_bytes(pv.bytes.len() as u64),
             crate::win::human_bytes(pv.size)
         ),
-        None if cap.live && !cap.sandbox && !f.dir => "reading…".to_string(),
+        None if cap.live && !f.dir => "reading…".to_string(),
         None => String::new(),
     };
     let toggles_w = 80.0;

@@ -680,8 +680,6 @@ mod secure_dir_tests {
     #[test]
     fn only_admins_may_write() {
         assert!(check("D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)").is_ok());
-        // The sandbox folder: users may read files and traverse, never list or write.
-        assert!(check(crate::gate::sandbox::DIR_SDDL).is_ok());
         assert!(check("D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1200a9;;;BU)").is_ok());
         // Users (or anyone) able to add files, even only to files created later, is refused.
         assert!(check("D:P(A;OICI;FA;;;SY)(A;OIIO;FA;;;BU)").is_err());
@@ -791,25 +789,5 @@ mod privileged_env_tests {
         assert!(!text.contains("COR_PROFILER"), "{text}");
         assert!(text.contains("PSMODULEPATH="));
         assert!(!text.contains("USERNAME="));
-    }
-
-    /// The modules the sandbox scripts use load under AllSigned in the clean environment.
-    #[test]
-    fn signed_modules_load_in_the_clean_environment() {
-        let ps = super::system32().join(r"WindowsPowerShell\v1.0\powershell.exe");
-        let out = super::privileged_command(&ps)
-            .args([
-                "-NoProfile",
-                "-NonInteractive",
-                "-ExecutionPolicy",
-                "AllSigned",
-                "-Command",
-                "Import-Module Hyper-V,NetSecurity,NetTCPIP,NetAdapter -ErrorAction Stop; (Get-Command Get-VMSwitch,New-NetFirewallRule,New-NetIPAddress,Get-NetAdapter).Count",
-            ])
-            .output()
-            .unwrap();
-        let so = String::from_utf8_lossy(&out.stdout);
-        let se = String::from_utf8_lossy(&out.stderr);
-        assert!(so.trim().ends_with('4'), "stdout {so} stderr {se}");
     }
 }

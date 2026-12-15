@@ -703,7 +703,7 @@ pub fn assess(r: &DeviceReport, b: &Behaviour) -> Risk {
 
     // What it is. Normally from the interfaces Windows created; a device with no driver (held
     // by the gate) has none yet, so its own descriptors say what it would become.
-    // A capture or the sandbox puts another driver on it, so what it declares counts whatever
+    // A capture puts another driver on it, so what it declares counts whatever
     // driver Windows shows; only the vendor-specific note waits for a device with no driver.
     let declared = |pred: &dyn Fn(u8, u8, u8) -> bool| {
         r.usb
@@ -1603,7 +1603,7 @@ pub fn more_about(text: &str) -> Option<&'static str> {
         .map(|(_, v)| *v)
 }
 
-/// What a capture or the sandbox saw it do: facts its descriptors can't give, and that weigh
+/// What a capture saw it do: facts its descriptors can't give, and that weigh
 /// more than anything they say.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Seen {

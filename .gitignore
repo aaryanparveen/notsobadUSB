@@ -3,4 +3,3 @@
 *.jsonl
 /logs
 /dist
-/sandbox/agent/target

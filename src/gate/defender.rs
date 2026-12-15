@@ -197,6 +197,14 @@ fn free_bytes(p: &std::path::Path) -> Option<u64> {
     (ok != 0).then_some(avail)
 }
 
+/// Where scans copy files to: `%ProgramData%\notsobadUSB-scan`, only SYSTEM and
+/// Administrators may open it (from the known-folder API, never an environment variable).
+fn scan_root() -> Result<PathBuf, String> {
+    let d = crate::win::program_data().join("notsobadUSB-scan");
+    crate::win::secure_dir(&d, "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)")?;
+    Ok(d)
+}
+
 fn random_hex() -> String {
     use windows_sys::Win32::Security::Cryptography::{
         BCRYPT_USE_SYSTEM_PREFERRED_RNG, BCryptGenRandom,
@@ -303,9 +311,9 @@ pub fn scan_files(
         skip("MpCmdRun.exe not found");
         return;
     }
-    // A new folder under the admin-owned sandbox folder, created with SYSTEM and Administrators
+    // A new folder under the admin-only scan folder, created with SYSTEM and Administrators
     // as its only entries from the start; an existing name is refused (CSPRNG name).
-    let dir = match super::sandbox::secure_dir().and_then(|base| {
+    let dir = match scan_root().and_then(|base| {
         let d = base.join(format!("scan-{}", random_hex()));
         if d.exists() {
             return Err("scan folder name taken".into());

@@ -1,4 +1,4 @@
-//! Report export: one device's verdict, what a capture or the sandbox saw, its packets as a
+//! Report export: one device's verdict, what a capture saw, its packets as a
 //! Wireshark file and what it typed, saved together where you choose. Only what you export
 //! stays.
 
@@ -66,14 +66,7 @@ pub fn export(app: &App, id: &str, path: &std::path::Path) -> Result<String, Str
     }
     let mut typed = String::new();
     if let Some(c) = &dev.capture {
-        kv(
-            "captured_in",
-            j(if c.sandbox {
-                "sandbox VM"
-            } else {
-                "capture driver (WinUSB)"
-            }),
-        );
+        kv("captured_in", j("capture driver (WinUSB)"));
         kv("keys", c.keys.to_string());
         kv("typed", j(&c.typed));
         typed = c.typed.clone();

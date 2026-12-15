@@ -223,7 +223,7 @@ pub fn show(app: &mut App, ctx: &Context, ui: &mut Ui, r: Rect) {
         .as_ref()
         .map(|r| !r.disks.is_empty())
         .unwrap_or(false);
-    // Files read from it (capture or sandbox): the Files tab's count.
+    // Files read from it by a capture: the Files tab's count.
     let nfiles = app
         .model
         .selected
@@ -586,7 +586,6 @@ pub fn show(app: &mut App, ctx: &Context, ui: &mut Ui, r: Rect) {
                     let storage = !c.disks.is_empty() && c.keys == 0;
                     (
                         c.live,
-                        c.sandbox,
                         c.failed,
                         if storage {
                             format!("{} files", c.files.iter().filter(|f| !f.dir).count())
@@ -610,7 +609,7 @@ pub fn show(app: &mut App, ctx: &Context, ui: &mut Ui, r: Rect) {
                 };
                 widgets::button(&mut cx, ui, &p, br, label, None, kind, id)
             };
-            if let Some((live, _, _, _, _)) = &cap_now {
+            if let Some((live, _, _, _)) = &cap_now {
                 let (label, kind) = if *live {
                     ("Stop", Btn::Primary)
                 } else {
@@ -630,19 +629,6 @@ pub fn show(app: &mut App, ctx: &Context, ui: &mut Ui, r: Rect) {
                     app.ask_save(super::SaveFor::Report(dev_id.clone()));
                 }
             } else {
-                // Sandbox (fourth layer, off by default): its real drivers, in a throwaway VM.
-                if app.settings.sandbox && app.sandbox_ready {
-                    let running = app.capture_procs.contains_key(&rep.instance);
-                    if put(app, "Sandbox", Btn::Secondary, "gate-sandbox")
-                        .on_hover_text("Hands it to a throwaway Linux VM: its real drivers load there, and what it types, stores and sends shows up here. Windows never gets its drivers. Stop removes the VM.")
-                        .clicked()
-                        && !busy
-                        && !running
-                    {
-                        let fp = crate::gate::fingerprint(rep);
-                        app.sandbox_start(&rep.instance.clone(), &fp);
-                    }
-                }
                 // Capture: watch what it tries to do under WinUSB, no real driver ever loaded.
                 let busy_cap = app.capture_procs.contains_key(&rep.instance);
                 if put(app, "Capture", Btn::Secondary, "gate-capture")
@@ -677,14 +663,9 @@ pub fn show(app: &mut App, ctx: &Context, ui: &mut Ui, r: Rect) {
             let actions_x = x;
             // Left: the capture (click to show or fold its log), then any status.
             let mut lx = head.max.x + 16.0;
-            if let Some((live, sandbox, failed, count, status)) = &cap_now {
+            if let Some((live, failed, count, status)) = &cap_now {
                 let folded = app.cap_h < 60.0;
-                let what = match (sandbox, live) {
-                    (true, true) => "in the sandbox",
-                    (true, false) => "sandbox run ended",
-                    (false, true) => "capturing",
-                    (false, false) => "capture ended",
-                };
+                let what = if *live { "capturing" } else { "capture ended" };
                 let t = format!("{} {what} · {count}", if folded { "▸" } else { "▾" });
                 let tw = widgets::text_w(ctx, &t, uif(12.5));
                 let tr = Rect::from_min_size(pos2(lx, bar.center().y - 10.0), vec2(tw, 20.0));
@@ -819,12 +800,7 @@ pub fn show(app: &mut App, ctx: &Context, ui: &mut Ui, r: Rect) {
             let head = p.text(
                 pos2(bar.min.x + 30.0, bar.min.y + 20.0),
                 Align2::LEFT_CENTER,
-                match (c.sandbox, c.live) {
-                    (true, true) => "In the sandbox",
-                    (true, false) => "Sandbox",
-                    (false, true) => "Capturing",
-                    (false, false) => "Capture",
-                },
+                if c.live { "Capturing" } else { "Capture" },
                 ui_strong(14.0),
                 T1,
             );
@@ -2645,7 +2621,7 @@ fn captured_storage(
     for d in &cap.disks {
         sec(cx, p, c, &unit_label(d.unit).to_uppercase(), None);
         // Format: offered by the helper for a unit it read as a disk (capture only).
-        if cap.live && !cap.sandbox && cap.format_offers.contains_key(&d.unit) && dlg.is_none() {
+        if cap.live && cap.format_offers.contains_key(&d.unit) && dlg.is_none() {
             let label = "Format…";
             let w = widgets::button_w(cx.ctx, label, false, true);
             let br = Rect::from_min_size(pos2(c.x + c.w - w, c.y - 30.0), vec2(w, 26.0));

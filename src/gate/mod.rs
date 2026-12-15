@@ -28,7 +28,6 @@ pub mod policy;
 pub mod probe;
 pub mod ptp;
 pub mod reg;
-pub mod sandbox;
 pub mod selftest;
 pub mod service;
 pub mod twice;

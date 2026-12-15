@@ -26,14 +26,11 @@ pub fn open(path: &str, write: bool) -> Option<Key> {
         .then(|| Key(hk))
 }
 
-/// Keys that hold the records of running helpers (capture and sandbox runs: instance IDs,
-/// VM names, file names a medium-integrity process could use to race a run). Only SYSTEM
-/// and Administrators may read them; `create` gives every key under these roots, and the
-/// roots themselves, this protected DACL, whoever the caller is.
-pub const PRIVATE_ROOTS: [&str; 2] = [
-    r"SOFTWARE\notsobadUSB\Gate\Capture",
-    r"SOFTWARE\notsobadUSB\Gate\Sandbox",
-];
+/// Keys that hold the records of running helpers (capture runs: instance IDs a
+/// medium-integrity process could use to race a run). Only SYSTEM and Administrators may read
+/// them; `create` gives every key under these roots, and the roots themselves, this protected
+/// DACL, whoever the caller is.
+pub const PRIVATE_ROOTS: [&str; 1] = [r"SOFTWARE\notsobadUSB\Gate\Capture"];
 /// SYSTEM and Administrators full control, inherited by subkeys; nobody else.
 pub const ADMIN_ONLY_SDDL: &str = "D:P(A;CI;KA;;;SY)(A;CI;KA;;;BA)";
 
@@ -560,12 +557,8 @@ mod tests {
             PRIVATE_ROOTS[0]
         ));
         assert!(is_under(
-            r"software\NOTSOBADUSB\gate\sandbox\1234",
-            PRIVATE_ROOTS[1]
-        ));
-        assert!(is_under(
-            r"SOFTWARE\notsobadUSB\Gate\Sandbox\",
-            PRIVATE_ROOTS[1]
+            r"software\NOTSOBADUSB\gate\capture\1234",
+            PRIVATE_ROOTS[0]
         ));
         // Not a prefix match on the name: a sibling key is not private.
         assert!(!is_under(

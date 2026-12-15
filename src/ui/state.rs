@@ -554,8 +554,6 @@ pub struct CaptureView {
     pub lines_dropped: u64,
     /// Packets the app could not keep up with (not in the packet view).
     pub pkts_dropped: u64,
-    /// Running in the sandbox VM (real drivers) rather than under the capture driver.
-    pub sandbox: bool,
     /// What a fake network adapter sent: "proto  summary  [flags]", newest last, capped.
     pub net: Vec<String>,
     /// Attack signals seen in its network traffic (dhcp-offer, route-hijack, ...).
@@ -1050,7 +1048,6 @@ impl CaptureView {
                 self.notes.push(self.status.clone());
             }
             "MOUSE" | "RAW" | "KMSG" => self.notes.push(clean_text(text, MAX_STATUS_CHARS)),
-            "MODE" => self.sandbox = text == "sandbox",
             "AV" => {
                 self.av_requested = true;
                 let f: Vec<&str> = text.splitn(4, '\t').collect();

@@ -196,8 +196,6 @@ pub struct App {
     pub packet_cache: packets::PacketCache,
     /// Device selected last frame (a click on the left switches the packet view to it).
     pub packet_last_sel: Option<String>,
-    /// The sandbox has its ISO, agent and usbipd-win (checked when the layer is switched).
-    pub sandbox_ready: bool,
     /// Where the last pcap was saved, or why it wasn't.
     pub packet_note: Option<String>,
     /// Packet list share of the packet view (the rest is the detail pane); dragged.
@@ -421,7 +419,6 @@ impl App {
             packet_sel: None,
             packet_cache: Default::default(),
             packet_last_sel: None,
-            sandbox_ready: crate::gate::sandbox::missing().is_none(),
             packet_note: None,
             packet_split: 0.56,
             cap_h: 168.0,
@@ -491,7 +488,6 @@ impl App {
             packet_sel: None,
             packet_cache: Default::default(),
             packet_last_sel: None,
-            sandbox_ready: crate::gate::sandbox::missing().is_none(),
             packet_note: None,
             packet_split: 0.56,
             cap_h: if dev.view == shot::View::Stick {
@@ -857,11 +853,6 @@ impl App {
         self.helper_start(id, fingerprint, "capture");
     }
 
-    /// Sends a device the gate holds to a throwaway sandbox VM (same plumbing as a capture).
-    pub fn sandbox_start(&mut self, id: &str, fingerprint: &str) {
-        self.helper_start(id, fingerprint, "sandbox");
-    }
-
     fn helper_start(&mut self, id: &str, fingerprint: &str, cmd: &'static str) {
         use std::os::windows::process::CommandExt;
         if self.capture_procs.contains_key(id) {
@@ -880,11 +871,7 @@ impl App {
         if !crate::gate::is_elevated() {
             say(
                 "ERROR",
-                if cmd == "sandbox" {
-                    "The sandbox needs the app to run as administrator (Settings)."
-                } else {
-                    "Capture needs the app to run as administrator (Settings)."
-                },
+                "Capture needs the app to run as administrator (Settings).",
             );
             return;
         }
@@ -919,16 +906,9 @@ impl App {
                 if let Some(d) = self.model.device_mut(id) {
                     d.capture = None;
                 }
-                if cmd == "sandbox" {
-                    say("MODE", "sandbox");
-                }
                 say(
                     "STATUS",
-                    if cmd == "sandbox" {
-                        "starting: preparing a throwaway VM for it…"
-                    } else {
-                        "starting: switching it off and putting WinUSB on it…"
-                    },
+                    "starting: switching it off and putting WinUSB on it…",
                 );
                 let stdout = child.stdout.take();
                 let (q, root) = (self.cap_tx.clone(), id.to_string());
