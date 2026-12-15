@@ -1139,7 +1139,25 @@ impl CaptureView {
                     clean_name(f.next().unwrap_or("")),
                     clean_text(f.next().unwrap_or(""), MAX_NOTE_CHARS),
                 );
-                if self.probes.len() < 256 {
+                // The first line of every (topic, result) is always kept, so no flood of one
+                // kind can push out another that feeds the verdict; hidden strings keep 64.
+                let seen_kind = self
+                    .probes
+                    .iter()
+                    .filter(|(t, r, _)| *t == topic && *r == result)
+                    .count();
+                let room = if topic == "strings" && result == "hidden" {
+                    64
+                } else {
+                    1
+                };
+                let kinds = self
+                    .probes
+                    .iter()
+                    .map(|(t, r, _)| (t.as_str(), r.as_str()))
+                    .collect::<BTreeSet<_>>()
+                    .len();
+                if seen_kind < room && (seen_kind > 0 || kinds < 128) {
                     self.probes.push((topic, result, detail));
                 }
             }
@@ -2505,10 +2523,15 @@ mod probe_tests {
         for _ in 0..40 {
             c.apply_line("KEY", "a");
         }
+        // A flood of hidden strings can't push out what came after it.
+        for i in 0..500 {
+            c.apply_line("PROBE", &format!("strings\thidden\tindex {i}"));
+        }
+        c.apply_line("PROBE", "twice\tchanged\tunit 0: LBA 0 changed");
         let s = c.seen();
+        assert!(s.read_twice.is_some());
         assert!(s.desc_changed.is_some() && s.led_reacted.is_some() && s.open_ports.is_some());
-        assert_eq!(s.hidden_strings.len(), 1);
-        assert!(s.read_twice.is_none(), "same is not changed");
+        assert_eq!(s.hidden_strings.len(), 64);
         assert!(
             s.machine_rhythm.is_some()
                 && s.shift_together == Some(100)
