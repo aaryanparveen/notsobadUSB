@@ -212,6 +212,138 @@ pub fn crashed_lines(unit: u16) -> [(&'static str, String); 2] {
     ]
 }
 
+/// A walker child: still running, and how to end it.
+pub trait Proc {
+    fn is_running(&mut self) -> bool;
+    fn terminate(&mut self);
+}
+
+impl Proc for std::process::Child {
+    fn is_running(&mut self) -> bool {
+        matches!(self.try_wait(), Ok(None))
+    }
+    fn terminate(&mut self) {
+        let _ = std::process::Child::kill(self);
+    }
+}
+
+/// One disk the agent is working on, from the moment it is seen until its last line is out.
+pub struct Walk<P> {
+    pub unit: u16,
+    pub child: Option<P>,
+    /// STOP killed its child while it ran (STOP reports the unit, the walk says nothing).
+    pub killed: bool,
+    /// Everything it had to say went out (set last, on every way out).
+    pub done: bool,
+}
+
+pub type Slot<P> = std::sync::Arc<std::sync::Mutex<Walk<P>>>;
+
+fn lock_walk<P>(s: &Slot<P>) -> std::sync::MutexGuard<'_, Walk<P>> {
+    s.lock().unwrap_or_else(|p| p.into_inner())
+}
+
+/// Every walk of the run, and whether STOP began. Registering a walk, starting its child and
+/// beginning STOP all happen under the one lock around this: STOP sees every walk, and a
+/// child is either started before STOP (and killed by it) or never.
+pub struct Walks<P> {
+    stopping: bool,
+    list: Vec<Slot<P>>,
+}
+
+pub enum Started {
+    Yes,
+    /// STOP began first; nothing was started (STOP reports the walk).
+    Stopping,
+    Failed(std::io::Error),
+}
+
+impl<P: Proc> Walks<P> {
+    pub const fn new() -> Self {
+        Walks {
+            stopping: false,
+            list: Vec::new(),
+        }
+    }
+
+    /// A new walk for `unit`; `None` once STOP began.
+    pub fn register(&mut self, unit: u16) -> Option<Slot<P>> {
+        if self.stopping {
+            return None;
+        }
+        let s = std::sync::Arc::new(std::sync::Mutex::new(Walk {
+            unit,
+            child: None,
+            killed: false,
+            done: false,
+        }));
+        self.list.retain(|w| !lock_walk(w).done);
+        self.list.push(s.clone());
+        Some(s)
+    }
+
+    /// Starts the walk's child, unless STOP began.
+    pub fn start(&mut self, slot: &Slot<P>, spawn: impl FnOnce() -> std::io::Result<P>) -> Started {
+        if self.stopping {
+            return Started::Stopping;
+        }
+        match spawn() {
+            Ok(c) => {
+                lock_walk(slot).child = Some(c);
+                Started::Yes
+            }
+            Err(e) => Started::Failed(e),
+        }
+    }
+
+    /// STOP: no walk or child starts from now on; every unfinished walk's child is killed.
+    /// Returns the walks to wait for.
+    pub fn begin_stop(&mut self) -> Vec<Slot<P>> {
+        self.stopping = true;
+        let list = std::mem::take(&mut self.list);
+        for s in &list {
+            let mut w = lock_walk(s);
+            if w.done {
+                continue;
+            }
+            let w = &mut *w;
+            if let Some(c) = w.child.as_mut() {
+                w.killed = c.is_running();
+                c.terminate();
+            }
+        }
+        list
+    }
+}
+
+/// After STOP waited for them: the units whose walk did not end on its own with all its
+/// lines out (killed while running, or still not done), each once.
+pub fn cut_short<P>(list: &[Slot<P>]) -> Vec<u16> {
+    let mut v: Vec<u16> = list
+        .iter()
+        .filter_map(|s| {
+            let w = lock_walk(s);
+            (w.killed || !w.done).then_some(w.unit)
+        })
+        .collect();
+    v.sort_unstable();
+    v.dedup();
+    v
+}
+
+/// Marks a walk done when the code reporting it returns, whichever way.
+pub struct DoneOnDrop<P>(pub Slot<P>);
+
+impl<P> Drop for DoneOnDrop<P> {
+    fn drop(&mut self) {
+        lock_walk(&self.0).done = true;
+    }
+}
+
+/// A walker line longer than this is dropped (the host drops lines over 64 KiB) and the
+/// unit says INCOMPLETE.
+pub const MAX_LINE: usize = 60 * 1024;
+
 #[cfg(target_os = "linux")]
 pub use linux::*;
 
@@ -225,7 +357,7 @@ mod linux {
     use std::os::unix::fs::FileExt;
     use std::path::Path;
     use std::process::{Command, Stdio};
-    use std::sync::{Arc, Mutex};
+    use std::sync::Mutex;
     use std::time::{Duration, Instant};
 
     pub struct BlockDev {
@@ -322,34 +454,22 @@ mod linux {
         0
     }
 
-    /// A walk in progress: its unit and its child (taken when it ended).
-    pub struct Walk {
-        unit: u16,
-        child: Option<std::process::Child>,
-        /// Killed by STOP, which already said INCOMPLETE for it.
-        stopped: bool,
+    static WALKS: Mutex<Walks<std::process::Child>> = Mutex::new(Walks::new());
+
+    fn walks() -> std::sync::MutexGuard<'static, Walks<std::process::Child>> {
+        WALKS.lock().unwrap_or_else(|p| p.into_inner())
     }
 
-    /// Children still walking a disk, killed on STOP.
-    pub static CHILDREN: Mutex<Vec<Arc<Mutex<Walk>>>> = Mutex::new(Vec::new());
-
-    /// STOP: kills every walk still running; returns their units (the caller says
-    /// INCOMPLETE for each while the host still listens).
-    pub fn kill_children() -> Vec<u16> {
-        let list = std::mem::take(&mut *CHILDREN.lock().unwrap_or_else(|p| p.into_inner()));
-        let mut units = Vec::new();
-        for c in list {
-            let mut w = c.lock().unwrap_or_else(|p| p.into_inner());
-            if let Some(ch) = w.child.as_mut() {
-                let running = matches!(ch.try_wait(), Ok(None));
-                let _ = ch.kill();
-                if running {
-                    w.stopped = true;
-                    units.push(w.unit);
-                }
-            }
+    /// STOP: ends every walk (no new one starts), waits up to `wait` for each to put out its
+    /// last line, and returns the units whose listing was cut short; the caller says
+    /// INCOMPLETE for them before DETACHED and FINAL, while the host still listens.
+    pub fn stop_walks(wait: Duration) -> Vec<u16> {
+        let list = walks().begin_stop();
+        let t = Instant::now();
+        while t.elapsed() < wait && list.iter().any(|s| !lock_walk(s).done) {
+            std::thread::sleep(Duration::from_millis(50));
         }
-        units
+        cut_short(&list)
     }
 
     const WALK_TIMEOUT: Duration = Duration::from_secs(20 * 60);
@@ -359,6 +479,19 @@ mod linux {
         let out = agent::out();
         let sys = Path::new("/sys/block").join(&name);
         let cdrom = name.starts_with("sr");
+        let dev = sys.join("device");
+        let unit = sysfs::real(&dev).map(|p| unit_of(&p)).unwrap_or(0);
+        // Known to STOP from here on: it waits for this walk and reports it if unfinished.
+        let Some(slot) = walks().register(unit) else {
+            out.emit(
+                "INCOMPLETE",
+                &[&format!(
+                    "unit {unit}: not listed: the run stopped before the walk began"
+                )],
+            );
+            return;
+        };
+        let _done = DoneOnDrop(slot.clone());
         // usb-storage needs a moment before the capacity is known (or there is no medium).
         let start = Instant::now();
         let mut size512 = 0;
@@ -369,8 +502,6 @@ mod linux {
             }
             std::thread::sleep(Duration::from_millis(250));
         }
-        let dev = sys.join("device");
-        let unit = sysfs::real(&dev).map(|p| unit_of(&p)).unwrap_or(0);
         let attr = |a: &str| {
             sysfs::read(dev.join(a))
                 .map(|s| tidy(&s, 64))
@@ -425,32 +556,27 @@ mod linux {
         if !error.is_empty() {
             return;
         }
-        if agent::stopping() {
-            out.emit(
-                "INCOMPLETE",
-                &[&format!(
-                    "unit {unit}: not listed: the run stopped before the walk began"
-                )],
-            );
-            return;
-        }
         let exe = match std::env::current_exe() {
             Ok(e) => e,
             Err(_) => "/proc/self/exe".into(),
         };
-        let spawned = Command::new(exe)
-            .arg("--scan-disk")
-            .arg(&node)
-            .arg(unit.to_string())
-            .arg(bs.to_string())
-            .arg(blocks.to_string())
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn();
-        let mut child = match spawned {
-            Ok(c) => c,
-            Err(e) => {
+        let started = walks().start(&slot, || {
+            Command::new(exe)
+                .arg("--scan-disk")
+                .arg(&node)
+                .arg(unit.to_string())
+                .arg(bs.to_string())
+                .arg(blocks.to_string())
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null())
+                .spawn()
+        });
+        match started {
+            Started::Yes => {}
+            // STOP began: it reports this unit (the walk is not done).
+            Started::Stopping => return,
+            Started::Failed(e) => {
                 out.emit(
                     "NOTE",
                     &[&format!("unit {unit}: the walker could not start: {e}")],
@@ -463,24 +589,18 @@ mod linux {
                 );
                 return;
             }
-        };
-        let stdout = child.stdout.take();
-        let slot = Arc::new(Mutex::new(Walk {
-            unit,
-            child: Some(child),
-            stopped: false,
-        }));
-        CHILDREN
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .push(slot.clone());
+        }
+        let stdout = lock_walk(&slot)
+            .child
+            .as_mut()
+            .and_then(|c| c.stdout.take());
         // Watchdog: a device that answers every read slowly can't hold the walk forever.
         let wd = slot.clone();
         std::thread::spawn(move || {
             let t = Instant::now();
             loop {
                 std::thread::sleep(Duration::from_secs(1));
-                let mut g = wd.lock().unwrap_or_else(|p| p.into_inner());
+                let mut g = lock_walk(&wd);
                 match g.child.as_mut() {
                     None => return,
                     Some(c) if t.elapsed() > WALK_TIMEOUT => {
@@ -492,6 +612,7 @@ mod linux {
             }
         });
         let mut saw_incomplete = false;
+        let mut too_long = 0u32;
         if let Some(so) = stdout {
             let mut r = BufReader::with_capacity(64 * 1024, so);
             let mut line = Vec::new();
@@ -503,7 +624,11 @@ mod linux {
                 }
                 let l = String::from_utf8_lossy(&line);
                 let l = l.trim_end_matches(['\n', '\r']);
-                if !l.starts_with("NSBU\t") || l.len() > 256 * 1024 {
+                if !l.starts_with("NSBU\t") {
+                    continue;
+                }
+                if l.len() > MAX_LINE {
+                    too_long += 1;
                     continue;
                 }
                 if l.starts_with("NSBU\tINCOMPLETE\t") {
@@ -512,12 +637,20 @@ mod linux {
                 out.raw(l);
             }
         }
-        let (status, stopped) = {
-            let mut w = slot.lock().unwrap_or_else(|p| p.into_inner());
-            (w.child.take().and_then(|mut c| c.wait().ok()), w.stopped)
+        if too_long > 0 {
+            out.emit(
+                "INCOMPLETE",
+                &[&format!(
+                    "unit {unit}: listing cut short: {too_long} entr(ies) too long to send were dropped"
+                )],
+            );
+        }
+        let (status, killed) = {
+            let mut w = lock_walk(&slot);
+            (w.child.take().and_then(|mut c| c.wait().ok()), w.killed)
         };
         let ok = status.is_some_and(|s| s.success());
-        if !ok && !stopped {
+        if !ok && !killed {
             let timed_out = start.elapsed() > WALK_TIMEOUT;
             let [(k1, t1), (k2, t2)] = crashed_lines(unit);
             out.emit(k1, &[&t1]);
@@ -706,6 +839,64 @@ mod tests {
             inc.starts_with("NSBU\tINCOMPLETE\tunit 0: listing cut short: "),
             "{inc}"
         );
+    }
+
+    /// A fake walker: runs until terminated or told it finished.
+    struct Fake(std::rc::Rc<std::cell::Cell<bool>>);
+    impl Proc for Fake {
+        fn is_running(&mut self) -> bool {
+            self.0.get()
+        }
+        fn terminate(&mut self) {
+            self.0.set(false);
+        }
+    }
+
+    #[test]
+    fn stop_sees_every_walk_and_starts_none_after() {
+        let mut w: Walks<Fake> = Walks::new();
+        // Finished on its own, all lines out: nothing to report.
+        let a = w.register(0).unwrap();
+        let fin = std::rc::Rc::new(std::cell::Cell::new(false));
+        assert!(matches!(
+            w.start(&a, || Ok(Fake(fin.clone()))),
+            Started::Yes
+        ));
+        lock_walk(&a).done = true;
+        // Still running: killed and reported.
+        let b = w.register(1).unwrap();
+        let run = std::rc::Rc::new(std::cell::Cell::new(true));
+        assert!(matches!(
+            w.start(&b, || Ok(Fake(run.clone()))),
+            Started::Yes
+        ));
+        // Child gone, but its reader not drained yet (not done): reported.
+        let c = w.register(256).unwrap();
+        let ended = std::rc::Rc::new(std::cell::Cell::new(false));
+        assert!(matches!(
+            w.start(&c, || Ok(Fake(ended.clone()))),
+            Started::Yes
+        ));
+        // Seen, no child yet (still waiting for the medium): reported.
+        let d = w.register(513).unwrap();
+        let list = w.begin_stop();
+        assert!(!run.get(), "the running walker was killed");
+        assert!(lock_walk(&b).killed && !lock_walk(&c).killed);
+        // After STOP nothing new: no walk, no child.
+        assert!(w.register(2).is_none());
+        let mut spawned = false;
+        assert!(matches!(
+            w.start(&d, || {
+                spawned = true;
+                Ok(Fake(std::rc::Rc::new(std::cell::Cell::new(true))))
+            }),
+            Started::Stopping
+        ));
+        assert!(!spawned);
+        // b's reader finishes after the kill; it is still cut short. c drains in time.
+        lock_walk(&b).done = true;
+        drop(DoneOnDrop(c.clone()));
+        assert_eq!(cut_short(&list), vec![1, 513]);
     }
 
     #[test]
