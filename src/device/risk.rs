@@ -77,11 +77,16 @@ pub fn assess(r: &DeviceReport, b: &Behaviour) -> Risk {
     let mut reasons: Vec<Reason> = Vec::new();
     let mut add = |w: i32, t: String| reasons.push(Reason { weight: w, text: t });
 
-    let kb = r.has(IfaceClass::Keyboard);
-    let mouse = r.has(IfaceClass::Mouse);
-    let disk = r.has(IfaceClass::Disk);
-    let net = r.has(IfaceClass::Network);
-    let serial = r.has(IfaceClass::SerialPort);
+    // What it is. Normally from the interfaces Windows created; a device with no driver (held
+    // by the gate) has none yet, so its own descriptors say what it would become.
+    let declared = |pred: &dyn Fn(u8, u8, u8) -> bool| {
+        r.driverless && r.usb.as_ref().and_then(|u| u.config.as_ref()).is_some_and(|c| c.interfaces.iter().any(|i| i.alt == 0 && pred(i.class, i.subclass, i.protocol)))
+    };
+    let kb = r.has(IfaceClass::Keyboard) || declared(&|c, _, p| c == 0x03 && p == 1) || (r.driverless && r.hid.iter().any(|h| h.is_keyboard()));
+    let mouse = r.has(IfaceClass::Mouse) || declared(&|c, _, p| c == 0x03 && p == 2);
+    let disk = r.has(IfaceClass::Disk) || declared(&|c, _, _| c == 0x08);
+    let net = r.has(IfaceClass::Network) || declared(&|c, s, p| (c == 0x02 && matches!(s, 0x06 | 0x0D)) || (c == 0x02 && s == 0x02 && p == 0xFF) || (c == 0xE0 && s == 0x01 && p == 0x03) || (c == 0xEF && s == 0x04));
+    let serial = r.has(IfaceClass::SerialPort) || declared(&|c, s, p| c == 0x02 && s == 0x02 && p != 0xFF);
     let cd = r.has(IfaceClass::CdRom);
 
     // What it can do.
@@ -170,7 +175,7 @@ pub fn assess(r: &DeviceReport, b: &Behaviour) -> Risk {
         }
     }
     if r.driverless && r.present {
-        add(0, "Held: no driver is loaded, so right now it cannot type, mount or reach the network".into());
+        add(0, "No driver loaded yet: what it would become is read from its descriptors".into());
     }
     if r.error.is_some() {
         add(60, "Its descriptor data crashed the parser: treated as hostile".into());

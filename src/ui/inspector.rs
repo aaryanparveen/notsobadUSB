@@ -240,8 +240,8 @@ pub fn show(app: &mut App, ctx: &Context, ui: &mut Ui, r: Rect) {
             widgets::clip(ctx, &p, pos2(x + 8.0, by + 6.0), &status.0, uif(12.0), status.1, (bar.max.x - x - 24.0).max(40.0));
             match clicked {
                 Some((Some(mode), always)) => {
-                    // An allowed keyboard still meets the keyboard shield: arm it first, so the
-                    // new keyboard is held (keys blocked and shown) until the unlock code.
+                    // Allowing it here is final (no hold afterwards); the shield is armed so its
+                    // typing-speed rules (Win+R in one instant, machine-speed typing) watch it.
                     if hid && mode != crate::gate::Mode::StorageReadOnly && !app.sh.armed {
                         app.arm();
                     }

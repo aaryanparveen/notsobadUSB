@@ -238,6 +238,10 @@ impl App {
         if !self.model.gate_busy {
             self.model.gate_inflight = Some(id.to_string());
             self.model.gate_outcome = None;
+            // Allowing a keyboard at the gate is your decision: the shield does not hold it
+            // again (no lockout); its typing-speed rules still watch it. Set before the
+            // driver loads, undone if the approval fails.
+            engine.shared.allow_root(id);
         }
         self.gate_run("approve", args);
     }
@@ -261,6 +265,11 @@ impl App {
             match &s.ev {
                 Event::Tray(cmd) => self.tray_cmd(ctx, *cmd),
                 Event::ShowWindow => tray::show_main(),
+                Event::GateResult { action, ok: false, .. } if action == "approve" => {
+                    if let (Some(e), Some(id)) = (&self.engine, &self.model.gate_inflight) {
+                        e.shared.disallow_root(id);
+                    }
+                }
                 Event::KeyboardsTrusted(ids) => {
                     for id in ids {
                         self.settings.trusted.insert(id.to_uppercase());

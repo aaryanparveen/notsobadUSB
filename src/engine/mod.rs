@@ -524,6 +524,20 @@ impl Shared {
         }
     }
 
+    /// You allowed this device at the gate: its keyboard/mouse functions are not held or
+    /// switched off when they appear (until it is unplugged). Typing-speed rules still apply.
+    pub fn allow_root(&self, root: &str) {
+        if let Ok(mut a) = self.allowed_roots.write() {
+            a.insert(root.to_uppercase());
+        }
+    }
+
+    pub fn disallow_root(&self, root: &str) {
+        if let Ok(mut a) = self.allowed_roots.write() {
+            a.remove(&root.to_uppercase());
+        }
+    }
+
     pub fn root_allowed(&self, root_upper: &str) -> bool {
         self.allowed_roots.read().map(|r| r.contains(root_upper)).unwrap_or(false)
     }
