@@ -1530,7 +1530,8 @@ pub fn session(
         }
         // Serial and network functions (cdc.rs), cameras and phones (ptp.rs): each driven by its
         // own reader with the same stop flag; they only ever send the requests their module's
-        // closed enum allows.
+        // closed enum allows, plus, for a network function, the few frames of its active probe
+        // (netprobe.rs), to the device only.
         for f in cdc.iter().cloned() {
             let stop_ptr = stop as *const std::sync::atomic::AtomicBool as usize;
             let what = format!("{} (interface {}) reader", f.kind.label(), f.control_iface);

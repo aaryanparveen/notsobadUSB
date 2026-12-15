@@ -1,18 +1,27 @@
-//! CDC functions through WinUSB, capture-only: serial ports (CDC-ACM) and USB network
-//! adapters (CDC-ECM, CDC-NCM, RNDIS), which is how PoisonTap, LAN Turtle, Bash Bunny and
-//! Pi Zero gadgets present themselves.
+//! CDC functions through WinUSB: serial ports (CDC-ACM, capture-only) and USB network
+//! adapters (CDC-ECM, CDC-NCM, RNDIS: captured, then briefly probed), which is how
+//! PoisonTap, LAN Turtle, Bash Bunny and Pi Zero gadgets present themselves.
 //!
 //! The host sends only the control requests a CDC function needs before it starts talking,
-//! and `Request` is the whole list: the type cannot express anything else. Nothing is ever
-//! written to a bulk OUT pipe (`CdcFunction` does not even carry one), so the device never
-//! receives a byte of serial input or a single network frame, and RNDIS never gets a
-//! REMOTE_NDIS_PACKET_MSG. Everything the device sends back is hostile input: bounds-checked,
-//! every loop bounded, sizes capped, safe Rust except the WinUSB calls themselves, and a
-//! decoder panic only loses that one transfer.
+//! and `Request` is the whole list: the type cannot express anything else. A serial port's
+//! bulk OUT pipe is never written (`CdcFunction` carries none for it), so it never receives a
+//! byte of input.
+//!
+//! A network function's bulk OUT pipe carries only the short active probe of netprobe.rs:
+//! Ethernet frames that only that module can build (`OutFrame`), at most
+//! `netprobe::MAX_FRAMES` of them within `netprobe::WINDOW` of the start, wrapped here as the
+//! function wants them (as is for ECM, in an NTB16 for NCM, in a REMOTE_NDIS_PACKET_MSG for
+//! RNDIS). They reach the device and nothing else: no Windows network stack is bound to it.
+//! RNDIS control traffic is still only `RndisMsg`.
+//!
+//! Everything the device sends back is hostile input: bounds-checked, every loop bounded,
+//! sizes capped, safe Rust except the WinUSB calls themselves, and a decoder panic only loses
+//! that one transfer.
 //!
 //! Specs: USB CDC 1.2 (PSTN 1.2 for ACM, ECM 1.2), USB NCM 1.0, Microsoft RNDIS 1.0.
 
 use super::netdecode::{escape, summarize};
+use super::netprobe::{OutFrame, Prober};
 use std::panic::AssertUnwindSafe;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{RecvTimeoutError, SyncSender, sync_channel};
@@ -20,7 +29,7 @@ use std::time::{Duration, Instant};
 use windows_sys::Win32::Devices::Usb::{
     AUTO_CLEAR_STALL, PIPE_TRANSFER_TIMEOUT, WINUSB_INTERFACE_HANDLE, WINUSB_SETUP_PACKET,
     WinUsb_AbortPipe, WinUsb_ControlTransfer, WinUsb_ReadPipe, WinUsb_SetCurrentAlternateSetting,
-    WinUsb_SetPipePolicy,
+    WinUsb_SetPipePolicy, WinUsb_WritePipe,
 };
 
 /// Lines driven by device data (SERIAL, NET, notifications) per second; the rest are counted.
@@ -75,8 +84,8 @@ impl CdcKind {
     }
 }
 
-/// One CDC function of the captured device, with the WinUSB handles to drive it. There is
-/// deliberately no bulk OUT endpoint here.
+/// One CDC function of the captured device, with the WinUSB handles to drive it. Only a
+/// network function has a bulk OUT endpoint here, for the probe's frames.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CdcFunction {
     pub kind: CdcKind,
@@ -97,6 +106,10 @@ pub struct CdcFunction {
     pub data_handle: usize,
     pub bulk_in: u8,
     pub bulk_in_max: u16,
+    /// ECM, NCM, RNDIS: the bulk OUT endpoint of the same alternate setting, and its max
+    /// packet size (never set for a serial port).
+    pub bulk_out: Option<u8>,
+    pub bulk_out_max: u16,
     /// ECM/NCM: string index of the MAC address (0 = none), and wMaxSegmentSize (0 = unknown).
     pub mac_string: u8,
     pub max_segment: u16,
@@ -154,6 +167,13 @@ pub fn detect(config: &[u8], handles: &[(u8, usize)]) -> Vec<CdcFunction> {
             .iter()
             .find(|e| e.addr & 0x80 != 0 && e.attr & 0x03 == 3);
         let (mac_string, max_segment) = c.ether.unwrap_or((0, 0));
+        let out = (kind != CdcKind::Acm)
+            .then(|| {
+                d.eps
+                    .iter()
+                    .find(|e| e.addr & 0x80 == 0 && e.attr & 0x03 == 2)
+            })
+            .flatten();
         found.push(CdcFunction {
             kind,
             control_iface: c.number,
@@ -167,6 +187,8 @@ pub fn detect(config: &[u8], handles: &[(u8, usize)]) -> Vec<CdcFunction> {
             data_handle: dh,
             bulk_in: ep.addr,
             bulk_in_max: ep.max,
+            bulk_out: out.map(|e| e.addr),
+            bulk_out_max: out.map_or(0, |e| e.max),
             mac_string,
             max_segment,
         });
@@ -174,15 +196,18 @@ pub fn detect(config: &[u8], handles: &[(u8, usize)]) -> Vec<CdcFunction> {
     found
 }
 
-/// One line saying what `f` is and which pipes are read.
+/// One line saying what `f` is and which pipes are used.
 pub fn describe(f: &CdcFunction) -> String {
     format!(
-        "{}: control interface {}, data interface {} (alternate setting {}), bulk IN {:#04x}{}",
+        "{}: control interface {}, data interface {} (alternate setting {}), bulk IN {:#04x}{}{}",
         f.kind.label(),
         f.control_iface,
         f.data_iface,
         f.data_alt,
         f.bulk_in,
+        f.bulk_out
+            .map(|e| format!(", bulk OUT {e:#04x} (probe frames only)"))
+            .unwrap_or_default(),
         f.notify_in
             .map(|e| format!(", notifications {e:#04x}"))
             .unwrap_or_default()
@@ -191,9 +216,11 @@ pub fn describe(f: &CdcFunction) -> String {
 
 /// Makes the function talk and streams what it says until `stop` is set or the device is
 /// gone. Lines go to `emit(kind, fields)`: SERIAL [text], NET [proto, text, flags
-/// comma-joined], STATUS [text], NOTE [text]. Every transfer, both ways, goes to
+/// comma-joined], STATUS [text], NOTE [text], and for a network function the probe's results,
+/// PROBE ["net", what, text] (see netprobe.rs). Every transfer, both ways, goes to
 /// `pkt(dir, endpoint, kind, class, setup, data)`. Blocks; reads on two threads of its own
-/// (bulk IN, notifications) that are joined before it returns. Returns a one-line summary.
+/// (bulk IN, notifications) that are joined before it returns; the probe's frames are written
+/// from this one. Returns a one-line summary.
 pub fn run(
     f: &CdcFunction,
     stop: &AtomicBool,
@@ -205,9 +232,10 @@ pub fn run(
     if let Some(ep) = f.notify_in {
         pipe_timeouts(f.control_handle, ep);
     }
+    let mut ntb = None;
     let started = match f.kind {
         CdcKind::Acm => start_acm(f, &mut io),
-        CdcKind::Ecm | CdcKind::Ncm => start_net(f, &mut io),
+        CdcKind::Ecm | CdcKind::Ncm => start_net(f, &mut io, &mut ntb),
         CdcKind::Rndis => start_rndis(f, &mut io, stop),
     };
     let size = match started {
@@ -219,6 +247,22 @@ pub fn run(
     };
     pipe_timeouts(f.data_handle, f.bulk_in);
     let mut st = Stream::new(f.kind);
+    let mut writer = Writer::new(f, ntb);
+    if let Some(w) = &writer {
+        let p = Prober::new(super::netprobe::seed());
+        io.status(format!(
+            "network probe: for up to {} s it is treated as the Windows host it waits for \
+             (DHCP, LLMNR, NBT-NS and DNS for names that do not exist, TCP SYN to {} of its \
+             ports), as {}; at most {} frames, written to its bulk OUT {:#04x} only",
+            super::netprobe::WINDOW.as_secs(),
+            super::netprobe::TCP_PORTS.len(),
+            super::netprobe::fmt_mac(p.mac()),
+            super::netprobe::MAX_FRAMES,
+            w.ep
+        ));
+        st.probe = Some(p);
+        st.probe_clock = Instant::now();
+    }
     let quit = AtomicBool::new(false);
     let reason = std::thread::scope(|s| {
         // Bounded: a flooding device makes its reader wait, memory never grows.
@@ -252,6 +296,19 @@ pub fn run(
                 Err(RecvTimeoutError::Disconnected) => break "the device stopped answering".into(),
             }
             st.tick(&mut io);
+            // The probe: what is due now goes out; a failed write is counted.
+            if let Some(w) = writer.as_mut() {
+                for fr in st.probe_step(&mut io) {
+                    if stop.load(Ordering::Acquire) {
+                        break;
+                    }
+                    if let Err(e) = w.send(&mut io, &fr) {
+                        io.note(format!("network probe: a frame was not taken (error {e})"));
+                        st.probe_write_failed();
+                        break;
+                    }
+                }
+            }
         };
         // Stop the readers: flag, close the queue (a reader blocked on it gets an error),
         // and abort their pending reads. The scope joins them.
@@ -263,6 +320,7 @@ pub fn run(
         }
         reason
     });
+    st.end_probe(&reason, &mut io);
     st.finish(&mut io);
     st.summary(&reason)
 }
@@ -785,9 +843,7 @@ pub fn describe_reply(r: &RndisReply) -> String {
             status: 0x4001_000C,
         } => "RNDIS: link disconnected".into(),
         RndisReply::IndicateStatus { status } => format!("RNDIS status indication {status:#010x}"),
-        RndisReply::Keepalive { .. } => {
-            "RNDIS keepalive request (not answered: capture-only)".into()
-        }
+        RndisReply::Keepalive { .. } => "RNDIS keepalive request (not answered)".into(),
         RndisReply::InitComplete {
             request_id, status, ..
         }
@@ -810,6 +866,9 @@ pub struct NtbParams {
     pub in_remainder: u16,
     pub in_align: u16,
     pub out_max: u32,
+    pub out_divisor: u16,
+    pub out_remainder: u16,
+    pub out_align: u16,
 }
 
 pub fn ntb_params(b: &[u8]) -> Option<NtbParams> {
@@ -823,7 +882,109 @@ pub fn ntb_params(b: &[u8]) -> Option<NtbParams> {
         in_remainder: le16(b, 10)?,
         in_align: le16(b, 12)?,
         out_max: le32(b, 16)?,
+        out_divisor: le16(b, 20)?,
+        out_remainder: le16(b, 22)?,
+        out_align: le16(b, 24)?,
     })
+}
+
+/// How the host lays out an OUT NTB (NCM 1.0, 3.3.4 and 6.2.1): NDPs on `align`, each
+/// datagram placed so that its payload (after the 14-byte Ethernet header) sits at
+/// `remainder` modulo `divisor`. Values the device reports that make no sense are replaced
+/// by the defaults (4, 0, 4).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct NcmOut {
+    pub divisor: u16,
+    pub remainder: u16,
+    pub align: u16,
+}
+
+impl Default for NcmOut {
+    fn default() -> Self {
+        NcmOut {
+            divisor: 4,
+            remainder: 0,
+            align: 4,
+        }
+    }
+}
+
+impl NcmOut {
+    pub fn from_params(p: Option<NtbParams>) -> NcmOut {
+        let d = NcmOut::default();
+        let Some(p) = p else { return d };
+        let pow2 = |v: u16, lo: u16| v.is_power_of_two() && (lo..=64).contains(&v);
+        let divisor = if pow2(p.out_divisor, 1) {
+            p.out_divisor
+        } else {
+            d.divisor
+        };
+        NcmOut {
+            divisor,
+            remainder: p.out_remainder % divisor,
+            align: if pow2(p.out_align, 4) {
+                p.out_align
+            } else {
+                d.align
+            },
+        }
+    }
+}
+
+/// One of the probe's Ethernet frames as the function's bulk OUT pipe takes it: as is (ECM),
+/// in an NTB16 with one NDP16 (NCM, `seq` its wSequence), or in a REMOTE_NDIS_PACKET_MSG
+/// (RNDIS). A transfer that would be a whole number of `max_packet`s gets one zero byte more
+/// (inside the NTB / message for NCM / RNDIS), so it ends with a short packet and no
+/// zero-length packet is needed.
+pub fn wrap_out(kind: CdcKind, frame: &[u8], seq: u16, ncm: NcmOut, max_packet: u16) -> Vec<u8> {
+    let full = |n: usize| max_packet >= 2 && n % max_packet as usize == 0;
+    match kind {
+        CdcKind::Ncm => {
+            let ndp = 12usize.next_multiple_of(ncm.align.max(4) as usize);
+            let divisor = ncm.divisor.max(1) as usize;
+            let mut dg = ndp + 16;
+            for _ in 0..divisor {
+                if (dg + 14) % divisor == ncm.remainder as usize % divisor {
+                    break;
+                }
+                dg += 1;
+            }
+            let mut v = vec![0u8; dg];
+            v[0..4].copy_from_slice(b"NCMH");
+            v[4..6].copy_from_slice(&12u16.to_le_bytes());
+            v[6..8].copy_from_slice(&seq.to_le_bytes());
+            v[10..12].copy_from_slice(&(ndp as u16).to_le_bytes());
+            v[ndp..ndp + 4].copy_from_slice(b"NCM0");
+            v[ndp + 4..ndp + 6].copy_from_slice(&16u16.to_le_bytes());
+            v[ndp + 8..ndp + 10].copy_from_slice(&(dg as u16).to_le_bytes());
+            v[ndp + 10..ndp + 12].copy_from_slice(&(frame.len() as u16).to_le_bytes());
+            v.extend_from_slice(frame);
+            if full(v.len()) {
+                v.push(0);
+            }
+            let block = (v.len() as u16).to_le_bytes();
+            v[8..10].copy_from_slice(&block);
+            v
+        }
+        CdcKind::Rndis => {
+            let len = frame.len() as u32;
+            let mut v = le_words(&[1, 44 + len, 36, len, 0, 0, 0, 0, 0, 0, 0]);
+            v.extend_from_slice(frame);
+            if full(v.len()) {
+                v.push(0);
+                let m = (v.len() as u32).to_le_bytes();
+                v[4..8].copy_from_slice(&m);
+            }
+            v
+        }
+        CdcKind::Ecm | CdcKind::Acm => {
+            let mut v = frame.to_vec();
+            if full(v.len()) {
+                v.push(0);
+            }
+            v
+        }
+    }
 }
 
 fn fmt_mac(b: &[u8]) -> String {
@@ -1130,6 +1291,64 @@ fn read_size(want: usize, packet: u16, max: usize) -> usize {
     n.clamp(64, max)
 }
 
+/// The bulk OUT pipe of a network function. It writes `OutFrame`s and nothing else, so only
+/// the probe's frames ever reach the device.
+struct Writer {
+    h: usize,
+    ep: u8,
+    max: u16,
+    class: u8,
+    kind: CdcKind,
+    seq: u16,
+    ncm: NcmOut,
+}
+
+impl Writer {
+    /// `None` for a serial port, or a network function without a bulk OUT endpoint.
+    fn new(f: &CdcFunction, ntb: Option<NtbParams>) -> Option<Writer> {
+        if f.kind == CdcKind::Acm {
+            return None;
+        }
+        let ep = f.bulk_out?;
+        pipe_timeouts(f.data_handle, ep);
+        Some(Writer {
+            h: f.data_handle,
+            ep,
+            max: f.bulk_out_max,
+            class: f.data_class,
+            kind: f.kind,
+            seq: 0,
+            ncm: NcmOut::from_params(ntb),
+        })
+    }
+
+    /// One frame, wrapped for the function, logged, then written (500 ms at most). `Err` is
+    /// the Windows error (0: only part of it was taken).
+    fn send(&mut self, io: &mut Io, fr: &OutFrame) -> Result<(), u32> {
+        let b = wrap_out(self.kind, fr.bytes(), self.seq, self.ncm, self.max);
+        self.seq = self.seq.wrapping_add(1);
+        io.log("out", self.ep, "bulk", self.class, None, &b);
+        let mut n = 0u32;
+        let ok = unsafe {
+            WinUsb_WritePipe(
+                self.h as WINUSB_INTERFACE_HANDLE,
+                self.ep,
+                b.as_ptr(),
+                b.len() as u32,
+                &mut n,
+                std::ptr::null(),
+            )
+        } != 0;
+        if !ok {
+            return Err(last_error());
+        }
+        if n as usize != b.len() {
+            return Err(0);
+        }
+        Ok(())
+    }
+}
+
 // ------------------------------------------------------------ starting each function
 
 /// A setup request: `Ok(Some(reply))`, `Ok(None)` when refused (noted, the capture goes
@@ -1179,7 +1398,8 @@ fn start_acm(f: &CdcFunction, io: &mut Io) -> Result<usize, String> {
     Ok(read_size(4096, f.bulk_in_max, 4096))
 }
 
-fn start_net(f: &CdcFunction, io: &mut Io) -> Result<usize, String> {
+/// `ntb` gets the NCM parameters, if the device gave them (the probe's NTBs follow them).
+fn start_net(f: &CdcFunction, io: &mut Io, ntb: &mut Option<NtbParams>) -> Result<usize, String> {
     let iface = f.control_iface;
     if f.mac_string != 0 {
         if let Some(b) = ask(
@@ -1203,6 +1423,7 @@ fn start_net(f: &CdcFunction, io: &mut Io) -> Result<usize, String> {
         if let Some(b) = ask(io, f, Request::GetNtbParameters { iface })? {
             match ntb_params(&b) {
                 Some(p) => {
+                    *ntb = Some(p);
                     size = read_size((p.in_max as usize).clamp(2048, 65536), f.bulk_in_max, 65536);
                     io.status(format!(
                         "NCM: it sends blocks of up to {} bytes ({})",
@@ -1221,9 +1442,7 @@ fn start_net(f: &CdcFunction, io: &mut Io) -> Result<usize, String> {
     select_alt(f, io)?;
     // After the alternate setting: gadgets reset their filter when it is selected.
     ask(io, f, Request::SetEthernetPacketFilter { iface })?;
-    io.status(
-        "network: receive-only; every frame it sends is decoded below, nothing is sent to it",
-    );
+    io.status("network: every frame it sends is decoded below");
     Ok(size)
 }
 
@@ -1321,9 +1540,9 @@ fn start_rndis(f: &CdcFunction, io: &mut Io, stop: &AtomicBool) -> Result<usize,
         r => io.note(format!("RNDIS: no maximum frame size ({})", brief(&r))),
     }
     match exchange(f, io, stop, RndisMsg::SetPacketFilter)? {
-        Some(RndisReply::SetComplete { status: 0, .. }) => io.status(
-            "RNDIS: packet filter set, frames can flow (receive-only: nothing is sent to it)",
-        ),
+        Some(RndisReply::SetComplete { status: 0, .. }) => {
+            io.status("RNDIS: packet filter set, frames can flow")
+        }
         r => io.note(format!(
             "RNDIS: packet filter not accepted ({}); reading anyway",
             brief(&r)
@@ -1333,6 +1552,14 @@ fn start_rndis(f: &CdcFunction, io: &mut Io, stop: &AtomicBool) -> Result<usize,
 }
 
 // ------------------------------------------------------------------- the data stream
+
+/// The probe's results, as PROBE lines: "net", what, text. Few and bounded (once each), so
+/// not rate-limited.
+fn probe_lines(lines: Vec<(&'static str, String)>, io: &mut Io) {
+    for (what, text) in lines {
+        (io.emit)("PROBE", vec!["net".into(), what.into(), text]);
+    }
+}
 
 /// Turns transfers into lines.
 struct Stream {
@@ -1347,6 +1574,9 @@ struct Stream {
     frames: u64,
     lines: u64,
     signals: Vec<&'static str>,
+    /// A network function's active probe (netprobe.rs), and when it started.
+    probe: Option<Prober>,
+    probe_clock: Instant,
 }
 
 impl Stream {
@@ -1363,7 +1593,47 @@ impl Stream {
             frames: 0,
             lines: 0,
             signals: Vec::new(),
+            probe: None,
+            probe_clock: Instant::now(),
         }
+    }
+
+    /// Moves the probe on and prints its results (PROBE net <what> <text>); returns the
+    /// frames it wants sent now. A probe panic (a bug) ends the probe, not the capture.
+    fn probe_step(&mut self, io: &mut Io) -> Vec<OutFrame> {
+        let now = self.probe_clock.elapsed();
+        let Some(p) = self.probe.as_mut() else {
+            return Vec::new();
+        };
+        let r = std::panic::catch_unwind(AssertUnwindSafe(|| {
+            p.tick(now);
+            p.take()
+        }));
+        match r {
+            Ok((frames, lines)) => {
+                probe_lines(lines, io);
+                frames
+            }
+            Err(_) => {
+                self.probe = None;
+                io.note("the network probe stopped (internal error)");
+                Vec::new()
+            }
+        }
+    }
+
+    fn probe_write_failed(&mut self) {
+        if let Some(p) = self.probe.as_mut() {
+            p.write_failed();
+        }
+    }
+
+    /// The capture ends: a probe still running ends too, saying why.
+    fn end_probe(&mut self, why: &str, io: &mut Io) {
+        let Some(p) = self.probe.as_mut() else { return };
+        p.finish(Some(why));
+        let (_, lines) = p.take();
+        probe_lines(lines, io);
     }
 
     /// One bulk IN transfer. A decoder panic (a bug) loses this transfer, not the capture.
@@ -1417,6 +1687,9 @@ impl Stream {
             (io.emit)("NET", fields);
         } else {
             io.data("NET", fields);
+        }
+        if let Some(p) = self.probe.as_mut() {
+            p.on_frame(fr, self.probe_clock.elapsed());
         }
     }
 
@@ -1680,6 +1953,9 @@ mod tests {
                 data_handle: 101,
                 bulk_in: 0x81,
                 bulk_in_max: 512,
+                // A serial port never gets its bulk OUT endpoint.
+                bulk_out: None,
+                bulk_out_max: 0,
                 mac_string: 0,
                 max_segment: 0,
             }]
@@ -1702,6 +1978,7 @@ mod tests {
             );
             assert_eq!((f.mac_string, f.max_segment), (4, 1514));
             assert_eq!((f.control_handle, f.data_handle), (100, 101));
+            assert_eq!((f.bulk_out, f.bulk_out_max), (Some(0x02), 512));
         }
     }
 
@@ -1745,6 +2022,7 @@ mod tests {
                 (f.bulk_in, f.bulk_in_max, f.notify_in),
                 (0x82, 64, Some(0x81))
             );
+            assert_eq!((f.bulk_out, f.bulk_out_max), (Some(0x03), 64));
         }
     }
 
@@ -2228,7 +2506,10 @@ mod tests {
                 in_divisor: 4,
                 in_remainder: 0,
                 in_align: 4,
-                out_max: 16384
+                out_max: 16384,
+                out_divisor: 4,
+                out_remainder: 0,
+                out_align: 4,
             })
         );
         assert_eq!(ntb_params(&p[..27]), None);
@@ -2322,5 +2603,162 @@ mod tests {
             l.iter()
                 .any(|(k, f)| k == "NOTE" && f[0].starts_with("RNDIS: "))
         );
+    }
+
+    // ---- the probe's frames on the way out
+
+    #[test]
+    fn out_frames_wrap_and_unwrap() {
+        let d = NcmOut::default();
+        // ECM: as is; one zero byte more when it would end on a packet boundary.
+        assert_eq!(wrap_out(CdcKind::Ecm, A, 0, d, 512), A.to_vec());
+        let f64 = [0x11u8; 64];
+        let w = wrap_out(CdcKind::Ecm, &f64, 0, d, 64);
+        assert_eq!((w.len(), w[64]), (65, 0));
+        assert_eq!(wrap_out(CdcKind::Ecm, &f64, 0, d, 0).len(), 64);
+        // NCM: NTB16 our own reader takes apart; datagram payload on the divisor/remainder.
+        for (ncm, ndp, dg) in [
+            (d, 12usize, 30usize),
+            (
+                NcmOut {
+                    divisor: 4,
+                    remainder: 2,
+                    align: 4,
+                },
+                12,
+                28,
+            ),
+            (
+                NcmOut {
+                    divisor: 16,
+                    remainder: 0,
+                    align: 16,
+                },
+                16,
+                34,
+            ),
+        ] {
+            let w = wrap_out(CdcKind::Ncm, B, 7, ncm, 512);
+            assert_eq!(ncm_frames(&w), (vec![B], None), "{ncm:?}");
+            assert_eq!(&w[..4], b"NCMH");
+            assert_eq!(le16(&w, 6), Some(7));
+            assert_eq!(le16(&w, 8), Some(w.len() as u16));
+            assert_eq!(le16(&w, 10), Some(ndp as u16));
+            assert_eq!(&w[ndp..ndp + 4], b"NCM0");
+            assert_eq!(le16(&w, ndp + 8), Some(dg as u16));
+            assert_eq!((dg + 14) % ncm.divisor as usize, ncm.remainder as usize);
+        }
+        // 30 + 98 = 128 bytes: padded inside the block.
+        let f98 = [0x22u8; 98];
+        let w = wrap_out(CdcKind::Ncm, &f98, 0, d, 64);
+        assert_eq!((w.len(), le16(&w, 8)), (129, Some(129)));
+        assert_eq!(ncm_frames(&w), (vec![&f98[..]], None));
+        // RNDIS: a REMOTE_NDIS_PACKET_MSG our own reader takes apart.
+        let w = wrap_out(CdcKind::Rndis, A, 0, d, 512);
+        assert_eq!(w.len(), 44 + A.len());
+        assert_eq!(rndis_packets(&w), (vec![A], None));
+        let f84 = [0x33u8; 84];
+        let w = wrap_out(CdcKind::Rndis, &f84, 0, d, 64);
+        assert_eq!((w.len(), le32(&w, 4)), (129, Some(129)));
+        assert_eq!(le32(&w, 12), Some(84));
+        assert_eq!(rndis_packets(&w), (vec![&f84[..]], None));
+    }
+
+    #[test]
+    fn ncm_out_parameters_are_sanitised() {
+        let p = |divisor, remainder, align| NtbParams {
+            formats: 1,
+            in_max: 2048,
+            in_divisor: 4,
+            in_remainder: 0,
+            in_align: 4,
+            out_max: 2048,
+            out_divisor: divisor,
+            out_remainder: remainder,
+            out_align: align,
+        };
+        assert_eq!(NcmOut::from_params(None), NcmOut::default());
+        assert_eq!(
+            NcmOut::from_params(Some(p(8, 2, 8))),
+            NcmOut {
+                divisor: 8,
+                remainder: 2,
+                align: 8
+            }
+        );
+        for (dv, rm, al) in [(0, 0, 0), (3, 1, 6), (1024, 9, 2), (0xFFFF, 0xFFFF, 0xFFFF)] {
+            let n = NcmOut::from_params(Some(p(dv, rm, al)));
+            assert!(n.divisor.is_power_of_two() && n.divisor <= 64, "{n:?}");
+            assert!(
+                n.remainder < n.divisor && n.align >= 4 && n.align <= 64,
+                "{n:?}"
+            );
+            let w = wrap_out(CdcKind::Ncm, A, 0, n, 512);
+            assert_eq!(ncm_frames(&w), (vec![A], None));
+        }
+    }
+
+    /// The probe inside the stream: a DISCOVER at once, the device's offer (fed as an ECM
+    /// transfer) gets a REQUEST, and the end of the capture ends the probe with a PROBE line.
+    #[test]
+    fn the_stream_drives_the_probe() {
+        let mut lines: Vec<(String, Vec<String>)> = Vec::new();
+        {
+            let mut emit = |k: &str, f: Vec<String>| lines.push((k.to_string(), f));
+            let mut log = |_: &str, _: u8, _: &str, _: u8, _: Option<&[u8]>, _: &[u8]| {};
+            let mut io = Io::new(&mut emit, &mut log);
+            let mut st = Stream::new(CdcKind::Ecm);
+            st.probe = Some(Prober::new(3));
+            let out = st.probe_step(&mut io);
+            assert_eq!(out.len(), 1);
+            let disc = out[0].bytes();
+            assert_eq!(&disc[..6], &[0xFF; 6]);
+            assert_eq!(&disc[12..14], &[0x08, 0x00]);
+            let xid = &disc[14 + 20 + 8 + 4..14 + 20 + 8 + 8];
+            // The offer: 172.16.64.10 for us from 172.16.64.1.
+            let mut dhcp = vec![0u8; 236];
+            dhcp[0] = 2;
+            dhcp[4..8].copy_from_slice(xid);
+            dhcp[16..20].copy_from_slice(&[172, 16, 64, 10]);
+            dhcp.extend([0x63, 0x82, 0x53, 0x63, 53, 1, 2, 54, 4, 172, 16, 64, 1, 255]);
+            let mut udp = vec![0, 67, 0, 68];
+            udp.extend(((8 + dhcp.len()) as u16).to_be_bytes());
+            udp.extend([0, 0]);
+            udp.extend(&dhcp);
+            let mut ip = vec![
+                0x45, 0, 0, 0, 0, 0, 0, 0, 64, 17, 0, 0, 172, 16, 64, 1, 255, 255, 255, 255,
+            ];
+            ip[2..4].copy_from_slice(&((20 + udp.len()) as u16).to_be_bytes());
+            ip.extend(&udp);
+            let mut frame = vec![0xFF; 6];
+            frame.extend([0x00, 0x13, 0x37, 0xA5, 0x00, 0x01, 0x08, 0x00]);
+            frame.extend(&ip);
+            st.bulk(&frame, &mut io);
+            let out = st.probe_step(&mut io);
+            assert_eq!(out.len(), 1);
+            let req = out[0].bytes();
+            let opts = &req[14 + 20 + 8 + 240..];
+            assert_eq!(&opts[..3], &[53, 1, 3]);
+            st.end_probe("stopped by you", &mut io);
+            st.end_probe("stopped by you", &mut io);
+        }
+        let probes: Vec<&Vec<String>> = lines
+            .iter()
+            .filter(|(k, _)| k == "PROBE")
+            .map(|(_, f)| f)
+            .collect();
+        assert_eq!(probes.len(), 1, "{lines:?}");
+        assert_eq!(
+            (probes[0][0].as_str(), probes[0][1].as_str()),
+            ("net", "done")
+        );
+        assert!(
+            probes[0][2].starts_with("DHCP: 172.16.64.1 offered 172.16.64.10 (no ACK)"),
+            "{}",
+            probes[0][2]
+        );
+        assert!(probes[0][2].ends_with("(ended early: stopped by you)"));
+        // The offer itself was decoded as usual.
+        assert!(lines.iter().any(|(k, f)| k == "NET" && f[0] == "DHCP"));
     }
 }

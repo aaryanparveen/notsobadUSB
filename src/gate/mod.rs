@@ -22,6 +22,7 @@ pub mod hidcap;
 pub mod iso9660;
 pub mod msc;
 pub mod netdecode;
+pub mod netprobe;
 pub mod policy;
 pub mod ptp;
 pub mod reg;
