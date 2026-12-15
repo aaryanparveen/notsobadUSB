@@ -21,7 +21,11 @@ struct Journal {
 
 impl Journal {
     fn new() -> Self {
-        Journal { dir: crate::win::data_dir().join("logs"), day: String::new(), out: None }
+        Journal {
+            dir: crate::win::data_dir().join("logs"),
+            day: String::new(),
+            out: None,
+        }
     }
 
     fn write(&mut self, stamp: &str, body: &str) {
@@ -29,7 +33,12 @@ impl Journal {
         if self.out.is_none() || self.day != day {
             let _ = std::fs::create_dir_all(&self.dir);
             let path = self.dir.join(format!("notsobadusb-{day}.jsonl"));
-            self.out = OpenOptions::new().create(true).append(true).open(path).ok().map(BufWriter::new);
+            self.out = OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(path)
+                .ok()
+                .map(BufWriter::new);
             self.day = day.to_string();
         }
         if let Some(out) = self.out.as_mut() {
@@ -53,24 +62,48 @@ fn to_json(ev: &Event, record_keys: bool) -> Option<String> {
     Some(match ev {
         Event::Armed { baseline } => format!("\"event\":\"ARMED\",\"baseline_devices\":{baseline}"),
         Event::Disarmed => "\"event\":\"DISARMED\"".into(),
-        Event::HookInstalled { ok, err } => format!("\"event\":\"HOOK_INSTALLED\",\"ok\":{ok},\"err\":{err}"),
+        Event::HookInstalled { ok, err } => {
+            format!("\"event\":\"HOOK_INSTALLED\",\"ok\":{ok},\"err\":{err}")
+        }
         Event::WatchRegistered { ok } => format!("\"event\":\"DEVNOTIFY_REGISTERED\",\"ok\":{ok}"),
         Event::SelfTest { ok, elevated_fg } => {
-            format!("\"event\":\"{}\",\"elevated_foreground\":{elevated_fg}", if *ok { "SELFTEST_OK" } else { "SELFTEST_FAILED" })
+            format!(
+                "\"event\":\"{}\",\"elevated_foreground\":{elevated_fg}",
+                if *ok {
+                    "SELFTEST_OK"
+                } else {
+                    "SELFTEST_FAILED"
+                }
+            )
         }
         Event::Iface(i) => format!(
             "\"event\":\"{}\",\"class\":{},\"guid\":{},\"instance\":{},\"new\":{},\"usb\":{},\"usb_root\":{},\"iface\":{}",
-            if i.arrival { "IFACE_ARRIVAL" } else { "IFACE_REMOVAL" },
+            if i.arrival {
+                "IFACE_ARRIVAL"
+            } else {
+                "IFACE_REMOVAL"
+            },
             class_json(i.class),
             json_str(&i.guid),
             json_str(&i.instance),
             i.is_new,
             i.on_usb,
-            i.usb_root.as_deref().map(json_str).unwrap_or_else(|| "null".into()),
+            i.usb_root
+                .as_deref()
+                .map(json_str)
+                .unwrap_or_else(|| "null".into()),
             json_str(&i.path)
         ),
         Event::Volume { arrival, letters } => {
-            format!("\"event\":\"{}\",\"letters\":{}", if *arrival { "VOLUME_MOUNTED" } else { "VOLUME_REMOVED" }, json_str(letters))
+            format!(
+                "\"event\":\"{}\",\"letters\":{}",
+                if *arrival {
+                    "VOLUME_MOUNTED"
+                } else {
+                    "VOLUME_REMOVED"
+                },
+                json_str(letters)
+            )
         }
         Event::BlockStart { reason, until } => format!(
             "\"event\":\"BLOCK_START\",\"reason\":{},\"seconds\":{:.1}",
@@ -82,8 +115,14 @@ fn to_json(ev: &Event, record_keys: bool) -> Option<String> {
             json_str(reason.label()),
             until.saturating_sub(tick_ms()) as f64 / 1000.0
         ),
-        Event::BlockEnd { keys, threat, released } => {
-            format!("\"event\":\"BLOCK_END\",\"keys_blocked\":{keys},\"threat\":{threat},\"released_by_user\":{released}")
+        Event::BlockEnd {
+            keys,
+            threat,
+            released,
+        } => {
+            format!(
+                "\"event\":\"BLOCK_END\",\"keys_blocked\":{keys},\"threat\":{threat},\"released_by_user\":{released}"
+            )
         }
         Event::Key(k) => {
             if !record_keys {
@@ -94,35 +133,81 @@ fn to_json(ev: &Event, record_keys: bool) -> Option<String> {
                 k.vk, k.scan, k.up, k.injected, k.flags, k.time
             )
         }
-        Event::Burst { rule, ms } => format!("\"event\":\"TYPING_RULE\",\"rule\":\"{rule:?}\",\"ms\":{ms},\"why\":{}", json_str(rule.label())),
+        Event::Burst { rule, ms } => format!(
+            "\"event\":\"TYPING_RULE\",\"rule\":\"{rule:?}\",\"ms\":{ms},\"why\":{}",
+            json_str(rule.label())
+        ),
         Event::CodeAccepted(_) => "\"event\":\"UNLOCK_CODE_ACCEPTED\"".into(),
         Event::CodeExhausted => "\"event\":\"UNLOCK_CODE_EXHAUSTED\"".into(),
-        Event::KeyboardsTrusted(ids) => format!("\"event\":\"KEYBOARDS_TRUSTED\",\"instances\":[{}]", ids.iter().map(|i| json_str(i)).collect::<Vec<_>>().join(",")),
-        Event::LockWorkstation { why } => format!("\"event\":\"WORKSTATION_LOCKED\",\"why\":{}", json_str(why)),
+        Event::KeyboardsTrusted(ids) => format!(
+            "\"event\":\"KEYBOARDS_TRUSTED\",\"instances\":[{}]",
+            ids.iter()
+                .map(|i| json_str(i))
+                .collect::<Vec<_>>()
+                .join(",")
+        ),
+        Event::LockWorkstation { why } => {
+            format!("\"event\":\"WORKSTATION_LOCKED\",\"why\":{}", json_str(why))
+        }
         // The code itself is never written anywhere.
         Event::UnlockCode(_) => "\"event\":\"UNLOCK_CODE_ISSUED\"".into(),
-        Event::Alert { level, class, instance } => format!(
+        Event::Alert {
+            level,
+            class,
+            instance,
+        } => format!(
             "\"event\":\"ALERT\",\"level\":\"{:?}\",\"class\":{},\"instance\":{}",
             level,
             class_json(*class),
             json_str(instance)
         ),
-        Event::KeyboardGone { instance } => format!("\"event\":\"NEW_KEYBOARD_REMOVED\",\"instance\":{}", json_str(instance)),
+        Event::KeyboardGone { instance } => format!(
+            "\"event\":\"NEW_KEYBOARD_REMOVED\",\"instance\":{}",
+            json_str(instance)
+        ),
         Event::Note(s) => format!("\"event\":\"NOTE\",\"text\":{}", json_str(s)),
         Event::Enumerated { .. } => return None,
         // Key content stays in memory; the journal only records that keys slipped through.
-        Event::Slipped(keys) => format!("\"event\":\"KEYS_SLIPPED\",\"count\":{}", keys.iter().filter(|k| !k.up).count()),
-        Event::SwitchedOff { root, class } => format!("\"event\":\"SWITCHED_OFF\",\"root\":{},\"class\":{}", json_str(root), class_json(*class)),
-        Event::SwitchedOffEnded { root, allowed } => format!("\"event\":\"SWITCHED_OFF_ENDED\",\"root\":{},\"allowed\":{allowed}", json_str(root)),
+        Event::Slipped(keys) => format!(
+            "\"event\":\"KEYS_SLIPPED\",\"count\":{}",
+            keys.iter().filter(|k| !k.up).count()
+        ),
+        Event::SwitchedOff { root, class } => format!(
+            "\"event\":\"SWITCHED_OFF\",\"root\":{},\"class\":{}",
+            json_str(root),
+            class_json(*class)
+        ),
+        Event::SwitchedOffEnded { root, allowed } => format!(
+            "\"event\":\"SWITCHED_OFF_ENDED\",\"root\":{},\"allowed\":{allowed}",
+            json_str(root)
+        ),
         Event::Capture { .. } => return None,
-        Event::ShortcutPassed { combo } => format!("\"event\":\"SHORTCUT_PASSED\",\"combo\":{}", json_str(combo)),
-        Event::HookLate { count, max_ms } => format!("\"event\":\"HOOK_LATE\",\"count\":{count},\"max_ms\":{max_ms}"),
-        Event::GateResult { action, ok, message } => format!("\"event\":\"GATE\",\"action\":{},\"ok\":{ok},\"message\":{}", json_str(action), json_str(message)),
+        Event::ShortcutPassed { combo } => format!(
+            "\"event\":\"SHORTCUT_PASSED\",\"combo\":{}",
+            json_str(combo)
+        ),
+        Event::HookLate { count, max_ms } => {
+            format!("\"event\":\"HOOK_LATE\",\"count\":{count},\"max_ms\":{max_ms}")
+        }
+        Event::GateResult {
+            action,
+            ok,
+            message,
+        } => format!(
+            "\"event\":\"GATE\",\"action\":{},\"ok\":{ok},\"message\":{}",
+            json_str(action),
+            json_str(message)
+        ),
         Event::RunSelfTest | Event::ShowWindow | Event::Tray(_) | Event::Quit => return None,
     })
 }
 
-pub fn spawn(engine: Engine, rx: Receiver<Event>, ui: Sender<Stamped>, wake: Box<dyn Fn() + Send + Sync>) {
+pub fn spawn(
+    engine: Engine,
+    rx: Receiver<Event>,
+    ui: Sender<Stamped>,
+    wake: Box<dyn Fn() + Send + Sync>,
+) {
     let _ = std::thread::Builder::new().name("notsobadusb-bus".into()).spawn(move || {
         let shared = engine.shared.clone();
         let mut journal = Journal::new();

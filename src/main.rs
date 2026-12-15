@@ -15,7 +15,11 @@ fn main() -> eframe::Result {
         return Ok(());
     }
     if args.first().map(String::as_str) == Some("--gate") {
-        unsafe { windows_sys::Win32::System::Console::AttachConsole(windows_sys::Win32::System::Console::ATTACH_PARENT_PROCESS) };
+        unsafe {
+            windows_sys::Win32::System::Console::AttachConsole(
+                windows_sys::Win32::System::Console::ATTACH_PARENT_PROCESS,
+            )
+        };
         let code = notsobadusb::gate::elevate::cli(&args[1..]);
         std::process::exit(code as i32);
     }
@@ -32,12 +36,27 @@ fn main() -> eframe::Result {
     let name = notsobadusb::win::wide("Local\\notsobadUSB.single-instance");
     let show_existing = || {
         let cls = notsobadusb::win::wide("notsobadUSB.watch");
-        let h = unsafe { windows_sys::Win32::UI::WindowsAndMessaging::FindWindowW(cls.as_ptr(), std::ptr::null()) };
+        let h = unsafe {
+            windows_sys::Win32::UI::WindowsAndMessaging::FindWindowW(cls.as_ptr(), std::ptr::null())
+        };
         if !h.is_null() {
-            unsafe { windows_sys::Win32::UI::WindowsAndMessaging::PostMessageW(h, notsobadusb::tray::WM_TRAY, 0, windows_sys::Win32::UI::WindowsAndMessaging::WM_LBUTTONUP as isize) };
+            unsafe {
+                windows_sys::Win32::UI::WindowsAndMessaging::PostMessageW(
+                    h,
+                    notsobadusb::tray::WM_TRAY,
+                    0,
+                    windows_sys::Win32::UI::WindowsAndMessaging::WM_LBUTTONUP as isize,
+                )
+            };
         }
     };
-    let probe = unsafe { windows_sys::Win32::System::Threading::OpenMutexW(windows_sys::Win32::System::Threading::SYNCHRONIZATION_SYNCHRONIZE, 0, name.as_ptr()) };
+    let probe = unsafe {
+        windows_sys::Win32::System::Threading::OpenMutexW(
+            windows_sys::Win32::System::Threading::SYNCHRONIZATION_SYNCHRONIZE,
+            0,
+            name.as_ptr(),
+        )
+    };
     if !probe.is_null() || unsafe { GetLastError() } == ERROR_ACCESS_DENIED {
         if !probe.is_null() {
             unsafe { windows_sys::Win32::Foundation::CloseHandle(probe) };
@@ -47,10 +66,15 @@ fn main() -> eframe::Result {
     }
     // Run as administrator: relaunch elevated (one UAC prompt) and let that copy run. If the
     // prompt is declined, carry on without admin rights.
-    if Settings::load().run_as_admin && !notsobadusb::gate::is_elevated() && notsobadusb::gate::elevate::relaunch_elevated(&args) {
+    if Settings::load().run_as_admin
+        && !notsobadusb::gate::is_elevated()
+        && notsobadusb::gate::elevate::relaunch_elevated(&args)
+    {
         return Ok(());
     }
-    let mutex = unsafe { windows_sys::Win32::System::Threading::CreateMutexW(std::ptr::null(), 0, name.as_ptr()) };
+    let mutex = unsafe {
+        windows_sys::Win32::System::Threading::CreateMutexW(std::ptr::null(), 0, name.as_ptr())
+    };
     let e = unsafe { GetLastError() };
     if e == ERROR_ALREADY_EXISTS || (mutex.is_null() && e == ERROR_ACCESS_DENIED) {
         show_existing();

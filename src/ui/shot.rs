@@ -47,15 +47,29 @@ pub fn parse(args: &[String]) -> Option<Result<Dev, String>> {
     if !args.iter().any(|a| a == "--shot" || a == "--demo") {
         return None;
     }
-    let mut d = Dev { out: None, demo: false, view: View::Main, tab: Tab::Overview, size: (1280, 800), fold: false, find: String::new(), frames: 0, stable: 0, asked: false, started: std::time::Instant::now() };
+    let mut d = Dev {
+        out: None,
+        demo: false,
+        view: View::Main,
+        tab: Tab::Overview,
+        size: (1280, 800),
+        fold: false,
+        find: String::new(),
+        frames: 0,
+        stable: 0,
+        asked: false,
+        started: std::time::Instant::now(),
+    };
     let mut it = args.iter();
     while let Some(a) = it.next() {
         let mut val = || it.next().cloned().ok_or(format!("{a} needs a value"));
         match a.as_str() {
-            "--shot" => d.out = Some(PathBuf::from(match val() {
-                Ok(v) => v,
-                Err(e) => return Some(Err(e)),
-            })),
+            "--shot" => {
+                d.out = Some(PathBuf::from(match val() {
+                    Ok(v) => v,
+                    Err(e) => return Some(Err(e)),
+                }))
+            }
             "--demo" => d.demo = true,
             "--fold" => d.fold = true,
             "--view" | "--tab" | "--size" | "--find" => {
@@ -105,7 +119,11 @@ pub fn parse(args: &[String]) -> Option<Result<Dev, String>> {
 
 /// Runs the dev window. Messages go to the console that started us, if any.
 pub fn run(d: Result<Dev, String>) -> eframe::Result {
-    unsafe { windows_sys::Win32::System::Console::AttachConsole(windows_sys::Win32::System::Console::ATTACH_PARENT_PROCESS) };
+    unsafe {
+        windows_sys::Win32::System::Console::AttachConsole(
+            windows_sys::Win32::System::Console::ATTACH_PARENT_PROCESS,
+        )
+    };
     let d = match d {
         Ok(d) => d,
         Err(e) => {
@@ -116,7 +134,11 @@ pub fn run(d: Result<Dev, String>) -> eframe::Result {
     let (w, h) = (d.size.0 as f32, d.size.1 as f32);
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_title(if d.out.is_some() { "notsobadUSB (screenshot)" } else { "notsobadUSB (demo)" })
+            .with_title(if d.out.is_some() {
+                "notsobadUSB (screenshot)"
+            } else {
+                "notsobadUSB (demo)"
+            })
             .with_inner_size([w, h])
             .with_decorations(false)
             .with_resizable(d.out.is_none())
@@ -125,7 +147,11 @@ pub fn run(d: Result<Dev, String>) -> eframe::Result {
         persist_window: false,
         ..Default::default()
     };
-    eframe::run_native("notsobadUSB-dev", options, Box::new(move |cc| Ok(Box::new(super::App::dev(cc, d)))))
+    eframe::run_native(
+        "notsobadUSB-dev",
+        options,
+        Box::new(move |cc| Ok(Box::new(super::App::dev(cc, d)))),
+    )
 }
 
 impl Dev {
@@ -140,14 +166,22 @@ impl Dev {
         let Some(out) = self.out.clone() else { return };
         if let Some(img) = image {
             let [iw, ih] = img.size;
-            let rgba: Vec<u8> = img.pixels.iter().flat_map(|c| [c.r(), c.g(), c.b(), 255]).collect();
+            let rgba: Vec<u8> = img
+                .pixels
+                .iter()
+                .flat_map(|c| [c.r(), c.g(), c.b(), 255])
+                .collect();
             let png = super::png::encode(iw as u32, ih as u32, &rgba);
             if let Some(dir) = out.parent().filter(|p| !p.as_os_str().is_empty()) {
                 let _ = std::fs::create_dir_all(dir);
             }
             match std::fs::write(&out, &png) {
                 Ok(()) => {
-                    println!("wrote {} ({iw}x{ih}, {} KB)", out.display(), png.len() / 1024);
+                    println!(
+                        "wrote {} ({iw}x{ih}, {} KB)",
+                        out.display(),
+                        png.len() / 1024
+                    );
                     std::process::exit(0);
                 }
                 Err(e) => {
@@ -169,7 +203,11 @@ impl Dev {
         if one_px && !sized && self.frames % 8 == 1 {
             ctx.send_viewport_cmd(ViewportCommand::InnerSize(want));
         }
-        self.stable = if one_px && sized && !busy { self.stable + 1 } else { 0 };
+        self.stable = if one_px && sized && !busy {
+            self.stable + 1
+        } else {
+            0
+        };
         if !self.asked && (self.stable >= 6 || self.started.elapsed().as_secs() >= 20) {
             self.asked = true;
             ctx.send_viewport_cmd(ViewportCommand::Screenshot(egui::UserData::default()));

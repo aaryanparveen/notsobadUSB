@@ -64,7 +64,10 @@ impl IfaceClass {
 
     /// Interfaces a malicious USB device uses to attack the host.
     pub fn is_attack_surface(self) -> bool {
-        matches!(self, Self::Keyboard | Self::Mouse | Self::Network | Self::SerialPort | Self::CdRom)
+        matches!(
+            self,
+            Self::Keyboard | Self::Mouse | Self::Network | Self::SerialPort | Self::CdRom
+        )
     }
 }
 
@@ -154,18 +157,44 @@ pub struct KeyEvent {
 
 #[derive(Clone, Debug)]
 pub enum Event {
-    Armed { baseline: usize },
+    Armed {
+        baseline: usize,
+    },
     Disarmed,
-    HookInstalled { ok: bool, err: u32 },
-    WatchRegistered { ok: bool },
-    SelfTest { ok: bool, elevated_fg: bool },
+    HookInstalled {
+        ok: bool,
+        err: u32,
+    },
+    WatchRegistered {
+        ok: bool,
+    },
+    SelfTest {
+        ok: bool,
+        elevated_fg: bool,
+    },
     Iface(IfaceEvent),
-    Volume { arrival: bool, letters: String },
-    BlockStart { reason: BlockReason, until: u64 },
-    BlockExtended { reason: BlockReason, until: u64 },
-    BlockEnd { keys: u32, threat: bool, released: bool },
+    Volume {
+        arrival: bool,
+        letters: String,
+    },
+    BlockStart {
+        reason: BlockReason,
+        until: u64,
+    },
+    BlockExtended {
+        reason: BlockReason,
+        until: u64,
+    },
+    BlockEnd {
+        keys: u32,
+        threat: bool,
+        released: bool,
+    },
     Key(KeyEvent),
-    Burst { rule: TimingRule, ms: u32 },
+    Burst {
+        rule: TimingRule,
+        ms: u32,
+    },
     /// The on-screen unlock code was typed (hook thread); carries the code that matched.
     CodeAccepted(u32),
     /// Too many wrong digits: the hook voided the code; the bus locks and re-issues.
@@ -173,33 +202,63 @@ pub enum Event {
     /// The keyboards that were held have been trusted by unlock code.
     KeyboardsTrusted(Vec<String>),
     /// Request (from the hook) or report (from the bus) of a workstation lock.
-    LockWorkstation { why: &'static str },
+    LockWorkstation {
+        why: &'static str,
+    },
     /// A new unlock code for the held keyboard(s).
     UnlockCode(u32),
     /// The shield switched an untrusted keyboard/mouse device off (Device Manager style) so
     /// it can do nothing while your own keyboard and mouse keep working.
-    SwitchedOff { root: String, class: IfaceClass },
+    SwitchedOff {
+        root: String,
+        class: IfaceClass,
+    },
     /// A switched-off device was unplugged, or you allowed it (`allowed`).
-    SwitchedOffEnded { root: String, allowed: bool },
+    SwitchedOffEnded {
+        root: String,
+        allowed: bool,
+    },
     /// Keys that got through in the seconds before a threat was detected (memory only).
     Slipped(Vec<KeyEvent>),
     /// A Win / Ctrl+Alt shortcut reached Windows within a minute of a USB arrival (evidence
     /// for "the Run box opened": which shortcut, never what was typed after it).
-    ShortcutPassed { combo: String },
+    ShortcutPassed {
+        combo: String,
+    },
     /// A line from a live capture of a gated device (kind: STATUS, KEY, MOUSE, RAW, DONE,
     /// ERROR, END). Shown in the app only; never written to the journal.
-    Capture { root: String, kind: String, text: String },
+    Capture {
+        root: String,
+        kind: String,
+        text: String,
+    },
     /// The keyboard hook saw keys late (Windows lets a key through unhooked once a hook takes
     /// too long): how many since the last report and the worst lag.
-    HookLate { count: u32, max_ms: u32 },
-    Alert { level: AlertLevel, class: IfaceClass, instance: String },
-    KeyboardGone { instance: String },
+    HookLate {
+        count: u32,
+        max_ms: u32,
+    },
+    Alert {
+        level: AlertLevel,
+        class: IfaceClass,
+        instance: String,
+    },
+    KeyboardGone {
+        instance: String,
+    },
     Note(String),
     /// A device instance was enumerated (fires even when no driver loads, e.g. held by the
     /// quarantine gate). `usb_root` is the hub-attached device it belongs to.
-    Enumerated { instance: String, usb_root: Option<String> },
+    Enumerated {
+        instance: String,
+        usb_root: Option<String>,
+    },
     /// Result of an elevated gate action (enable/disable/approve).
-    GateResult { action: String, ok: bool, message: String },
+    GateResult {
+        action: String,
+        ok: bool,
+        message: String,
+    },
     /// Internal: ask the bus to run a hook self-test now.
     RunSelfTest,
     /// Internal: tray asked to show the main window.
@@ -346,7 +405,9 @@ impl Shared {
 
     #[inline]
     pub fn mouse_blocked(&self) -> bool {
-        !self.elevated.load(Relaxed) && (self.keyboard_held() || (tick_ms() < self.block_until.load(Acquire) && self.threat.load(Acquire)))
+        !self.elevated.load(Relaxed)
+            && (self.keyboard_held()
+                || (tick_ms() < self.block_until.load(Acquire) && self.threat.load(Acquire)))
     }
 
     #[inline]
@@ -371,8 +432,14 @@ impl Shared {
 
     /// Issues a new code for the keyboards held right now (voids any previous code).
     pub fn rotate_code(&self) -> u32 {
-        let Ok(mut slot) = self.code_set.lock() else { return 0 };
-        let set: Vec<String> = self.new_keyboards.lock().map(|k| k.iter().cloned().collect()).unwrap_or_default();
+        let Ok(mut slot) = self.code_set.lock() else {
+            return 0;
+        };
+        let set: Vec<String> = self
+            .new_keyboards
+            .lock()
+            .map(|k| k.iter().cloned().collect())
+            .unwrap_or_default();
         if set.is_empty() {
             *slot = None;
             self.unlock_code.store(0, Release);
@@ -391,14 +458,21 @@ impl Shared {
     /// was shown re-issues it, so a stale match is rejected). Returns (trusted, next code).
     pub fn accept_code(&self, typed: u32) -> (Vec<String>, Option<u32>) {
         let issued: Vec<String> = {
-            let Ok(mut slot) = self.code_set.lock() else { return (Vec::new(), None) };
+            let Ok(mut slot) = self.code_set.lock() else {
+                return (Vec::new(), None);
+            };
             match slot.as_ref() {
-                Some((code, _)) if *code == typed => slot.take().map(|(_, s)| s).unwrap_or_default(),
+                Some((code, _)) if *code == typed => {
+                    slot.take().map(|(_, s)| s).unwrap_or_default()
+                }
                 _ => {
                     // Stale: keep holding; make sure a valid code is displayed.
                     let current = slot.as_ref().map(|(c, _)| *c);
                     drop(slot);
-                    return (Vec::new(), current.or_else(|| Some(self.rotate_code()).filter(|c| *c != 0)));
+                    return (
+                        Vec::new(),
+                        current.or_else(|| Some(self.rotate_code()).filter(|c| *c != 0)),
+                    );
                 }
             }
         };
@@ -415,7 +489,9 @@ impl Shared {
             }
             Err(_) => 0,
         };
-        let next = if remaining > 0 { Some(self.rotate_code()) } else {
+        let next = if remaining > 0 {
+            Some(self.rotate_code())
+        } else {
             self.unlock_code.store(0, Release);
             None
         };
@@ -426,9 +502,14 @@ impl Shared {
     /// Releases every held keyboard/mouse function that belongs to `root_upper` (a device you
     /// just trusted). Ends the unknown-keyboard hold if nothing else is held.
     pub fn release_keyboards_under(&self, root_upper: &str) {
-        let held: Vec<String> = self.new_keyboards.lock().map(|k| k.iter().cloned().collect()).unwrap_or_default();
+        let held: Vec<String> = self
+            .new_keyboards
+            .lock()
+            .map(|k| k.iter().cloned().collect())
+            .unwrap_or_default();
         for id in held {
-            if crate::device::cfg::usb_root(&id).is_some_and(|r| r.eq_ignore_ascii_case(root_upper)) {
+            if crate::device::cfg::usb_root(&id).is_some_and(|r| r.eq_ignore_ascii_case(root_upper))
+            {
                 self.unhold_keyboard(&id);
             }
         }
@@ -514,7 +595,12 @@ impl Shared {
     }
 
     fn recompute(&self) {
-        let max = self.deadlines.iter().map(|d| d.load(SeqCst)).max().unwrap_or(0);
+        let max = self
+            .deadlines
+            .iter()
+            .map(|d| d.load(SeqCst))
+            .max()
+            .unwrap_or(0);
         self.block_until.store(max, SeqCst);
         // A concurrent block_for may have raised a deadline between our read and the store
         // above. It writes its deadline before block_until, so re-asserting every deadline
@@ -524,12 +610,24 @@ impl Shared {
         }
         // The strongest reason still active becomes the displayed reason.
         let now = tick_ms();
-        let best = [BlockReason::NewKeyboard, BlockReason::TypingBurst, BlockReason::Manual, BlockReason::KeyboardArrival, BlockReason::NewDevice]
-            .into_iter()
-            .find(|r| self.deadlines[*r as usize].load(Acquire) > now);
+        let best = [
+            BlockReason::NewKeyboard,
+            BlockReason::TypingBurst,
+            BlockReason::Manual,
+            BlockReason::KeyboardArrival,
+            BlockReason::NewDevice,
+        ]
+        .into_iter()
+        .find(|r| self.deadlines[*r as usize].load(Acquire) > now);
         if let Some(r) = best {
             self.reason.store(reason_code(r), Relaxed);
-            if !r.is_threat() && !self.deadlines.iter().enumerate().any(|(i, d)| reason_from(i as u32).is_threat() && d.load(Acquire) > now) {
+            if !r.is_threat()
+                && !self
+                    .deadlines
+                    .iter()
+                    .enumerate()
+                    .any(|(i, d)| reason_from(i as u32).is_threat() && d.load(Acquire) > now)
+            {
                 self.threat.store(false, Release);
             }
         }
@@ -537,7 +635,11 @@ impl Shared {
 
     /// Ends session-only trust for an interface whose device was unplugged.
     pub fn drop_session_trust(&self, instance_upper: &str) {
-        let was = self.session_trusted.write().map(|mut s| s.remove(instance_upper)).unwrap_or(false);
+        let was = self
+            .session_trusted
+            .write()
+            .map(|mut s| s.remove(instance_upper))
+            .unwrap_or(false);
         if was {
             if let Ok(mut t) = self.trusted.write() {
                 t.remove(instance_upper);
@@ -547,7 +649,12 @@ impl Shared {
 
     /// Drops a removable device's interface from the baseline when it is unplugged.
     pub fn forget_baseline(&self, instance_upper: &str) {
-        if self.internal.read().map(|i| i.contains(instance_upper)).unwrap_or(false) {
+        if self
+            .internal
+            .read()
+            .map(|i| i.contains(instance_upper))
+            .unwrap_or(false)
+        {
             return;
         }
         if let Ok(mut b) = self.baseline.write() {
@@ -607,18 +714,27 @@ impl Shared {
     /// it was switched off (valid for 10 s after it is switched back on).
     pub fn trust_pending_for(&self, root_upper: &str) -> bool {
         let now = tick_ms();
-        self.trust_pending.lock().map(|mut p| {
-            p.retain(|_, t| now.saturating_sub(*t) < 10_000);
-            p.contains_key(root_upper)
-        }).unwrap_or(false)
+        self.trust_pending
+            .lock()
+            .map(|mut p| {
+                p.retain(|_, t| now.saturating_sub(*t) < 10_000);
+                p.contains_key(root_upper)
+            })
+            .unwrap_or(false)
     }
 
     pub fn root_allowed(&self, root_upper: &str) -> bool {
-        self.allowed_roots.read().map(|r| r.contains(root_upper)).unwrap_or(false)
+        self.allowed_roots
+            .read()
+            .map(|r| r.contains(root_upper))
+            .unwrap_or(false)
     }
 
     pub fn is_switched_off(&self, root_upper: &str) -> bool {
-        self.switched_off.lock().map(|s| s.contains(root_upper)).unwrap_or(false)
+        self.switched_off
+            .lock()
+            .map(|s| s.contains(root_upper))
+            .unwrap_or(false)
     }
 
     /// Switched-off roots that are no longer plugged in (removed from the set). Allowed roots
@@ -631,7 +747,9 @@ impl Shared {
         if let Ok(mut p) = self.trust_pending.lock() {
             p.retain(|r, _| present(r));
         }
-        let Ok(mut s) = self.switched_off.lock() else { return Vec::new() };
+        let Ok(mut s) = self.switched_off.lock() else {
+            return Vec::new();
+        };
         let gone: Vec<String> = s.iter().filter(|r| !present(r)).cloned().collect();
         for g in &gone {
             s.remove(g);
@@ -640,8 +758,15 @@ impl Shared {
     }
 
     pub fn is_known(&self, instance_upper: &str) -> bool {
-        self.baseline.read().map(|b| b.contains(instance_upper)).unwrap_or(false)
-            || self.trusted.read().map(|t| t.contains(instance_upper)).unwrap_or(false)
+        self.baseline
+            .read()
+            .map(|b| b.contains(instance_upper))
+            .unwrap_or(false)
+            || self
+                .trusted
+                .read()
+                .map(|t| t.contains(instance_upper))
+                .unwrap_or(false)
     }
 }
 
@@ -659,10 +784,19 @@ fn descendants(dn: u32, out: &mut Vec<String>) {
 
 /// Six random digits (100000..=999999) from the system CSPRNG.
 fn random_code() -> u32 {
-    use windows_sys::Win32::Security::Cryptography::{BCRYPT_USE_SYSTEM_PREFERRED_RNG, BCryptGenRandom};
+    use windows_sys::Win32::Security::Cryptography::{
+        BCRYPT_USE_SYSTEM_PREFERRED_RNG, BCryptGenRandom,
+    };
     loop {
         let mut b = [0u8; 4];
-        let st = unsafe { BCryptGenRandom(std::ptr::null_mut(), b.as_mut_ptr(), 4, BCRYPT_USE_SYSTEM_PREFERRED_RNG) };
+        let st = unsafe {
+            BCryptGenRandom(
+                std::ptr::null_mut(),
+                b.as_mut_ptr(),
+                4,
+                BCRYPT_USE_SYSTEM_PREFERRED_RNG,
+            )
+        };
         if st < 0 {
             // CSPRNG unavailable (should never happen): fall back to OS-keyed SipHash.
             use std::hash::{BuildHasher, Hasher};
@@ -715,7 +849,11 @@ impl Engine {
         let shared = Arc::new(Shared::new());
         let (tx, rx) = mpsc::channel::<Event>();
         let (ui_tx, ui_rx) = mpsc::channel::<Stamped>();
-        let engine = Engine { shared: shared.clone(), tx: tx.clone(), hook_thread: Arc::new(Mutex::new(None)) };
+        let engine = Engine {
+            shared: shared.clone(),
+            tx: tx.clone(),
+            hook_thread: Arc::new(Mutex::new(None)),
+        };
         hook::init(shared.clone(), tx.clone());
         bus::spawn(engine.clone(), rx, ui_tx, wake);
         watch::spawn(shared, tx);
@@ -739,11 +877,25 @@ impl Engine {
         let n = ids.len();
         // Session trust only covers devices still plugged in (an unplug may have been missed).
         let present: HashSet<String> = ids.iter().map(|s| s.to_uppercase()).collect();
-        let gone: Vec<String> = self.shared.session_trusted.read().map(|s| s.iter().filter(|i| !present.contains(*i)).cloned().collect()).unwrap_or_default();
+        let gone: Vec<String> = self
+            .shared
+            .session_trusted
+            .read()
+            .map(|s| {
+                s.iter()
+                    .filter(|i| !present.contains(*i))
+                    .cloned()
+                    .collect()
+            })
+            .unwrap_or_default();
         for g in &gone {
             self.shared.drop_session_trust(g);
         }
-        let internal: HashSet<String> = ids.iter().filter(|id| crate::device::cfg::is_internal(id)).map(|s| s.to_uppercase()).collect();
+        let internal: HashSet<String> = ids
+            .iter()
+            .filter(|id| crate::device::cfg::is_internal(id))
+            .map(|s| s.to_uppercase())
+            .collect();
         if let Ok(mut b) = self.shared.baseline.write() {
             *b = ids.into_iter().map(|s| s.to_uppercase()).collect();
         }
@@ -775,10 +927,17 @@ impl Engine {
         use windows_sys::Win32::Devices::HumanInterfaceDevice::GUID_DEVINTERFACE_KEYBOARD;
         let mut held = Vec::new();
         for path in crate::device::cfg::interfaces_present(&GUID_DEVINTERFACE_KEYBOARD) {
-            let Some(inst) = crate::device::cfg::interface_instance(&path) else { continue };
+            let Some(inst) = crate::device::cfg::interface_instance(&path) else {
+                continue;
+            };
             let upper = inst.to_uppercase();
             let root = crate::device::cfg::usb_root(&inst);
-            let trusted = self.shared.trusted.read().map(|t| t.contains(&upper)).unwrap_or(false);
+            let trusted = self
+                .shared
+                .trusted
+                .read()
+                .map(|t| t.contains(&upper))
+                .unwrap_or(false);
             if trusted || crate::device::cfg::is_internal(&inst) || root.is_none() {
                 continue;
             }
@@ -791,7 +950,17 @@ impl Engine {
         let lock = self.shared.cfg.lock_ms.load(Relaxed) as u64;
         if let Some(started) = self.shared.block_for(lock, BlockReason::NewKeyboard) {
             let until = self.shared.block_until.load(Acquire);
-            self.send(if started { Event::BlockStart { reason: BlockReason::NewKeyboard, until } } else { Event::BlockExtended { reason: BlockReason::NewKeyboard, until } });
+            self.send(if started {
+                Event::BlockStart {
+                    reason: BlockReason::NewKeyboard,
+                    until,
+                }
+            } else {
+                Event::BlockExtended {
+                    reason: BlockReason::NewKeyboard,
+                    until,
+                }
+            });
         }
         let mut code = 0;
         for (_, upper) in &held {
@@ -799,7 +968,11 @@ impl Engine {
         }
         self.send(Event::UnlockCode(code));
         for (inst, _) in held {
-            self.send(Event::Alert { level: AlertLevel::Danger, class: IfaceClass::Keyboard, instance: inst });
+            self.send(Event::Alert {
+                level: AlertLevel::Danger,
+                class: IfaceClass::Keyboard,
+                instance: inst,
+            });
         }
     }
 
@@ -808,7 +981,9 @@ impl Engine {
             return true;
         }
         if self.release_locked() {
-            self.send(Event::Note("refused to turn the shield off while a keyboard is held".into()));
+            self.send(Event::Note(
+                "refused to turn the shield off while a keyboard is held".into(),
+            ));
             return false;
         }
         self.force_disarm();
@@ -848,9 +1023,15 @@ impl Engine {
             if let Some(started) = self.shared.block_for(ms, BlockReason::Manual) {
                 let until = self.shared.block_until.load(Acquire);
                 self.send(if started {
-                    Event::BlockStart { reason: BlockReason::Manual, until }
+                    Event::BlockStart {
+                        reason: BlockReason::Manual,
+                        until,
+                    }
                 } else {
-                    Event::BlockExtended { reason: BlockReason::Manual, until }
+                    Event::BlockExtended {
+                        reason: BlockReason::Manual,
+                        until,
+                    }
                 });
             }
         }
@@ -913,7 +1094,10 @@ impl Engine {
             if let Ok(mut s) = self.shared.switched_off.lock() {
                 s.remove(&up);
             }
-            self.send(Event::SwitchedOffEnded { root: up, allowed: true });
+            self.send(Event::SwitchedOffEnded {
+                root: up,
+                allowed: true,
+            });
         } else if let Ok(mut a) = self.shared.allowed_roots.write() {
             a.remove(&up);
         }
@@ -958,7 +1142,10 @@ mod tests {
         assert!(!s.unhold_keyboard("USB\\A"));
         let after = s.unlock_code.load(Acquire);
         assert_ne!(after, 0);
-        assert_eq!(s.code_set.lock().unwrap().as_ref().map(|(_, v)| v.clone()), Some(vec!["USB\\B".to_string()]));
+        assert_eq!(
+            s.code_set.lock().unwrap().as_ref().map(|(_, v)| v.clone()),
+            Some(vec!["USB\\B".to_string()])
+        );
         let _ = before;
         assert!(s.unhold_keyboard("USB\\B"));
         assert_eq!(s.unlock_code.load(Acquire), 0);

@@ -75,26 +75,34 @@ fn b(v: &str) -> Option<bool> {
 impl Settings {
     pub fn load() -> Settings {
         let mut s = Settings::default();
-        let Ok(text) = std::fs::read_to_string(path()) else { return s };
+        let Ok(text) = std::fs::read_to_string(path()) else {
+            return s;
+        };
         for line in text.lines() {
             let line = line.trim();
             if line.is_empty() || line.starts_with('#') {
                 continue;
             }
-            let Some((k, v)) = line.split_once('=') else { continue };
+            let Some((k, v)) = line.split_once('=') else {
+                continue;
+            };
             let (k, v) = (k.trim(), v.trim());
             let num = |lo: u32, hi: u32| v.parse::<u32>().ok().map(|n| n.clamp(lo, hi));
             match k {
                 "start_armed" => s.start_armed = b(v).unwrap_or(s.start_armed),
                 "settle_s" => s.settle_s = num(3, 120).unwrap_or(s.settle_s),
                 "lock_s" => s.lock_s = num(15, 1800).unwrap_or(s.lock_s),
-                "block_known_keyboards" => s.block_known_keyboards = b(v).unwrap_or(s.block_known_keyboards),
+                "block_known_keyboards" => {
+                    s.block_known_keyboards = b(v).unwrap_or(s.block_known_keyboards)
+                }
                 "typing_guard" => s.typing_guard = b(v).unwrap_or(s.typing_guard),
                 "burst_keys" => s.burst_keys = num(3, 30).unwrap_or(s.burst_keys),
                 "burst_avg_ms" => s.burst_avg_ms = num(2, 60).unwrap_or(s.burst_avg_ms),
                 "journal_keys" => s.journal_keys = b(v).unwrap_or(s.journal_keys),
                 "lock_on_burst" => s.lock_on_burst = b(v).unwrap_or(s.lock_on_burst),
-                "selftest_every_s" => s.selftest_every_s = num(30, 3600).unwrap_or(s.selftest_every_s),
+                "selftest_every_s" => {
+                    s.selftest_every_s = num(30, 3600).unwrap_or(s.selftest_every_s)
+                }
                 "start_with_windows" => s.start_with_windows = b(v).unwrap_or(s.start_with_windows),
                 "close_to_tray" => s.close_to_tray = b(v).unwrap_or(s.close_to_tray),
                 "sounds" => s.sounds = b(v).unwrap_or(s.sounds),
@@ -122,7 +130,10 @@ impl Settings {
         kv("start_armed", self.start_armed.to_string());
         kv("settle_s", self.settle_s.to_string());
         kv("lock_s", self.lock_s.to_string());
-        kv("block_known_keyboards", self.block_known_keyboards.to_string());
+        kv(
+            "block_known_keyboards",
+            self.block_known_keyboards.to_string(),
+        );
         kv("typing_guard", self.typing_guard.to_string());
         kv("burst_keys", self.burst_keys.to_string());
         kv("burst_avg_ms", self.burst_avg_ms.to_string());
@@ -155,7 +166,8 @@ impl Settings {
         let c = &engine.shared.cfg;
         c.settle_ms.store(self.settle_s * 1000, Relaxed);
         c.lock_ms.store(self.lock_s * 1000, Relaxed);
-        c.block_known_keyboards.store(self.block_known_keyboards, Relaxed);
+        c.block_known_keyboards
+            .store(self.block_known_keyboards, Relaxed);
         c.typing_guard.store(self.typing_guard, Relaxed);
         c.burst_keys.store(self.burst_keys, Relaxed);
         c.burst_avg_ms.store(self.burst_avg_ms, Relaxed);

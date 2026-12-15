@@ -13,8 +13,8 @@
 //! elevated (UAC) process can loosen anything.
 
 pub mod capture;
-pub mod hidcap;
 pub mod elevate;
+pub mod hidcap;
 pub mod policy;
 pub mod reg;
 pub mod selftest;
@@ -101,7 +101,9 @@ impl Mode {
     pub fn label(self) -> &'static str {
         match self {
             Mode::Full => "everything it offers",
-            Mode::StorageReadOnly => "read-only storage (keyboard, network and serial stay blocked)",
+            Mode::StorageReadOnly => {
+                "read-only storage (keyboard, network and serial stay blocked)"
+            }
             Mode::HidOnly => "keyboard/mouse only (storage, network and serial stay blocked)",
         }
     }
@@ -134,18 +136,25 @@ pub fn state() -> GateState {
     GateState {
         enabled,
         phase: format!("{ph:?}"),
-        integrity: if enabled { policy::integrity().err() } else { None },
+        integrity: if enabled {
+            policy::integrity().err()
+        } else {
+            None
+        },
         foreign_policy: !enabled && reg::exists(RESTRICTIONS) && !policy::policy_empty(),
         orphaned: policy::orphaned_ours(),
         allow_count: reg::read_list(&policy::list_path(policy::ALLOW_IDS)).len(),
         self_test: ours.as_ref().and_then(|k| k.sz("SelfTest")),
         since: ours.as_ref().and_then(|k| k.sz("Since")),
         service: service::status(),
-        once: reg::open(ONCE_KEY, false).map(|k| k.values().len()).unwrap_or(0),
+        once: reg::open(ONCE_KEY, false)
+            .map(|k| k.values().len())
+            .unwrap_or(0),
         hid_friendly: ours.as_ref().and_then(|k| k.dword("HidFriendly")) == Some(1),
         // Anything of ours under Program Files or a registered service counts: while the gate
         // is off there should be nothing, and the UI offers to remove what is left.
-        installed: service::existing_install_dir().is_some() || service::status() != service::SvcState::NotInstalled,
+        installed: service::existing_install_dir().is_some()
+            || service::status() != service::SvcState::NotInstalled,
     }
 }
 
@@ -155,12 +164,21 @@ pub fn program_files() -> std::path::PathBuf {
     use windows_sys::Win32::System::Com::CoTaskMemFree;
     use windows_sys::Win32::UI::Shell::{FOLDERID_ProgramFiles, SHGetKnownFolderPath};
     let mut p: windows_sys::core::PWSTR = std::ptr::null_mut();
-    let hr = unsafe { SHGetKnownFolderPath(&FOLDERID_ProgramFiles, 0, std::ptr::null_mut(), &mut p) };
-    let path = if hr >= 0 && !p.is_null() { unsafe { crate::win::from_wide_ptr(p, 1024) } } else { String::new() };
+    let hr =
+        unsafe { SHGetKnownFolderPath(&FOLDERID_ProgramFiles, 0, std::ptr::null_mut(), &mut p) };
+    let path = if hr >= 0 && !p.is_null() {
+        unsafe { crate::win::from_wide_ptr(p, 1024) }
+    } else {
+        String::new()
+    };
     if !p.is_null() {
         unsafe { CoTaskMemFree(p as *const core::ffi::c_void) };
     }
-    if path.is_empty() { std::path::PathBuf::from(r"C:\Program Files") } else { std::path::PathBuf::from(path) }
+    if path.is_empty() {
+        std::path::PathBuf::from(r"C:\Program Files")
+    } else {
+        std::path::PathBuf::from(path)
+    }
 }
 
 /// Removes `%ProgramData%\notsobadUSB` (gate log of early builds). Elevated only; the
@@ -169,8 +187,13 @@ pub fn remove_legacy_program_data() {
     use windows_sys::Win32::System::Com::CoTaskMemFree;
     use windows_sys::Win32::UI::Shell::{FOLDERID_ProgramData, SHGetKnownFolderPath};
     let mut p: windows_sys::core::PWSTR = std::ptr::null_mut();
-    let hr = unsafe { SHGetKnownFolderPath(&FOLDERID_ProgramData, 0, std::ptr::null_mut(), &mut p) };
-    let base = if hr >= 0 && !p.is_null() { unsafe { crate::win::from_wide_ptr(p, 1024) } } else { String::new() };
+    let hr =
+        unsafe { SHGetKnownFolderPath(&FOLDERID_ProgramData, 0, std::ptr::null_mut(), &mut p) };
+    let base = if hr >= 0 && !p.is_null() {
+        unsafe { crate::win::from_wide_ptr(p, 1024) }
+    } else {
+        String::new()
+    };
     if !p.is_null() {
         unsafe { CoTaskMemFree(p as *const core::ffi::c_void) };
     }
@@ -197,7 +220,12 @@ pub fn remove_legacy_program_data() {
 /// `C:\Windows\System32` from the kernel, never from `%SystemRoot%`.
 pub fn system32() -> std::path::PathBuf {
     let mut buf = [0u16; 512];
-    let n = unsafe { windows_sys::Win32::System::SystemInformation::GetSystemDirectoryW(buf.as_mut_ptr(), buf.len() as u32) } as usize;
+    let n = unsafe {
+        windows_sys::Win32::System::SystemInformation::GetSystemDirectoryW(
+            buf.as_mut_ptr(),
+            buf.len() as u32,
+        )
+    } as usize;
     if n == 0 || n >= buf.len() {
         return std::path::PathBuf::from(r"C:\Windows\System32");
     }
@@ -208,7 +236,11 @@ pub fn system32() -> std::path::PathBuf {
 /// spaces, control characters) is refused, so an ID can never inject arguments into the
 /// elevated helper's command line.
 pub fn safe_instance_id(id: &str) -> bool {
-    !id.is_empty() && id.len() <= 200 && id.bytes().all(|b| b.is_ascii_alphanumeric() || b"&_\\.-#{}".contains(&b))
+    !id.is_empty()
+        && id.len() <= 200
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"&_\\.-#{}".contains(&b))
 }
 
 /// What the user was shown, as a short hash: VID/PID, serial, the raw device and configuration
@@ -264,25 +296,55 @@ impl Lock {
 
 pub fn lock(timeout_ms: u32) -> Lock {
     use windows_sys::Win32::Foundation::{GetLastError, INVALID_HANDLE_VALUE, LocalFree};
-    use windows_sys::Win32::Security::Authorization::{ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1};
+    use windows_sys::Win32::Security::Authorization::{
+        ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
+    };
     use windows_sys::Win32::Security::{PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES};
-    use windows_sys::Win32::Storage::FileSystem::{CreateFileW, FILE_ATTRIBUTE_NORMAL, FILE_FLAG_OPEN_REPARSE_POINT, OPEN_ALWAYS};
+    use windows_sys::Win32::Storage::FileSystem::{
+        CreateFileW, FILE_ATTRIBUTE_NORMAL, FILE_FLAG_OPEN_REPARSE_POINT, OPEN_ALWAYS,
+    };
     const GENERIC_READ: u32 = 0x8000_0000;
     const GENERIC_WRITE: u32 = 0x4000_0000;
     const ERROR_SHARING_VIOLATION: u32 = 32;
-    let Some(dir) = service::existing_install_dir() else { return Lock::Free };
+    let Some(dir) = service::existing_install_dir() else {
+        return Lock::Free;
+    };
     let path = crate::win::wide(&dir.join("gate.lock").to_string_lossy());
     let sddl = crate::win::wide("D:P(A;;FA;;;SY)(A;;FA;;;BA)");
     let mut sd: PSECURITY_DESCRIPTOR = std::ptr::null_mut();
-    if unsafe { ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl.as_ptr(), SDDL_REVISION_1, &mut sd, std::ptr::null_mut()) } == 0 {
+    if unsafe {
+        ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            sddl.as_ptr(),
+            SDDL_REVISION_1,
+            &mut sd,
+            std::ptr::null_mut(),
+        )
+    } == 0
+    {
         return Lock::Busy;
     }
-    let sa = SECURITY_ATTRIBUTES { nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32, lpSecurityDescriptor: sd, bInheritHandle: 0 };
+    let sa = SECURITY_ATTRIBUTES {
+        nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
+        lpSecurityDescriptor: sd,
+        bInheritHandle: 0,
+    };
     let t0 = crate::win::tick_ms();
     let r = loop {
-        let h = unsafe { CreateFileW(path.as_ptr(), GENERIC_READ | GENERIC_WRITE, 0, &sa, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, std::ptr::null_mut()) };
+        let h = unsafe {
+            CreateFileW(
+                path.as_ptr(),
+                GENERIC_READ | GENERIC_WRITE,
+                0,
+                &sa,
+                OPEN_ALWAYS,
+                FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT,
+                std::ptr::null_mut(),
+            )
+        };
         if h != INVALID_HANDLE_VALUE && !h.is_null() {
-            break Lock::Held(GateLock { _file: crate::win::Handle(h) });
+            break Lock::Held(GateLock {
+                _file: crate::win::Handle(h),
+            });
         }
         let e = unsafe { GetLastError() };
         // The folder went away (gate turned off meanwhile): nothing left to serialise.
@@ -302,8 +364,18 @@ pub fn lock(timeout_ms: u32) -> Lock {
 /// at 32 characters, with separators and quotes removed, so it cannot pose as our own text
 /// (e.g. "Mouse · functions: mouse") or push the real information out of view.
 pub fn untrusted_label(s: Option<&str>) -> String {
-    let Some(s) = s.map(str::trim).filter(|s| !s.is_empty()) else { return "(none)".into() };
-    let clean: String = crate::win::sanitize(s).chars().filter(|c| !matches!(c, '·' | '•' | '|' | '"' | '\u{201C}' | '\u{201D}' | ':' | '\n' | '\r' | '\t')).collect();
+    let Some(s) = s.map(str::trim).filter(|s| !s.is_empty()) else {
+        return "(none)".into();
+    };
+    let clean: String = crate::win::sanitize(s)
+        .chars()
+        .filter(|c| {
+            !matches!(
+                c,
+                '·' | '•' | '|' | '"' | '\u{201C}' | '\u{201D}' | ':' | '\n' | '\r' | '\t'
+            )
+        })
+        .collect();
     let mut out: String = clean.chars().take(32).collect();
     if clean.chars().count() > 32 {
         out.push('…');
@@ -313,17 +385,32 @@ pub fn untrusted_label(s: Option<&str>) -> String {
 
 /// True when any function is HID (keyboard, mouse, macro keys...).
 pub fn has_hid(r: &crate::device::DeviceReport) -> bool {
-    r.usb.as_ref().map(|u| u.device.class == 0x03 || u.config.as_ref().map(|c| c.interfaces.iter().any(|i| i.class == 0x03)).unwrap_or(false)).unwrap_or(false)
+    r.usb
+        .as_ref()
+        .map(|u| {
+            u.device.class == 0x03
+                || u.config
+                    .as_ref()
+                    .map(|c| c.interfaces.iter().any(|i| i.class == 0x03))
+                    .unwrap_or(false)
+        })
+        .unwrap_or(false)
 }
 
 /// What the device says it is, function by function (from its configuration descriptor).
 pub fn functions_summary(r: &crate::device::DeviceReport) -> String {
-    let Some(c) = r.usb.as_ref().and_then(|u| u.config.as_ref()) else { return "unknown (descriptors unreadable)".into() };
+    let Some(c) = r.usb.as_ref().and_then(|u| u.config.as_ref()) else {
+        return "unknown (descriptors unreadable)".into();
+    };
     let mut v: Vec<String> = c
         .interfaces
         .iter()
         .filter(|i| i.alt == 0)
-        .map(|i| crate::device::ids::interface_triple(i.class, i.subclass, i.protocol).unwrap_or(crate::device::ids::class_name(i.class)).to_string())
+        .map(|i| {
+            crate::device::ids::interface_triple(i.class, i.subclass, i.protocol)
+                .unwrap_or(crate::device::ids::class_name(i.class))
+                .to_string()
+        })
         .collect();
     v.dedup();
     v.join(", ")
@@ -344,7 +431,10 @@ mod label_tests {
         assert!(!l.contains('·') && !l.contains(':'), "{l}");
         assert!(l.starts_with('"') && l.ends_with('"'));
         let rtlo = untrusted_label(Some("x\"y\u{202E}z"));
-        assert!(!rtlo.contains('\u{202E}') && rtlo.matches('"').count() == 2, "{rtlo}");
+        assert!(
+            !rtlo.contains('\u{202E}') && rtlo.matches('"').count() == 2,
+            "{rtlo}"
+        );
         let long = untrusted_label(Some(&"A".repeat(200)));
         assert_eq!(long.chars().count(), 32 + 3);
         assert_eq!(untrusted_label(None), "(none)");

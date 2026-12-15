@@ -14,36 +14,186 @@ pub struct AttackId {
 }
 
 pub const ATTACK_IDS: &[AttackId] = &[
-    AttackId { vid: 0x16C0, pid: Some(0x27DB), name: "V-USB shared keyboard ID (Digispark DigiKeyboard, ATtiny85)", weight: 45 },
-    AttackId { vid: 0x16D0, pid: Some(0x0753), name: "Digispark / micronucleus bootloader (ATtiny85)", weight: 40 },
-    AttackId { vid: 0x16C0, pid: Some(0x0482), name: "Teensy keyboard+mouse+joystick", weight: 40 },
-    AttackId { vid: 0x16C0, pid: Some(0x0487), name: "Teensy serial+keyboard+mouse", weight: 40 },
-    AttackId { vid: 0x16C0, pid: Some(0x0478), name: "Teensy HalfKay bootloader", weight: 30 },
-    AttackId { vid: 0x16C0, pid: None, name: "Van Ooijen / PJRC shared VID (Teensy, V-USB hobby devices)", weight: 20 },
-    AttackId { vid: 0x2341, pid: Some(0x8036), name: "Arduino Leonardo (ATmega32u4 HID)", weight: 35 },
-    AttackId { vid: 0x2341, pid: Some(0x8037), name: "Arduino Micro (ATmega32u4 HID)", weight: 35 },
-    AttackId { vid: 0x2341, pid: Some(0x0036), name: "Arduino Leonardo bootloader", weight: 30 },
-    AttackId { vid: 0x2341, pid: Some(0x0037), name: "Arduino Micro bootloader", weight: 30 },
-    AttackId { vid: 0x2A03, pid: Some(0x8036), name: "Arduino.org Leonardo", weight: 35 },
-    AttackId { vid: 0x2341, pid: None, name: "Arduino SA (dev board)", weight: 15 },
-    AttackId { vid: 0x1B4F, pid: Some(0x9205), name: "SparkFun Pro Micro 5V (ATmega32u4)", weight: 35 },
-    AttackId { vid: 0x1B4F, pid: Some(0x9206), name: "SparkFun Pro Micro 3.3V (ATmega32u4)", weight: 35 },
-    AttackId { vid: 0x1B4F, pid: None, name: "SparkFun (dev board)", weight: 15 },
-    AttackId { vid: 0x03EB, pid: Some(0x2401), name: "Atmel AT90USB HID default (USB Rubber Ducky Mk1 firmware default)", weight: 45 },
-    AttackId { vid: 0x2E8A, pid: Some(0x0003), name: "Raspberry Pi RP2040 boot ROM (Pico in BOOTSEL)", weight: 25 },
-    AttackId { vid: 0x2E8A, pid: Some(0x000A), name: "Raspberry Pi Pico SDK default (stdio CDC)", weight: 20 },
-    AttackId { vid: 0x2E8A, pid: None, name: "Raspberry Pi (RP2040/RP2350 board)", weight: 15 },
-    AttackId { vid: 0x239A, pid: Some(0x80F4), name: "Raspberry Pi Pico running CircuitPython (pico-ducky)", weight: 40 },
-    AttackId { vid: 0x239A, pid: None, name: "Adafruit / CircuitPython board", weight: 15 },
-    AttackId { vid: 0x303A, pid: None, name: "Espressif ESP32-S2/S3 native USB", weight: 15 },
-    AttackId { vid: 0x1D6B, pid: Some(0x0104), name: "Linux Foundation multifunction composite gadget (Pi Zero / P4wnP1 / gadget HID)", weight: 40 },
-    AttackId { vid: 0x0525, pid: Some(0xA4A2), name: "Linux USB Ethernet/RNDIS gadget (PoisonTap default)", weight: 40 },
-    AttackId { vid: 0x0525, pid: Some(0xA4A1), name: "Linux USB CDC Ethernet gadget", weight: 35 },
-    AttackId { vid: 0x0525, pid: Some(0xA4A7), name: "Linux USB serial gadget", weight: 20 },
-    AttackId { vid: 0x0483, pid: Some(0x5740), name: "STM32 virtual COM port (Flipper Zero serial, many STM32 boards)", weight: 15 },
-    AttackId { vid: 0x1234, pid: Some(0xABCD), name: "Flipper Zero BadUSB example ID (\"Generic:USB Keyboard\")", weight: 45 },
-    AttackId { vid: 0x1234, pid: None, name: "VID 0x1234: a placeholder vendor ID used by test and attack firmware", weight: 20 },
-    AttackId { vid: 0x1209, pid: None, name: "pid.codes open-source hardware VID", weight: 10 },
+    AttackId {
+        vid: 0x16C0,
+        pid: Some(0x27DB),
+        name: "V-USB shared keyboard ID (Digispark DigiKeyboard, ATtiny85)",
+        weight: 45,
+    },
+    AttackId {
+        vid: 0x16D0,
+        pid: Some(0x0753),
+        name: "Digispark / micronucleus bootloader (ATtiny85)",
+        weight: 40,
+    },
+    AttackId {
+        vid: 0x16C0,
+        pid: Some(0x0482),
+        name: "Teensy keyboard+mouse+joystick",
+        weight: 40,
+    },
+    AttackId {
+        vid: 0x16C0,
+        pid: Some(0x0487),
+        name: "Teensy serial+keyboard+mouse",
+        weight: 40,
+    },
+    AttackId {
+        vid: 0x16C0,
+        pid: Some(0x0478),
+        name: "Teensy HalfKay bootloader",
+        weight: 30,
+    },
+    AttackId {
+        vid: 0x16C0,
+        pid: None,
+        name: "Van Ooijen / PJRC shared VID (Teensy, V-USB hobby devices)",
+        weight: 20,
+    },
+    AttackId {
+        vid: 0x2341,
+        pid: Some(0x8036),
+        name: "Arduino Leonardo (ATmega32u4 HID)",
+        weight: 35,
+    },
+    AttackId {
+        vid: 0x2341,
+        pid: Some(0x8037),
+        name: "Arduino Micro (ATmega32u4 HID)",
+        weight: 35,
+    },
+    AttackId {
+        vid: 0x2341,
+        pid: Some(0x0036),
+        name: "Arduino Leonardo bootloader",
+        weight: 30,
+    },
+    AttackId {
+        vid: 0x2341,
+        pid: Some(0x0037),
+        name: "Arduino Micro bootloader",
+        weight: 30,
+    },
+    AttackId {
+        vid: 0x2A03,
+        pid: Some(0x8036),
+        name: "Arduino.org Leonardo",
+        weight: 35,
+    },
+    AttackId {
+        vid: 0x2341,
+        pid: None,
+        name: "Arduino SA (dev board)",
+        weight: 15,
+    },
+    AttackId {
+        vid: 0x1B4F,
+        pid: Some(0x9205),
+        name: "SparkFun Pro Micro 5V (ATmega32u4)",
+        weight: 35,
+    },
+    AttackId {
+        vid: 0x1B4F,
+        pid: Some(0x9206),
+        name: "SparkFun Pro Micro 3.3V (ATmega32u4)",
+        weight: 35,
+    },
+    AttackId {
+        vid: 0x1B4F,
+        pid: None,
+        name: "SparkFun (dev board)",
+        weight: 15,
+    },
+    AttackId {
+        vid: 0x03EB,
+        pid: Some(0x2401),
+        name: "Atmel AT90USB HID default (USB Rubber Ducky Mk1 firmware default)",
+        weight: 45,
+    },
+    AttackId {
+        vid: 0x2E8A,
+        pid: Some(0x0003),
+        name: "Raspberry Pi RP2040 boot ROM (Pico in BOOTSEL)",
+        weight: 25,
+    },
+    AttackId {
+        vid: 0x2E8A,
+        pid: Some(0x000A),
+        name: "Raspberry Pi Pico SDK default (stdio CDC)",
+        weight: 20,
+    },
+    AttackId {
+        vid: 0x2E8A,
+        pid: None,
+        name: "Raspberry Pi (RP2040/RP2350 board)",
+        weight: 15,
+    },
+    AttackId {
+        vid: 0x239A,
+        pid: Some(0x80F4),
+        name: "Raspberry Pi Pico running CircuitPython (pico-ducky)",
+        weight: 40,
+    },
+    AttackId {
+        vid: 0x239A,
+        pid: None,
+        name: "Adafruit / CircuitPython board",
+        weight: 15,
+    },
+    AttackId {
+        vid: 0x303A,
+        pid: None,
+        name: "Espressif ESP32-S2/S3 native USB",
+        weight: 15,
+    },
+    AttackId {
+        vid: 0x1D6B,
+        pid: Some(0x0104),
+        name: "Linux Foundation multifunction composite gadget (Pi Zero / P4wnP1 / gadget HID)",
+        weight: 40,
+    },
+    AttackId {
+        vid: 0x0525,
+        pid: Some(0xA4A2),
+        name: "Linux USB Ethernet/RNDIS gadget (PoisonTap default)",
+        weight: 40,
+    },
+    AttackId {
+        vid: 0x0525,
+        pid: Some(0xA4A1),
+        name: "Linux USB CDC Ethernet gadget",
+        weight: 35,
+    },
+    AttackId {
+        vid: 0x0525,
+        pid: Some(0xA4A7),
+        name: "Linux USB serial gadget",
+        weight: 20,
+    },
+    AttackId {
+        vid: 0x0483,
+        pid: Some(0x5740),
+        name: "STM32 virtual COM port (Flipper Zero serial, many STM32 boards)",
+        weight: 15,
+    },
+    AttackId {
+        vid: 0x1234,
+        pid: Some(0xABCD),
+        name: "Flipper Zero BadUSB example ID (\"Generic:USB Keyboard\")",
+        weight: 45,
+    },
+    AttackId {
+        vid: 0x1234,
+        pid: None,
+        name: "VID 0x1234: a placeholder vendor ID used by test and attack firmware",
+        weight: 20,
+    },
+    AttackId {
+        vid: 0x1209,
+        pid: None,
+        name: "pid.codes open-source hardware VID",
+        weight: 10,
+    },
 ];
 
 pub fn attack_match(vid: u16, pid: u16) -> Option<&'static AttackId> {
@@ -229,7 +379,12 @@ mod tests {
 
     #[test]
     fn exact_pid_beats_vendor_wildcard() {
-        assert!(attack_match(0x16C0, 0x27DB).unwrap().name.contains("Digispark"));
+        assert!(
+            attack_match(0x16C0, 0x27DB)
+                .unwrap()
+                .name
+                .contains("Digispark")
+        );
         assert!(attack_match(0x16C0, 0x1234).unwrap().pid.is_none());
         assert!(attack_match(0x046D, 0xC31C).is_none());
     }

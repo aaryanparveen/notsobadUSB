@@ -196,7 +196,11 @@ impl Config {
             ..Default::default()
         };
         if (c.total_len as usize) > b.len() {
-            c.anomalies.push(format!("wTotalLength {} but only {} bytes returned", c.total_len, b.len()));
+            c.anomalies.push(format!(
+                "wTotalLength {} but only {} bytes returned",
+                c.total_len,
+                b.len()
+            ));
         }
         let end = (c.total_len as usize).min(b.len());
         let mut off = b[0].max(9) as usize;
@@ -206,11 +210,14 @@ impl Config {
             let len = b[off] as usize;
             let ty = b[off + 1];
             if len < 2 {
-                c.anomalies.push(format!("descriptor at offset {off} has bLength {len}"));
+                c.anomalies
+                    .push(format!("descriptor at offset {off} has bLength {len}"));
                 break;
             }
             if off + len > end {
-                c.anomalies.push(format!("descriptor type 0x{ty:02X} at offset {off} overruns the block"));
+                c.anomalies.push(format!(
+                    "descriptor type 0x{ty:02X} at offset {off} overruns the block"
+                ));
                 break;
             }
             let d = &b[off..off + len];
@@ -229,7 +236,13 @@ impl Config {
                     class_specific: Vec::new(),
                 }),
                 DT_ENDPOINT if len >= 7 => {
-                    let ep = Endpoint { address: d[2], attributes: d[3], max_packet: le16(d, 4), interval: d[6], ss_max_burst: None };
+                    let ep = Endpoint {
+                        address: d[2],
+                        attributes: d[3],
+                        max_packet: le16(d, 4),
+                        interval: d[6],
+                        ss_max_burst: None,
+                    };
                     match c.interfaces.last_mut() {
                         Some(i) => i.endpoints.push(ep),
                         None => c.anomalies.push("endpoint before any interface".into()),
@@ -240,12 +253,24 @@ impl Config {
                         ep.ss_max_burst = d.get(2).copied();
                     }
                 }
-                DT_IAD if len >= 8 => c.iads.push(Iad { first: d[2], count: d[3], class: d[4], subclass: d[5], protocol: d[6] }),
+                DT_IAD if len >= 8 => c.iads.push(Iad {
+                    first: d[2],
+                    count: d[3],
+                    class: d[4],
+                    subclass: d[5],
+                    protocol: d[6],
+                }),
                 DT_HID if len >= 9 => {
-                    let h = HidClassDesc { bcd_hid: le16(d, 2), country: d[4], report_len: le16(d, 7) };
+                    let h = HidClassDesc {
+                        bcd_hid: le16(d, 2),
+                        country: d[4],
+                        report_len: le16(d, 7),
+                    };
                     match c.interfaces.last_mut() {
                         Some(i) => i.hid = Some(h),
-                        None => c.anomalies.push("HID descriptor before any interface".into()),
+                        None => c
+                            .anomalies
+                            .push("HID descriptor before any interface".into()),
                     }
                 }
                 DT_CS_INTERFACE => {
@@ -264,7 +289,10 @@ impl Config {
             v.len()
         };
         if distinct != c.num_interfaces as usize {
-            c.anomalies.push(format!("bNumInterfaces says {} but {} interfaces are described", c.num_interfaces, distinct));
+            c.anomalies.push(format!(
+                "bNumInterfaces says {} but {} interfaces are described",
+                c.num_interfaces, distinct
+            ));
         }
         Some(c)
     }
@@ -303,7 +331,15 @@ pub struct UsbInfo {
     pub errors: Vec<String>,
 }
 
-fn descriptor(hub: &Handle, port: u32, request_type: u8, dtype: u8, index: u8, w_index: u16, max: usize) -> Result<Vec<u8>, u32> {
+fn descriptor(
+    hub: &Handle,
+    port: u32,
+    request_type: u8,
+    dtype: u8,
+    index: u8,
+    w_index: u16,
+    max: usize,
+) -> Result<Vec<u8>, u32> {
     let mut buf = vec![0u8; 12 + max];
     buf[0..4].copy_from_slice(&port.to_le_bytes());
     buf[4] = request_type; // bmRequest
@@ -341,7 +377,12 @@ fn string(hub: &Handle, port: u32, index: u8, lang: u16) -> Option<String> {
     if len < 2 {
         return None;
     }
-    let units: Vec<u16> = d.get(2..len).unwrap_or(&[]).chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
+    let units: Vec<u16> = d
+        .get(2..len)
+        .unwrap_or(&[])
+        .chunks_exact(2)
+        .map(|c| u16::from_le_bytes([c[0], c[1]]))
+        .collect();
     Some(crate::win::sanitize(&String::from_utf16_lossy(&units)))
 }
 
@@ -349,7 +390,12 @@ fn driver_key_name(hub: &Handle, port: u32) -> Option<String> {
     let mut dk = vec![0u8; 4 + 4 + 512];
     dk[0..4].copy_from_slice(&port.to_le_bytes());
     let n = ioctl_inplace(hub, IOCTL_USB_GET_NODE_CONNECTION_DRIVERKEY_NAME, &mut dk).ok()?;
-    let units: Vec<u16> = dk.get(8..n.max(8).min(dk.len())).unwrap_or(&[]).chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
+    let units: Vec<u16> = dk
+        .get(8..n.max(8).min(dk.len()))
+        .unwrap_or(&[])
+        .chunks_exact(2)
+        .map(|c| u16::from_le_bytes([c[0], c[1]]))
+        .collect();
     let s = crate::win::from_wide(&units);
     (!s.is_empty()).then_some(s)
 }
@@ -359,7 +405,9 @@ fn hub_and_port(device_instance: &str) -> Option<(String, u32)> {
     let port = cfg::prop_u32(dn, &DEVPKEY_Device_Address)?;
     let parent = cfg::parent(dn)?;
     let pid = cfg::device_id(parent)?;
-    let hub = cfg::interfaces_of(&GUID_DEVINTERFACE_USB_HUB, &pid).into_iter().next()?;
+    let hub = cfg::interfaces_of(&GUID_DEVINTERFACE_USB_HUB, &pid)
+        .into_iter()
+        .next()?;
     Some((hub, port))
 }
 
@@ -371,9 +419,16 @@ pub fn read(device_instance: &str) -> Option<UsbInfo> {
 
     // The port could now hold a different device than the one we looked up (unplug and
     // swap between calls). The hub's driver key for the port must match the devnode's.
-    let expected_driver = cfg::locate(device_instance, false)
-        .and_then(|dn| cfg::prop_str(dn, &windows_sys::Win32::Devices::Properties::DEVPKEY_Device_Driver));
-    if let (Some(want), Some(got)) = (expected_driver.as_deref(), driver_key_name(&hub, port).as_deref()) {
+    let expected_driver = cfg::locate(device_instance, false).and_then(|dn| {
+        cfg::prop_str(
+            dn,
+            &windows_sys::Win32::Devices::Properties::DEVPKEY_Device_Driver,
+        )
+    });
+    if let (Some(want), Some(got)) = (
+        expected_driver.as_deref(),
+        driver_key_name(&hub, port).as_deref(),
+    ) {
         if !want.eq_ignore_ascii_case(got) {
             return None;
         }
@@ -406,7 +461,13 @@ pub fn read(device_instance: &str) -> Option<UsbInfo> {
             break;
         }
         let e = &ci[o..o + 7];
-        open_pipes.push(Endpoint { address: e[2], attributes: e[3], max_packet: le16(e, 4), interval: e[6], ss_max_burst: None });
+        open_pipes.push(Endpoint {
+            address: e[2],
+            attributes: e[3],
+            max_packet: le16(e, 4),
+            interval: e[6],
+            ss_max_burst: None,
+        });
     }
 
     // V2: which protocols the port/device support, and whether it runs at SuperSpeed+.
@@ -414,7 +475,11 @@ pub fn read(device_instance: &str) -> Option<UsbInfo> {
     v2[0..4].copy_from_slice(&port.to_le_bytes());
     v2[4..8].copy_from_slice(&16u32.to_le_bytes());
     v2[8..12].copy_from_slice(&7u32.to_le_bytes());
-    let (supported_protocols, v2_flags) = match ioctl_inplace(&hub, IOCTL_USB_GET_NODE_CONNECTION_INFORMATION_EX_V2, &mut v2) {
+    let (supported_protocols, v2_flags) = match ioctl_inplace(
+        &hub,
+        IOCTL_USB_GET_NODE_CONNECTION_INFORMATION_EX_V2,
+        &mut v2,
+    ) {
         Ok(_) => {
             let flags = le32(&v2, 12);
             if flags & 0x4 != 0 {
@@ -453,7 +518,12 @@ pub fn read(device_instance: &str) -> Option<UsbInfo> {
     let mut languages = Vec::new();
     if let Ok(d) = descriptor(&hub, port, 0x80, DT_STRING, 0, 0, 255) {
         let len = (d.first().copied().unwrap_or(0) as usize).min(d.len());
-        languages = d.get(2..len).unwrap_or(&[]).chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
+        languages = d
+            .get(2..len)
+            .unwrap_or(&[])
+            .chunks_exact(2)
+            .map(|c| u16::from_le_bytes([c[0], c[1]]))
+            .collect();
     }
     let lang = languages.first().copied().unwrap_or(0x0409);
     let mut indices: Vec<u8> = vec![device.i_manufacturer, device.i_product, device.i_serial];
@@ -471,7 +541,12 @@ pub fn read(device_instance: &str) -> Option<UsbInfo> {
             None => errors.push(format!("string #{i}: not returned")),
         }
     }
-    let lookup = |i: u8| strings.iter().find(|(k, _)| *k == i && i != 0).map(|(_, s)| s.clone());
+    let lookup = |i: u8| {
+        strings
+            .iter()
+            .find(|(k, _)| *k == i && i != 0)
+            .map(|(_, s)| s.clone())
+    };
     let manufacturer = lookup(device.i_manufacturer);
     let product = lookup(device.i_product);
     let serial = lookup(device.i_serial);
@@ -482,7 +557,8 @@ pub fn read(device_instance: &str) -> Option<UsbInfo> {
             // HID report descriptor: class request to the interface. Not every hub forwards it.
             if let Some(h) = &i.hid {
                 let want = (h.report_len as usize).clamp(1, 4096);
-                if let Ok(r) = descriptor(&hub, port, 0x81, DT_HID_REPORT, 0, i.number as u16, want) {
+                if let Ok(r) = descriptor(&hub, port, 0x81, DT_HID_REPORT, 0, i.number as u16, want)
+                {
                     if !r.is_empty() {
                         i.report_descriptor = Some(r);
                     }
@@ -504,7 +580,10 @@ pub fn read(device_instance: &str) -> Option<UsbInfo> {
                         if len < 3 || off + len > full.len() {
                             break;
                         }
-                        bos.push(BosCap { kind: full[off + 2], raw: full[off..off + len].to_vec() });
+                        bos.push(BosCap {
+                            kind: full[off + 2],
+                            raw: full[off..off + len].to_vec(),
+                        });
                         off += len;
                     }
                 }
@@ -516,7 +595,9 @@ pub fn read(device_instance: &str) -> Option<UsbInfo> {
     let driver_key = driver_key_name(&hub, port);
     let mut pp = vec![0u8; 16 + 512];
     pp[0..4].copy_from_slice(&port.to_le_bytes());
-    let port_props = ioctl_inplace(&hub, IOCTL_USB_GET_PORT_CONNECTOR_PROPERTIES, &mut pp).ok().map(|_| le32(&pp, 8));
+    let port_props = ioctl_inplace(&hub, IOCTL_USB_GET_PORT_CONNECTOR_PROPERTIES, &mut pp)
+        .ok()
+        .map(|_| le32(&pp, 8));
 
     Some(UsbInfo {
         hub_path,
@@ -560,7 +641,14 @@ mod tests {
         let c = Config::parse(&b, false).unwrap();
         assert_eq!(c.max_power_ma, 100);
         assert_eq!(c.interfaces.len(), 1);
-        assert_eq!((c.interfaces[0].class, c.interfaces[0].subclass, c.interfaces[0].protocol), (8, 6, 0x50));
+        assert_eq!(
+            (
+                c.interfaces[0].class,
+                c.interfaces[0].subclass,
+                c.interfaces[0].protocol
+            ),
+            (8, 6, 0x50)
+        );
         assert_eq!(c.interfaces[0].endpoints.len(), 2);
         assert!(c.anomalies.is_empty());
     }
@@ -576,7 +664,9 @@ mod tests {
         let b: Vec<u8> = vec![9, 2, 0xFF, 0xFF, 3, 1, 0, 0x80, 50, 0, 4, 255, 4, 1];
         let c = Config::parse(&b, false).unwrap();
         assert!(!c.anomalies.is_empty());
-        let b2: Vec<u8> = vec![9, 2, 20, 0, 1, 1, 0, 0x80, 50, 200, 4, 0, 0, 0, 3, 1, 1, 0, 0];
+        let b2: Vec<u8> = vec![
+            9, 2, 20, 0, 1, 1, 0, 0x80, 50, 200, 4, 0, 0, 0, 3, 1, 1, 0, 0,
+        ];
         assert!(!Config::parse(&b2, false).unwrap().anomalies.is_empty());
     }
 }

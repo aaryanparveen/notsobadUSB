@@ -1,7 +1,8 @@
 //! Network adapter details (a rogue USB NIC can hijack traffic) and COM port names.
 
 use windows_sys::Win32::NetworkManagement::IpHelper::{
-    GAA_FLAG_INCLUDE_GATEWAYS, GAA_FLAG_SKIP_ANYCAST, GAA_FLAG_SKIP_MULTICAST, GetAdaptersAddresses, IP_ADAPTER_ADDRESSES_LH,
+    GAA_FLAG_INCLUDE_GATEWAYS, GAA_FLAG_SKIP_ANYCAST, GAA_FLAG_SKIP_MULTICAST,
+    GetAdaptersAddresses, IP_ADAPTER_ADDRESSES_LH,
 };
 use windows_sys::Win32::Networking::WinSock::{AF_INET, AF_UNSPEC, SOCKADDR, SOCKET_ADDRESS};
 
@@ -69,7 +70,9 @@ pub fn read(instance: &str) -> Option<NetInfo> {
         let name = if a.AdapterName.is_null() {
             String::new()
         } else {
-            unsafe { std::ffi::CStr::from_ptr(a.AdapterName as *const i8) }.to_string_lossy().to_string()
+            unsafe { std::ffi::CStr::from_ptr(a.AdapterName as *const i8) }
+                .to_string_lossy()
+                .to_string()
         };
         if name.eq_ignore_ascii_case(&guid) {
             let mac = a.PhysicalAddress[..(a.PhysicalAddressLength as usize).min(8)]
@@ -108,7 +111,11 @@ pub fn read(instance: &str) -> Option<NetInfo> {
         }
         p = a.Next;
     }
-    Some(NetInfo { instance: instance.to_string(), guid, ..Default::default() })
+    Some(NetInfo {
+        instance: instance.to_string(),
+        guid,
+        ..Default::default()
+    })
 }
 
 /// `COMn` name of a serial-port device node.

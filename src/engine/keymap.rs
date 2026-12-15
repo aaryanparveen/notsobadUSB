@@ -72,12 +72,26 @@ fn printable(vk: u16, scan: u16, m: &Mods) -> Option<String> {
     }
     let mut buf = [0u16; 8];
     // Flag 0x4: do not touch the thread's dead-key state (Win10 1607+).
-    let n = unsafe { ToUnicodeEx(vk as u32, scan as u32, state.as_ptr(), buf.as_mut_ptr(), buf.len() as i32, 0x4, GetKeyboardLayout(0)) };
+    let n = unsafe {
+        ToUnicodeEx(
+            vk as u32,
+            scan as u32,
+            state.as_ptr(),
+            buf.as_mut_ptr(),
+            buf.len() as i32,
+            0x4,
+            GetKeyboardLayout(0),
+        )
+    };
     if n <= 0 {
         return None;
     }
     let s = String::from_utf16_lossy(&buf[..n as usize]);
-    if s.chars().all(|c| !c.is_control()) { Some(s) } else { None }
+    if s.chars().all(|c| !c.is_control()) {
+        Some(s)
+    } else {
+        None
+    }
 }
 
 /// Decodes a key-event stream into text and chord tokens.
@@ -164,7 +178,15 @@ pub fn to_plain(tokens: &[Token]) -> String {
 mod tests {
     use super::*;
     fn kd(vk: u16) -> KeyEvent {
-        KeyEvent { vk, scan: 0, flags: 0, up: false, injected: false, time: 0, tick: 0 }
+        KeyEvent {
+            vk,
+            scan: 0,
+            flags: 0,
+            up: false,
+            injected: false,
+            time: 0,
+            tick: 0,
+        }
     }
     fn ku(vk: u16) -> KeyEvent {
         KeyEvent { up: true, ..kd(vk) }

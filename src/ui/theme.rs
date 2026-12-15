@@ -1,6 +1,6 @@
 //! Design tokens: the logo palette (docs/assets/logo.svg), type roles, spacing.
 
-use eframe::egui::{self, Color32, FontFamily, FontId, text::LayoutJob, TextFormat};
+use eframe::egui::{self, Color32, FontFamily, FontId, TextFormat, text::LayoutJob};
 
 pub const fn hex(v: u32) -> Color32 {
     Color32::from_rgb((v >> 16) as u8, (v >> 8) as u8, v as u8)
@@ -117,13 +117,25 @@ pub fn monof(size: f32) -> FontId {
 }
 
 /// A single-format layout job with letter spacing (em) and optional line height.
-pub fn job(text: &str, font: FontId, color: Color32, tracking_em: f32, line_height: Option<f32>) -> LayoutJob {
+pub fn job(
+    text: &str,
+    font: FontId,
+    color: Color32,
+    tracking_em: f32,
+    line_height: Option<f32>,
+) -> LayoutJob {
     let mut j = LayoutJob::default();
     let size = font.size;
     j.append(
         text,
         0.0,
-        TextFormat { font_id: font, color, extra_letter_spacing: tracking_em * size, line_height, ..Default::default() },
+        TextFormat {
+            font_id: font,
+            color,
+            extra_letter_spacing: tracking_em * size,
+            line_height,
+            ..Default::default()
+        },
     );
     j
 }
@@ -140,12 +152,18 @@ pub fn micro(text: &str, color: Color32) -> LayoutJob {
 
 /// Loads Windows fonts at runtime (no font files are bundled or downloaded).
 pub fn install_fonts(ctx: &egui::Context) {
-    let dir = std::env::var_os("WINDIR").map(std::path::PathBuf::from).unwrap_or_else(|| "C:\\Windows".into()).join("Fonts");
+    let dir = std::env::var_os("WINDIR")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| "C:\\Windows".into())
+        .join("Fonts");
     let load = |f: &str| std::fs::read(dir.join(f)).ok();
     let mut fonts = egui::FontDefinitions::default();
     let mut add = |key: &str, file: &str, family: FontFamily, primary: bool| {
         if let Some(bytes) = load(file) {
-            fonts.font_data.insert(key.into(), std::sync::Arc::new(egui::FontData::from_owned(bytes)));
+            fonts.font_data.insert(
+                key.into(),
+                std::sync::Arc::new(egui::FontData::from_owned(bytes)),
+            );
             let list = fonts.families.entry(family).or_default();
             if primary {
                 list.insert(0, key.into());
@@ -167,7 +185,11 @@ pub fn install_fonts(ctx: &egui::Context) {
     add("consolas", "consola.ttf", mono(), false);
     add("segoe-sym", "seguisym.ttf", FontFamily::Proportional, false);
     // Every named family falls back to Segoe UI and then egui's defaults (no tofu).
-    let prop = fonts.families.get(&FontFamily::Proportional).cloned().unwrap_or_default();
+    let prop = fonts
+        .families
+        .get(&FontFamily::Proportional)
+        .cloned()
+        .unwrap_or_default();
     for fam in [lb(), mono(), semibold()] {
         let list = fonts.families.entry(fam).or_default();
         for d in &prop {
@@ -192,7 +214,13 @@ pub fn install_style(ctx: &egui::Context) {
     v.selection.bg_fill = SELECTED;
     v.selection.stroke = egui::Stroke::new(1.0, T1);
     v.hyperlink_color = T1;
-    for w in [&mut v.widgets.noninteractive, &mut v.widgets.inactive, &mut v.widgets.hovered, &mut v.widgets.active, &mut v.widgets.open] {
+    for w in [
+        &mut v.widgets.noninteractive,
+        &mut v.widgets.inactive,
+        &mut v.widgets.hovered,
+        &mut v.widgets.active,
+        &mut v.widgets.open,
+    ] {
         w.corner_radius = egui::CornerRadius::ZERO;
         w.bg_stroke = egui::Stroke::new(1.0, RULE);
     }

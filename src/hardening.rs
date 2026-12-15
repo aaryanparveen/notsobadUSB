@@ -12,14 +12,15 @@
 //! need the privileged service and live elsewhere.
 
 use windows_sys::Win32::System::Registry::{
-    HKEY, HKEY_CURRENT_USER, KEY_READ, KEY_WRITE, REG_DWORD, REG_OPTION_NON_VOLATILE, RegCloseKey, RegCreateKeyExW,
-    RegDeleteValueW, RegOpenKeyExW, RegQueryValueExW, RegSetValueExW,
+    HKEY, HKEY_CURRENT_USER, KEY_READ, KEY_WRITE, REG_DWORD, REG_OPTION_NON_VOLATILE, RegCloseKey,
+    RegCreateKeyExW, RegDeleteValueW, RegOpenKeyExW, RegQueryValueExW, RegSetValueExW,
 };
 
 use crate::win::wide;
 
 const EXPLORER_POLICIES: &str = r"Software\Microsoft\Windows\CurrentVersion\Policies\Explorer";
-const AUTOPLAY_HANDLERS: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\AutoplayHandlers";
+const AUTOPLAY_HANDLERS: &str =
+    r"Software\Microsoft\Windows\CurrentVersion\Explorer\AutoplayHandlers";
 const BACKUP: &str = r"Software\notsobadUSB\HardeningBackup";
 
 fn read_dword(sub: &str, name: &str) -> Option<u32> {
@@ -31,7 +32,16 @@ fn read_dword(sub: &str, name: &str) -> Option<u32> {
     let mut v = 0u32;
     let mut cb = 4u32;
     let mut ty = 0u32;
-    let r = unsafe { RegQueryValueExW(hk, n.as_ptr(), std::ptr::null(), &mut ty, &mut v as *mut u32 as *mut u8, &mut cb) };
+    let r = unsafe {
+        RegQueryValueExW(
+            hk,
+            n.as_ptr(),
+            std::ptr::null(),
+            &mut ty,
+            &mut v as *mut u32 as *mut u8,
+            &mut cb,
+        )
+    };
     unsafe { RegCloseKey(hk) };
     (r == 0 && ty == REG_DWORD).then_some(v)
 }
@@ -40,13 +50,34 @@ fn write_dword(sub: &str, name: &str, v: Option<u32>) -> bool {
     let (s, n) = (wide(sub), wide(name));
     let mut hk: HKEY = std::ptr::null_mut();
     let r = unsafe {
-        RegCreateKeyExW(HKEY_CURRENT_USER, s.as_ptr(), 0, std::ptr::null(), REG_OPTION_NON_VOLATILE, KEY_WRITE | KEY_READ, std::ptr::null(), &mut hk, std::ptr::null_mut())
+        RegCreateKeyExW(
+            HKEY_CURRENT_USER,
+            s.as_ptr(),
+            0,
+            std::ptr::null(),
+            REG_OPTION_NON_VOLATILE,
+            KEY_WRITE | KEY_READ,
+            std::ptr::null(),
+            &mut hk,
+            std::ptr::null_mut(),
+        )
     };
     if r != 0 {
         return false;
     }
     let ok = match v {
-        Some(v) => (unsafe { RegSetValueExW(hk, n.as_ptr(), 0, REG_DWORD, &v as *const u32 as *const u8, 4) }) == 0,
+        Some(v) => {
+            (unsafe {
+                RegSetValueExW(
+                    hk,
+                    n.as_ptr(),
+                    0,
+                    REG_DWORD,
+                    &v as *const u32 as *const u8,
+                    4,
+                )
+            }) == 0
+        }
         None => {
             let r = unsafe { RegDeleteValueW(hk, n.as_ptr()) };
             r == 0 || r == 2 // ERROR_FILE_NOT_FOUND: already absent
@@ -77,7 +108,20 @@ fn key_is_empty(sub: &str) -> bool {
     }
     let (mut subkeys, mut values) = (0u32, 0u32);
     let r = unsafe {
-        RegQueryInfoKeyW(hk, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null(), &mut subkeys, std::ptr::null_mut(), std::ptr::null_mut(), &mut values, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut())
+        RegQueryInfoKeyW(
+            hk,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            std::ptr::null(),
+            &mut subkeys,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            &mut values,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+        )
     };
     unsafe { RegCloseKey(hk) };
     r == 0 && subkeys == 0 && values == 0

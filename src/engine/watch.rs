@@ -15,15 +15,16 @@ use windows_sys::Win32::Devices::Usb::{GUID_DEVINTERFACE_USB_DEVICE, GUID_DEVINT
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows_sys::Win32::NetworkManagement::Ndis::GUID_DEVINTERFACE_NET;
 use windows_sys::Win32::System::Ioctl::{
-    GUID_DEVINTERFACE_CDROM, GUID_DEVINTERFACE_COMPORT, GUID_DEVINTERFACE_DISK, GUID_DEVINTERFACE_VOLUME,
+    GUID_DEVINTERFACE_CDROM, GUID_DEVINTERFACE_COMPORT, GUID_DEVINTERFACE_DISK,
+    GUID_DEVINTERFACE_VOLUME,
 };
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DBT_DEVICEARRIVAL, DBT_DEVICEREMOVECOMPLETE, DBT_DEVTYP_DEVICEINTERFACE,
     DBT_DEVTYP_VOLUME, DEV_BROADCAST_DEVICEINTERFACE_W, DEV_BROADCAST_HDR, DEV_BROADCAST_VOLUME,
-    DEVICE_NOTIFY_ALL_INTERFACE_CLASSES, DEVICE_NOTIFY_WINDOW_HANDLE, DefWindowProcW, DispatchMessageW,
-    GetMessageW, MSG, RegisterClassExW, RegisterDeviceNotificationW, TranslateMessage, WM_DEVICECHANGE,
-    WNDCLASSEXW, WS_EX_TOOLWINDOW, WS_POPUP,
+    DEVICE_NOTIFY_ALL_INTERFACE_CLASSES, DEVICE_NOTIFY_WINDOW_HANDLE, DefWindowProcW,
+    DispatchMessageW, GetMessageW, MSG, RegisterClassExW, RegisterDeviceNotificationW,
+    TranslateMessage, WM_DEVICECHANGE, WNDCLASSEXW, WS_EX_TOOLWINDOW, WS_POPUP,
 };
 use windows_sys::core::GUID;
 
@@ -55,13 +56,24 @@ static KBD_ARRIVALS: Mutex<Option<HashMap<String, u64>>> = Mutex::new(None);
 /// Earliest arrival of a keyboard-class USB device within the last `window_ms`, if any.
 pub fn earliest_keyboard_arrival_within(window_ms: u64) -> Option<u64> {
     let now = crate::win::tick_ms();
-    KBD_ARRIVALS.lock().ok().and_then(|a| a.as_ref().and_then(|m| m.values().copied().filter(|t| now.saturating_sub(*t) <= window_ms).min()))
+    KBD_ARRIVALS.lock().ok().and_then(|a| {
+        a.as_ref().and_then(|m| {
+            m.values()
+                .copied()
+                .filter(|t| now.saturating_sub(*t) <= window_ms)
+                .min()
+        })
+    })
 }
 
 fn arrival_tick(usb_root: &str) -> Option<u64> {
-    ARRIVALS.lock().ok().and_then(|a| a.as_ref().and_then(|m| m.get(&usb_root.to_uppercase()).copied()))
+    ARRIVALS.lock().ok().and_then(|a| {
+        a.as_ref()
+            .and_then(|m| m.get(&usb_root.to_uppercase()).copied())
+    })
 }
-static HWND_WATCH: std::sync::atomic::AtomicPtr<core::ffi::c_void> = std::sync::atomic::AtomicPtr::new(null_mut());
+static HWND_WATCH: std::sync::atomic::AtomicPtr<core::ffi::c_void> =
+    std::sync::atomic::AtomicPtr::new(null_mut());
 
 pub fn hwnd() -> HWND {
     HWND_WATCH.load(Acquire)
@@ -97,7 +109,14 @@ pub fn classify(g: &GUID) -> IfaceClass {
 
 /// Device-ID prefixes that can only exist because of something on the USB bus.
 fn usb_ish(inst: &str) -> bool {
-    const P: [&str; 6] = ["USB\\", "USBSTOR\\", "UASPSTOR\\", "STORAGE\\VOLUME\\_??_USBSTOR", "SWD\\WPDBUSENUM\\_??_USBSTOR", "HID\\VID_"];
+    const P: [&str; 6] = [
+        "USB\\",
+        "USBSTOR\\",
+        "UASPSTOR\\",
+        "STORAGE\\VOLUME\\_??_USBSTOR",
+        "SWD\\WPDBUSENUM\\_??_USBSTOR",
+        "HID\\VID_",
+    ];
     let u = inst.to_uppercase();
     P.iter().any(|p| u.starts_with(p))
 }
@@ -112,7 +131,9 @@ fn try_switch_off(shared: &super::Shared, root_upper: &str) -> bool {
     if !crate::gate::is_elevated() {
         return false;
     }
-    let Some(dn) = cfg::locate(root_upper, false) else { return false };
+    let Some(dn) = cfg::locate(root_upper, false) else {
+        return false;
+    };
     if cfg::is_hub(dn, root_upper) {
         return false;
     }
@@ -128,7 +149,9 @@ fn try_switch_off(shared: &super::Shared, root_upper: &str) -> bool {
 /// True when Windows reports the device as disabled (problem 22) right now.
 pub fn is_disabled(root_upper: &str) -> bool {
     use windows_sys::Win32::Devices::DeviceAndDriverInstallation::CM_Get_DevNode_Status;
-    let Some(dn) = cfg::locate(root_upper, false) else { return false };
+    let Some(dn) = cfg::locate(root_upper, false) else {
+        return false;
+    };
     let (mut st, mut pr) = (0u32, 0u32);
     unsafe { CM_Get_DevNode_Status(&mut st, &mut pr, dn, 0) == 0 && st & 0x400 != 0 && pr == 22 }
 }
@@ -136,14 +159,25 @@ pub fn is_disabled(root_upper: &str) -> bool {
 /// Switches a device back on (after you allowed it).
 pub fn switch_on(root_upper: &str) -> bool {
     use windows_sys::Win32::Devices::DeviceAndDriverInstallation::CM_Enable_DevNode;
-    let Some(dn) = cfg::locate(root_upper, false) else { return false };
+    let Some(dn) = cfg::locate(root_upper, false) else {
+        return false;
+    };
     unsafe { CM_Enable_DevNode(dn, 0) == 0 }
 }
 
 /// True if a USB device other than `root` arrived within the settle window.
 fn other_device_settling(root_upper: &str, settle_ms: u64) -> bool {
     let now = crate::win::tick_ms();
-    ARRIVALS.lock().ok().and_then(|a| a.as_ref().map(|m| m.iter().any(|(r, t)| r != root_upper && now.saturating_sub(*t) < settle_ms))).unwrap_or(false)
+    ARRIVALS
+        .lock()
+        .ok()
+        .and_then(|a| {
+            a.as_ref().map(|m| {
+                m.iter()
+                    .any(|(r, t)| r != root_upper && now.saturating_sub(*t) < settle_ms)
+            })
+        })
+        .unwrap_or(false)
 }
 
 fn on_interface(arrival: bool, class_guid: GUID, path: String) {
@@ -180,7 +214,8 @@ fn on_interface(arrival: bool, class_guid: GUID, path: String) {
             }
         }
     }
-    let is_new = !shared.is_known(&upper) && !root_up.as_deref().is_some_and(|r| shared.root_allowed(r));
+    let is_new =
+        !shared.is_known(&upper) && !root_up.as_deref().is_some_and(|r| shared.root_allowed(r));
     let armed = shared.armed.load(Acquire);
 
     let _ = ctx.tx.send(Event::Iface(IfaceEvent {
@@ -262,11 +297,21 @@ fn on_interface(arrival: bool, class_guid: GUID, path: String) {
             // your own keyboard and mouse keep working.
             // "Already switched off" only if Windows confirms it is disabled right now: a quick
             // unplug and re-plug brings it back running under the same ID.
-            let switched = is_new && root_up.as_deref().is_some_and(|r| (shared.is_switched_off(r) && is_disabled(r)) || try_switch_off(shared, r));
+            let switched = is_new
+                && root_up.as_deref().is_some_and(|r| {
+                    (shared.is_switched_off(r) && is_disabled(r)) || try_switch_off(shared, r)
+                });
             if switched {
                 if let Some(r) = root_up.as_deref() {
-                    let _ = ctx.tx.send(Event::SwitchedOff { root: r.to_string(), class });
-                    let _ = ctx.tx.send(Event::Alert { level: AlertLevel::Danger, class, instance: instance.clone() });
+                    let _ = ctx.tx.send(Event::SwitchedOff {
+                        root: r.to_string(),
+                        class,
+                    });
+                    let _ = ctx.tx.send(Event::Alert {
+                        level: AlertLevel::Danger,
+                        class,
+                        instance: instance.clone(),
+                    });
                     // Nothing else is settling: release the short all-keys hold right away.
                     if !other_device_settling(r, cfg.settle_ms.load(Relaxed) as u64) {
                         shared.end_reason(BlockReason::NewDevice, 0);
@@ -282,16 +327,31 @@ fn on_interface(arrival: bool, class_guid: GUID, path: String) {
                 // what got through since THIS device appeared (per-device, not a global tick
                 // another enumeration could move).
                 let now = crate::win::tick_ms();
-                let since = usb_root.as_deref().and_then(arrival_tick).unwrap_or(now).max(now.saturating_sub(3_000));
+                let since = usb_root
+                    .as_deref()
+                    .and_then(arrival_tick)
+                    .unwrap_or(now)
+                    .max(now.saturating_sub(3_000));
                 super::hook::request_slipped(since);
                 let _ = ctx.tx.send(Event::UnlockCode(code));
-                let _ = ctx.tx.send(Event::Alert { level: AlertLevel::Danger, class, instance: instance.clone() });
+                let _ = ctx.tx.send(Event::Alert {
+                    level: AlertLevel::Danger,
+                    class,
+                    instance: instance.clone(),
+                });
             } else if cfg.block_known_keyboards.load(Relaxed) {
                 // Instance IDs can be cloned; any keyboard arrival gets the settle window.
-                announce(BlockReason::KeyboardArrival, cfg.settle_ms.load(Relaxed) as u64);
+                announce(
+                    BlockReason::KeyboardArrival,
+                    cfg.settle_ms.load(Relaxed) as u64,
+                );
             }
         } else if is_new && class.is_attack_surface() {
-            let _ = ctx.tx.send(Event::Alert { level: AlertLevel::Warning, class, instance: instance.clone() });
+            let _ = ctx.tx.send(Event::Alert {
+                level: AlertLevel::Warning,
+                class,
+                instance: instance.clone(),
+            });
         }
     } else {
         // Unplugged: a removable device leaves the baseline, so a clone on the same port (or
@@ -325,16 +385,22 @@ unsafe extern "system" fn on_instance(
     let max = (size as usize).saturating_sub(8) / 2;
     let id = unsafe { from_wide_ptr((data as *const u8).add(8) as *const u16, max.min(400)) };
     if id.len() > 4 && id[..4].eq_ignore_ascii_case("USB\\") {
-        shared.last_usb_arrival.store(crate::win::tick_ms(), Release);
+        shared
+            .last_usb_arrival
+            .store(crate::win::tick_ms(), Release);
         if let Ok(mut a) = ARRIVALS.lock() {
             let m = a.get_or_insert_with(HashMap::new);
             if m.len() > 512 {
                 m.clear();
             }
             // Earliest sighting wins; never moved later by re-enumeration noise.
-            m.entry(id.to_uppercase()).or_insert_with(crate::win::tick_ms);
+            m.entry(id.to_uppercase())
+                .or_insert_with(crate::win::tick_ms);
         }
-        let _ = ctx.tx.send(Event::Enumerated { usb_root: cfg::usb_root(&id), instance: id.clone() });
+        let _ = ctx.tx.send(Event::Enumerated {
+            usb_root: cfg::usb_root(&id),
+            instance: id.clone(),
+        });
     }
     if !shared.armed.load(Acquire) {
         return 0;
@@ -346,9 +412,15 @@ unsafe extern "system" fn on_instance(
     if let Some(started) = shared.block_for(ms, BlockReason::NewDevice) {
         let until = shared.block_until.load(Acquire);
         let _ = ctx.tx.send(if started {
-            Event::BlockStart { reason: BlockReason::NewDevice, until }
+            Event::BlockStart {
+                reason: BlockReason::NewDevice,
+                until,
+            }
         } else {
-            Event::BlockExtended { reason: BlockReason::NewDevice, until }
+            Event::BlockExtended {
+                reason: BlockReason::NewDevice,
+                until,
+            }
         });
     }
     0
@@ -356,8 +428,9 @@ unsafe extern "system" fn on_instance(
 
 fn register_instance_notifications() -> bool {
     use windows_sys::Win32::Devices::DeviceAndDriverInstallation::{
-        CM_NOTIFY_FILTER, CM_NOTIFY_FILTER_FLAG_ALL_DEVICE_INSTANCES, CM_NOTIFY_FILTER_TYPE_DEVICEINSTANCE, CM_Register_Notification,
-        CR_SUCCESS, HCMNOTIFICATION,
+        CM_NOTIFY_FILTER, CM_NOTIFY_FILTER_FLAG_ALL_DEVICE_INSTANCES,
+        CM_NOTIFY_FILTER_TYPE_DEVICEINSTANCE, CM_Register_Notification, CR_SUCCESS,
+        HCMNOTIFICATION,
     };
     let mut f: CM_NOTIFY_FILTER = unsafe { std::mem::zeroed() };
     f.cbSize = std::mem::size_of::<CM_NOTIFY_FILTER>() as u32;
@@ -365,7 +438,9 @@ fn register_instance_notifications() -> bool {
     f.FilterType = CM_NOTIFY_FILTER_TYPE_DEVICEINSTANCE;
     let mut h: HCMNOTIFICATION = null_mut();
     // The registration lives for the process; the handle is intentionally leaked.
-    unsafe { CM_Register_Notification(&f, std::ptr::null(), Some(on_instance), &mut h) == CR_SUCCESS }
+    unsafe {
+        CM_Register_Notification(&f, std::ptr::null(), Some(on_instance), &mut h) == CR_SUCCESS
+    }
 }
 
 unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
@@ -380,11 +455,19 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 let name_off = std::mem::offset_of!(DEV_BROADCAST_DEVICEINTERFACE_W, dbcc_name);
                 let max = size.saturating_sub(name_off) / 2;
                 let guid = unsafe { (*di).dbcc_classguid };
-                let name = unsafe { from_wide_ptr(std::ptr::addr_of!((*di).dbcc_name) as *const u16, max.max(1).min(2048)) };
+                let name = unsafe {
+                    from_wide_ptr(
+                        std::ptr::addr_of!((*di).dbcc_name) as *const u16,
+                        max.max(1).min(2048),
+                    )
+                };
                 on_interface(arrival, guid, name);
             } else if hdr.dbch_devicetype == DBT_DEVTYP_VOLUME {
                 let v = unsafe { &*(lparam as *const DEV_BROADCAST_VOLUME) };
-                let letters: String = (0..26u8).filter(|i| v.dbcv_unitmask & (1 << i) != 0).map(|i| (b'A' + i) as char).collect();
+                let letters: String = (0..26u8)
+                    .filter(|i| v.dbcv_unitmask & (1 << i) != 0)
+                    .map(|i| (b'A' + i) as char)
+                    .collect();
                 if let Some(ctx) = CTX.get() {
                     let _ = ctx.tx.send(Event::Volume { arrival, letters });
                 }
@@ -400,42 +483,64 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
 
 pub fn spawn(shared: Arc<Shared>, tx: Sender<Event>) {
     crate::tray::set_sender(tx.clone());
-    let _ = CTX.set(Ctx { shared, tx: tx.clone(), seen: Mutex::new(HashMap::new()) });
-    let _ = std::thread::Builder::new().name("notsobadusb-watch".into()).spawn(move || unsafe {
-        let hinst = GetModuleHandleW(std::ptr::null());
-        let cls = wide("notsobadUSB.watch");
-        let wc = WNDCLASSEXW {
-            cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
-            lpfnWndProc: Some(wndproc),
-            hInstance: hinst,
-            lpszClassName: cls.as_ptr(),
-            ..std::mem::zeroed()
-        };
-        RegisterClassExW(&wc);
-        let title = wide("notsobadUSB watcher");
-        // A real (hidden) top-level window: message-only windows miss volume broadcasts.
-        let hwnd = CreateWindowExW(WS_EX_TOOLWINDOW, cls.as_ptr(), title.as_ptr(), WS_POPUP, 0, 0, 0, 0, null_mut(), null_mut(), hinst, std::ptr::null());
-        HWND_WATCH.store(hwnd, Release);
-
-        let mut filter: DEV_BROADCAST_DEVICEINTERFACE_W = std::mem::zeroed();
-        filter.dbcc_size = std::mem::size_of::<DEV_BROADCAST_DEVICEINTERFACE_W>() as u32;
-        filter.dbcc_devicetype = DBT_DEVTYP_DEVICEINTERFACE;
-        let reg = RegisterDeviceNotificationW(
-            hwnd,
-            &filter as *const _ as *const core::ffi::c_void,
-            DEVICE_NOTIFY_WINDOW_HANDLE | DEVICE_NOTIFY_ALL_INTERFACE_CLASSES,
-        );
-        let _ = tx.send(Event::WatchRegistered { ok: !reg.is_null() });
-        if !register_instance_notifications() {
-            let _ = tx.send(Event::Note("device-instance notifications unavailable; using interface arrivals only".into()));
-        }
-        crate::tray::install(hwnd);
-
-        let mut msg: MSG = std::mem::zeroed();
-        while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
-            TranslateMessage(&msg);
-            DispatchMessageW(&msg);
-        }
-        crate::tray::remove(hwnd);
+    let _ = CTX.set(Ctx {
+        shared,
+        tx: tx.clone(),
+        seen: Mutex::new(HashMap::new()),
     });
+    let _ = std::thread::Builder::new()
+        .name("notsobadusb-watch".into())
+        .spawn(move || unsafe {
+            let hinst = GetModuleHandleW(std::ptr::null());
+            let cls = wide("notsobadUSB.watch");
+            let wc = WNDCLASSEXW {
+                cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
+                lpfnWndProc: Some(wndproc),
+                hInstance: hinst,
+                lpszClassName: cls.as_ptr(),
+                ..std::mem::zeroed()
+            };
+            RegisterClassExW(&wc);
+            let title = wide("notsobadUSB watcher");
+            // A real (hidden) top-level window: message-only windows miss volume broadcasts.
+            let hwnd = CreateWindowExW(
+                WS_EX_TOOLWINDOW,
+                cls.as_ptr(),
+                title.as_ptr(),
+                WS_POPUP,
+                0,
+                0,
+                0,
+                0,
+                null_mut(),
+                null_mut(),
+                hinst,
+                std::ptr::null(),
+            );
+            HWND_WATCH.store(hwnd, Release);
+
+            let mut filter: DEV_BROADCAST_DEVICEINTERFACE_W = std::mem::zeroed();
+            filter.dbcc_size = std::mem::size_of::<DEV_BROADCAST_DEVICEINTERFACE_W>() as u32;
+            filter.dbcc_devicetype = DBT_DEVTYP_DEVICEINTERFACE;
+            let reg = RegisterDeviceNotificationW(
+                hwnd,
+                &filter as *const _ as *const core::ffi::c_void,
+                DEVICE_NOTIFY_WINDOW_HANDLE | DEVICE_NOTIFY_ALL_INTERFACE_CLASSES,
+            );
+            let _ = tx.send(Event::WatchRegistered { ok: !reg.is_null() });
+            if !register_instance_notifications() {
+                let _ = tx.send(Event::Note(
+                    "device-instance notifications unavailable; using interface arrivals only"
+                        .into(),
+                ));
+            }
+            crate::tray::install(hwnd);
+
+            let mut msg: MSG = std::mem::zeroed();
+            while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
+                TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+            crate::tray::remove(hwnd);
+        });
 }

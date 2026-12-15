@@ -86,7 +86,10 @@ impl DeviceEntry {
         }
     }
     pub fn title(&self) -> String {
-        self.report.as_ref().map(|r| r.title.clone()).unwrap_or_else(|| short_id(&self.id))
+        self.report
+            .as_ref()
+            .map(|r| r.title.clone())
+            .unwrap_or_else(|| short_id(&self.id))
     }
     pub fn behaviour(&self) -> Behaviour {
         Behaviour {
@@ -161,18 +164,41 @@ struct HoldStats {
 }
 
 impl Hold {
-    pub fn new(reason: BlockReason, started_clock: String, started_tick: u64, slipped: Vec<KeyEvent>) -> Hold {
-        Hold { slipped, reason, started_clock, started_tick, ended_clock: None, keys: Vec::new(), threat: reason.is_threat(), released: false, cache: RefCell::default() }
+    pub fn new(
+        reason: BlockReason,
+        started_clock: String,
+        started_tick: u64,
+        slipped: Vec<KeyEvent>,
+    ) -> Hold {
+        Hold {
+            slipped,
+            reason,
+            started_clock,
+            started_tick,
+            ended_clock: None,
+            keys: Vec::new(),
+            threat: reason.is_threat(),
+            released: false,
+            cache: RefCell::default(),
+        }
     }
     fn stats(&self) -> std::cell::Ref<'_, HoldStats> {
         if self.cache.borrow().len != self.keys.len() {
             let downs: Vec<u64> = self.keys.iter().filter(|k| !k.up).map(|k| k.tick).collect();
             let median = (downs.len() >= 3).then(|| {
-                let mut gaps: Vec<u64> = downs.windows(2).map(|w| w[1].saturating_sub(w[0])).collect();
+                let mut gaps: Vec<u64> = downs
+                    .windows(2)
+                    .map(|w| w[1].saturating_sub(w[0]))
+                    .collect();
                 gaps.sort_unstable();
                 gaps[gaps.len() / 2]
             });
-            *self.cache.borrow_mut() = HoldStats { len: self.keys.len(), tokens: Rc::new(keymap::decode(&self.keys)), downs: downs.len(), median };
+            *self.cache.borrow_mut() = HoldStats {
+                len: self.keys.len(),
+                tokens: Rc::new(keymap::decode(&self.keys)),
+                downs: downs.len(),
+                median,
+            };
         }
         self.cache.borrow()
     }
@@ -248,7 +274,8 @@ impl Model {
         m.hardening_on = crate::hardening::Toggle::ALL.iter().all(|t| t.is_on());
         let clock = crate::win::local_clock()[..5].to_string();
         for id in device::present_usb_devices() {
-            m.devices.push(DeviceEntry::new(id, Origin::Baseline, clock.clone(), 0));
+            m.devices
+                .push(DeviceEntry::new(id, Origin::Baseline, clock.clone(), 0));
         }
         m.selected = m.devices.first().map(|d| d.id.clone());
         m
@@ -258,15 +285,17 @@ impl Model {
     pub fn blank(ctx: eframe::egui::Context) -> Model {
         let (req_tx, req_rx) = channel::<(String, Behaviour)>();
         let (res_tx, res_rx) = channel::<(String, Arc<DeviceReport>)>();
-        let _ = std::thread::Builder::new().name("notsobadusb-inspect".into()).spawn(move || {
-            while let Ok((id, b)) = req_rx.recv() {
-                let r = Arc::new(device::inspect(&id, &b));
-                if res_tx.send((id, r)).is_err() {
-                    break;
+        let _ = std::thread::Builder::new()
+            .name("notsobadusb-inspect".into())
+            .spawn(move || {
+                while let Ok((id, b)) = req_rx.recv() {
+                    let r = Arc::new(device::inspect(&id, &b));
+                    if res_tx.send((id, r)).is_err() {
+                        break;
+                    }
+                    ctx.request_repaint();
                 }
-                ctx.request_repaint();
-            }
-        });
+            });
         Model {
             devices: Vec::new(),
             selected: None,
@@ -305,13 +334,27 @@ impl Model {
     /// Takes a device off the list. If it was selected, the next one is selected. A device
     /// that is still plugged in comes back when it is plugged in again.
     pub fn remove_device(&mut self, id: &str) {
-        let Some(i) = self.devices.iter().position(|d| d.id.eq_ignore_ascii_case(id)) else { return };
+        let Some(i) = self
+            .devices
+            .iter()
+            .position(|d| d.id.eq_ignore_ascii_case(id))
+        else {
+            return;
+        };
         let d = self.devices.remove(i);
         if d.present {
             self.hidden.insert(d.id.to_uppercase());
         }
-        if self.selected.as_deref().is_some_and(|s| s.eq_ignore_ascii_case(id)) {
-            self.selected = self.devices.get(i).or_else(|| self.devices.last()).map(|d| d.id.clone());
+        if self
+            .selected
+            .as_deref()
+            .is_some_and(|s| s.eq_ignore_ascii_case(id))
+        {
+            self.selected = self
+                .devices
+                .get(i)
+                .or_else(|| self.devices.last())
+                .map(|d| d.id.clone());
         }
     }
 
@@ -319,14 +362,30 @@ impl Model {
         self.devices.iter().find(|d| d.id.eq_ignore_ascii_case(id))
     }
     pub fn device_mut(&mut self, id: &str) -> Option<&mut DeviceEntry> {
-        self.devices.iter_mut().find(|d| d.id.eq_ignore_ascii_case(id))
+        self.devices
+            .iter_mut()
+            .find(|d| d.id.eq_ignore_ascii_case(id))
     }
     pub fn selected_device(&self) -> Option<&DeviceEntry> {
         self.selected.as_deref().and_then(|s| self.device(s))
     }
 
-    fn push_row(&mut self, s: &Stamped, icon: RowIcon, title: impl Into<String>, detail: impl Into<String>, tone: u8) {
-        self.timeline.push_front(TimelineRow { clock: s.clock.clone(), stamp: s.stamp.clone(), icon, title: title.into(), detail: detail.into(), tone });
+    fn push_row(
+        &mut self,
+        s: &Stamped,
+        icon: RowIcon,
+        title: impl Into<String>,
+        detail: impl Into<String>,
+        tone: u8,
+    ) {
+        self.timeline.push_front(TimelineRow {
+            clock: s.clock.clone(),
+            stamp: s.stamp.clone(),
+            icon,
+            title: title.into(),
+            detail: detail.into(),
+            tone,
+        });
         if self.timeline.len() > 500 {
             self.timeline.pop_back();
         }
@@ -369,7 +428,11 @@ impl Model {
     }
 
     pub fn needs_pump(&self) -> bool {
-        !self.frozen && self.devices.iter().any(|d| d.inspecting || (d.present && d.dirty_since.is_some()))
+        !self.frozen
+            && self
+                .devices
+                .iter()
+                .any(|d| d.inspecting || (d.present && d.dirty_since.is_some()))
     }
 
     pub fn reinspect(&mut self, id: &str) {
@@ -389,7 +452,13 @@ impl Model {
                         d.origin = Origin::Baseline;
                     }
                 }
-                self.push_row(&s, RowIcon::Shield, "Shield armed", format!("{baseline} devices"), 3);
+                self.push_row(
+                    &s,
+                    RowIcon::Shield,
+                    "Shield armed",
+                    format!("{baseline} devices"),
+                    3,
+                );
             }
             Event::Disarmed => {
                 self.armed_clock = None;
@@ -403,21 +472,33 @@ impl Model {
             Event::HookInstalled { ok, err } => {
                 self.hook_ok = *ok;
                 if !ok {
-                    self.push_row(&s, RowIcon::Danger, "Keyboard hook failed", format!("SetWindowsHookEx error {err}"), 2);
+                    self.push_row(
+                        &s,
+                        RowIcon::Danger,
+                        "Keyboard hook failed",
+                        format!("SetWindowsHookEx error {err}"),
+                        2,
+                    );
                 }
             }
             Event::WatchRegistered { ok } => self.watch_ok = *ok,
             Event::SelfTest { ok, elevated_fg } => {
                 self.selftest = Some((*ok, s.clock[..5].to_string(), *elevated_fg));
                 if !ok {
-                    let why = if *elevated_fg { "an elevated window is in front (UIPI hides keys from the hook)" } else { "hook did not see the test key; re-installing" };
+                    let why = if *elevated_fg {
+                        "an elevated window is in front (UIPI hides keys from the hook)"
+                    } else {
+                        "hook did not see the test key; re-installing"
+                    };
                     self.push_row(&s, RowIcon::Warn, "Self-test failed", why, 1);
                 }
             }
             Event::Iface(i) => {
                 let root = i.usb_root.clone();
                 if let Some(root) = root {
-                    let unplugged = !i.arrival && i.class == IfaceClass::UsbDevice && i.instance.eq_ignore_ascii_case(&root);
+                    let unplugged = !i.arrival
+                        && i.class == IfaceClass::UsbDevice
+                        && i.instance.eq_ignore_ascii_case(&root);
                     let up = root.to_uppercase();
                     // Temporary trust ends at unplug, listed or not.
                     if unplugged {
@@ -433,9 +514,18 @@ impl Model {
                     let clock = s.clock[..5].to_string();
                     let exists = self.device(&root).is_some();
                     if i.arrival && !exists {
-                        self.devices.insert(0, DeviceEntry::new(root.clone(), Origin::New, clock.clone(), tick_ms()));
+                        self.devices.insert(
+                            0,
+                            DeviceEntry::new(root.clone(), Origin::New, clock.clone(), tick_ms()),
+                        );
                         self.selected = Some(root.clone());
-                        self.push_row(&s, RowIcon::ArrowIn, "Device connected", format!("{} · {}", vid_pid_of(&root), i.class.label().to_lowercase()), 0);
+                        self.push_row(
+                            &s,
+                            RowIcon::ArrowIn,
+                            "Device connected",
+                            format!("{} · {}", vid_pid_of(&root), i.class.label().to_lowercase()),
+                            0,
+                        );
                     }
                     if let Some(d) = self.device_mut(&root) {
                         if i.arrival {
@@ -454,22 +544,43 @@ impl Model {
                     }
                     if unplugged {
                         self.trusted_session.remove(&up);
-                        self.push_row(&s, RowIcon::ArrowOut, "Device disconnected", vid_pid_of(&root), 0);
+                        self.push_row(
+                            &s,
+                            RowIcon::ArrowOut,
+                            "Device disconnected",
+                            vid_pid_of(&root),
+                            0,
+                        );
                     }
                 }
             }
             Event::Volume { arrival, letters } => {
                 if *arrival {
-                    self.push_row(&s, RowIcon::Volume, format!("Drive {letters}: mounted"), "", 0);
+                    self.push_row(
+                        &s,
+                        RowIcon::Volume,
+                        format!("Drive {letters}: mounted"),
+                        "",
+                        0,
+                    );
                     // Attribute to the most recent new storage device.
-                    if let Some(d) = self.devices.iter_mut().find(|d| d.origin == Origin::New && d.present) {
+                    if let Some(d) = self
+                        .devices
+                        .iter_mut()
+                        .find(|d| d.origin == Origin::New && d.present)
+                    {
                         d.letters = letters.clone();
                         d.dirty_since = Some(tick_ms());
                     }
                 }
             }
             Event::BlockStart { reason, .. } => {
-                self.hold = Some(Hold::new(*reason, s.clock.clone(), s.tick, std::mem::take(&mut self.pending_slipped)));
+                self.hold = Some(Hold::new(
+                    *reason,
+                    s.clock.clone(),
+                    s.tick,
+                    std::mem::take(&mut self.pending_slipped),
+                ));
                 // A routine settle hold gets a row only if something was typed (see BlockEnd).
                 if reason.is_threat() {
                     self.push_row(&s, RowIcon::Lock, "Keyboard held", reason.label(), 2);
@@ -485,7 +596,11 @@ impl Model {
                     }
                 }
             }
-            Event::BlockEnd { keys, threat, released } => {
+            Event::BlockEnd {
+                keys,
+                threat,
+                released,
+            } => {
                 if let Some(mut h) = self.hold.take() {
                     h.ended_clock = Some(s.clock.clone());
                     h.released = *released;
@@ -500,7 +615,17 @@ impl Model {
                             ("Hold ended · machine-speed keys", 2)
                         };
                         // One row; the keys themselves are in LAST HOLD (no toast repeating it).
-                        self.push_row(&s, if tone == 2 { RowIcon::Danger } else { RowIcon::Check }, title, format!("{keys} keys not delivered"), tone);
+                        self.push_row(
+                            &s,
+                            if tone == 2 {
+                                RowIcon::Danger
+                            } else {
+                                RowIcon::Check
+                            },
+                            title,
+                            format!("{keys} keys not delivered"),
+                            tone,
+                        );
                     }
                     self.last_hold = Some(h);
                 }
@@ -515,14 +640,29 @@ impl Model {
                 }
                 // Attribute to held devices (the hook cannot tell keyboards apart).
                 if !k.up {
-                    for d in self.devices.iter_mut().filter(|d| d.held_keyboard && d.present) {
+                    for d in self
+                        .devices
+                        .iter_mut()
+                        .filter(|d| d.held_keyboard && d.present)
+                    {
                         d.keys_while_held += 1;
                     }
                 }
             }
             Event::Burst { rule, ms } => {
-                self.push_row(&s, RowIcon::Danger, "Typing rule fired", format!("{} · {ms} ms", rule.label()), 2);
-                for d in self.devices.iter_mut().filter(|d| d.origin == Origin::New && d.present && d.surfaces.contains(&IfaceClassKey::of(IfaceClass::Keyboard))) {
+                self.push_row(
+                    &s,
+                    RowIcon::Danger,
+                    "Typing rule fired",
+                    format!("{} · {ms} ms", rule.label()),
+                    2,
+                );
+                for d in self.devices.iter_mut().filter(|d| {
+                    d.origin == Origin::New
+                        && d.present
+                        && d.surfaces
+                            .contains(&IfaceClassKey::of(IfaceClass::Keyboard))
+                }) {
                     d.burst = Some((*rule, *ms));
                     d.dirty_since = Some(tick_ms());
                 }
@@ -532,7 +672,13 @@ impl Model {
             Event::Slipped(keys) => {
                 let n = keys.iter().filter(|k| !k.up).count();
                 let text = keymap::to_plain(&keymap::decode(keys));
-                self.push_row(&s, RowIcon::Danger, format!("{n} keys got through first"), text.replace('\n', " "), 2);
+                self.push_row(
+                    &s,
+                    RowIcon::Danger,
+                    format!("{n} keys got through first"),
+                    text.replace('\n', " "),
+                    2,
+                );
                 match self.hold.as_mut() {
                     Some(h) => h.slipped.extend(keys.iter().copied()),
                     // The rule fired before its BlockStart reached us: attach to that hold.
@@ -549,26 +695,70 @@ impl Model {
                     d.held_keyboard = false;
                 }
             }
-            Event::LockWorkstation { why } => self.push_row(&s, RowIcon::Lock, "Workstation locked", *why, 2),
-            Event::Alert { level, class, instance } => {
-                let (tone, icon) = if *level == AlertLevel::Danger { (2, RowIcon::Danger) } else { (1, RowIcon::Warn) };
-                self.push_row(&s, icon, format!("New {}", class.label().to_lowercase()), vid_pid_of(instance), tone);
+            Event::LockWorkstation { why } => {
+                self.push_row(&s, RowIcon::Lock, "Workstation locked", *why, 2)
+            }
+            Event::Alert {
+                level,
+                class,
+                instance,
+            } => {
+                let (tone, icon) = if *level == AlertLevel::Danger {
+                    (2, RowIcon::Danger)
+                } else {
+                    (1, RowIcon::Warn)
+                };
+                self.push_row(
+                    &s,
+                    icon,
+                    format!("New {}", class.label().to_lowercase()),
+                    vid_pid_of(instance),
+                    tone,
+                );
             }
             Event::KeyboardGone { instance } => {
-                self.push_row(&s, RowIcon::ArrowOut, "Unknown keyboard removed", vid_pid_of(instance), 0);
-                if self.hold.as_ref().map(|h| h.reason == BlockReason::NewKeyboard).unwrap_or(false) {
+                self.push_row(
+                    &s,
+                    RowIcon::ArrowOut,
+                    "Unknown keyboard removed",
+                    vid_pid_of(instance),
+                    0,
+                );
+                if self
+                    .hold
+                    .as_ref()
+                    .map(|h| h.reason == BlockReason::NewKeyboard)
+                    .unwrap_or(false)
+                {
                     self.takeover = false;
                 }
             }
             Event::Note(n) => self.notes.push(n.clone()),
-            Event::Enumerated { usb_root: Some(root), .. } => {
+            Event::Enumerated {
+                usb_root: Some(root),
+                ..
+            } => {
                 if self.hidden.contains(&root.to_uppercase()) {
                     return;
                 }
                 if self.device(root).is_none() {
-                    self.devices.insert(0, DeviceEntry::new(root.clone(), Origin::New, s.clock[..5].to_string(), tick_ms()));
+                    self.devices.insert(
+                        0,
+                        DeviceEntry::new(
+                            root.clone(),
+                            Origin::New,
+                            s.clock[..5].to_string(),
+                            tick_ms(),
+                        ),
+                    );
                     self.selected = Some(root.clone());
-                    self.push_row(&s, RowIcon::ArrowIn, "Device connected", vid_pid_of(root), 0);
+                    self.push_row(
+                        &s,
+                        RowIcon::ArrowIn,
+                        "Device connected",
+                        vid_pid_of(root),
+                        0,
+                    );
                 } else if let Some(d) = self.device_mut(root) {
                     d.present = true;
                     d.gone_at = None;
@@ -576,8 +766,16 @@ impl Model {
                 }
             }
             Event::Enumerated { .. } => {}
-            Event::GateResult { action, ok, message } => {
-                let (icon, tone) = if *ok { (RowIcon::Check, 3) } else { (RowIcon::Warn, 1) };
+            Event::GateResult {
+                action,
+                ok,
+                message,
+            } => {
+                let (icon, tone) = if *ok {
+                    (RowIcon::Check, 3)
+                } else {
+                    (RowIcon::Warn, 1)
+                };
                 self.push_row(&s, icon, format!("Gate · {action}"), message.clone(), tone);
                 self.gate_busy = false;
                 if action == "approve" {
@@ -596,14 +794,34 @@ impl Model {
                     d.dirty_since = Some(tick_ms());
                 }
                 self.selected = Some(root.clone());
-                self.push_row(&s, RowIcon::Lock, "Device switched off", format!("untrusted {}", class.label().to_lowercase()), 2);
+                self.push_row(
+                    &s,
+                    RowIcon::Lock,
+                    "Device switched off",
+                    format!("untrusted {}", class.label().to_lowercase()),
+                    2,
+                );
             }
             Event::SwitchedOffEnded { root, allowed } => {
                 if let Some(d) = self.device_mut(root) {
                     d.switched_off = false;
                     d.dirty_since = Some(tick_ms());
                 }
-                self.push_row(&s, if *allowed { RowIcon::Check } else { RowIcon::ArrowOut }, if *allowed { "Device allowed" } else { "Switched-off device unplugged" }, vid_pid_of(root), if *allowed { 3 } else { 0 });
+                self.push_row(
+                    &s,
+                    if *allowed {
+                        RowIcon::Check
+                    } else {
+                        RowIcon::ArrowOut
+                    },
+                    if *allowed {
+                        "Device allowed"
+                    } else {
+                        "Switched-off device unplugged"
+                    },
+                    vid_pid_of(root),
+                    if *allowed { 3 } else { 0 },
+                );
             }
             Event::Capture { root, kind, text } => {
                 if let Some(d) = self.device_mut(root) {
@@ -641,15 +859,31 @@ impl Model {
                     }
                 }
                 if kind == "DONE" || kind == "ERROR" {
-                    let (icon, tone) = if kind == "DONE" { (RowIcon::Check, 3) } else { (RowIcon::Warn, 1) };
+                    let (icon, tone) = if kind == "DONE" {
+                        (RowIcon::Check, 3)
+                    } else {
+                        (RowIcon::Warn, 1)
+                    };
                     self.push_row(&s, icon, "Capture ended", text.clone(), tone);
                 }
             }
             Event::ShortcutPassed { combo } => {
-                self.push_row(&s, RowIcon::Warn, format!("{combo} reached Windows"), "soon after a USB device arrived", 1);
+                self.push_row(
+                    &s,
+                    RowIcon::Warn,
+                    format!("{combo} reached Windows"),
+                    "soon after a USB device arrived",
+                    1,
+                );
             }
             Event::HookLate { count, max_ms } => {
-                self.push_row(&s, RowIcon::Danger, "Keyboard hook ran late", format!("{count} keys, up to {max_ms} ms late"), 2);
+                self.push_row(
+                    &s,
+                    RowIcon::Danger,
+                    "Keyboard hook ran late",
+                    format!("{count} keys, up to {max_ms} ms late"),
+                    2,
+                );
             }
             Event::CodeExhausted => {}
             Event::RunSelfTest | Event::ShowWindow | Event::Tray(_) | Event::Quit => {}

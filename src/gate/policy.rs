@@ -12,7 +12,9 @@
 
 use std::collections::BTreeSet;
 
-use super::{BACKUP_KEY, DENY_CLASSES, DENY_DEVICE_IDS, GATE_KEY, Mode, ONCE_KEY, RESTRICTIONS, reg};
+use super::{
+    BACKUP_KEY, DENY_CLASSES, DENY_DEVICE_IDS, GATE_KEY, Mode, ONCE_KEY, RESTRICTIONS, reg,
+};
 use crate::device::cfg;
 
 pub const ALLOW_IDS: &str = "AllowInstanceIDs";
@@ -34,8 +36,17 @@ const DENY_EXTRA: &[&str] = &[r"USB\MS_COMP_RNDIS", r"USB\MS_COMP_MTP"];
 
 /// Removed from the denies in keyboard-friendly mode (new keyboards/mice are then the
 /// Keyboard Shield's job: held until their code is typed). Lockout-proof for desktops.
-const HID_DENIES: &[&str] = &[r"USB\COMPOSITE", r"USB\Class_03", "HID_DEVICE_SYSTEM_KEYBOARD", "HID_DEVICE_SYSTEM_MOUSE"];
-const HID_CLASSES: &[&str] = &["{745a17a0-74d3-11d0-b6fe-00a0c90f57da}", "{4d36e96b-e325-11ce-bfc1-08002be10318}", "{4d36e96f-e325-11ce-bfc1-08002be10318}"];
+const HID_DENIES: &[&str] = &[
+    r"USB\COMPOSITE",
+    r"USB\Class_03",
+    "HID_DEVICE_SYSTEM_KEYBOARD",
+    "HID_DEVICE_SYSTEM_MOUSE",
+];
+const HID_CLASSES: &[&str] = &[
+    "{745a17a0-74d3-11d0-b6fe-00a0c90f57da}",
+    "{4d36e96b-e325-11ce-bfc1-08002be10318}",
+    "{4d36e96f-e325-11ce-bfc1-08002be10318}",
+];
 
 pub type Log<'a> = &'a mut dyn FnMut(&str);
 
@@ -67,7 +78,10 @@ impl Phase {
 }
 
 pub fn phase() -> Phase {
-    match reg::open(GATE_KEY, false).and_then(|k| k.sz("State")).as_deref() {
+    match reg::open(GATE_KEY, false)
+        .and_then(|k| k.sz("State"))
+        .as_deref()
+    {
         Some("Enabling") => Phase::Enabling,
         Some("On") => Phase::On,
         Some("NotEnforced") => Phase::NotEnforced,
@@ -78,7 +92,8 @@ pub fn phase() -> Phase {
 
 fn set_phase(p: Phase) -> Result<(), String> {
     let k = reg::create(GATE_KEY).map_err(|e| format!("gate key: error {e}"))?;
-    k.set_sz("State", p.name()).map_err(|e| format!("state: error {e}"))?;
+    k.set_sz("State", p.name())
+        .map_err(|e| format!("state: error {e}"))?;
     k.flush();
     Ok(())
 }
@@ -111,14 +126,24 @@ pub fn policy_hash() -> String {
 
 /// On: the live policy still matches what we last wrote.
 pub fn integrity() -> Result<(), String> {
-    let want = reg::open(GATE_KEY, false).and_then(|k| k.sz("PolicyHash")).unwrap_or_default();
+    let want = reg::open(GATE_KEY, false)
+        .and_then(|k| k.sz("PolicyHash"))
+        .unwrap_or_default();
     let k = reg::open(RESTRICTIONS, false).ok_or("the policy key is missing")?;
-    for flag in ["AllowDenyLayered", ALLOW_IDS, DENY_IDS, DENY_CLS, "DenyRemovableDevices"] {
+    for flag in [
+        "AllowDenyLayered",
+        ALLOW_IDS,
+        DENY_IDS,
+        DENY_CLS,
+        "DenyRemovableDevices",
+    ] {
         if k.dword(flag) != Some(1) {
             return Err(format!("{flag} is not set"));
         }
     }
-    if reg::read_list(&list_path(DENY_IDS)).is_empty() || reg::read_list(&list_path(ALLOW_IDS)).is_empty() {
+    if reg::read_list(&list_path(DENY_IDS)).is_empty()
+        || reg::read_list(&list_path(ALLOW_IDS)).is_empty()
+    {
         return Err("a policy list is empty".into());
     }
     if !want.is_empty() && policy_hash() != want {
@@ -141,10 +166,13 @@ pub(crate) fn record_self_test(result: &Result<String, String>) {
         return;
     }
     let ts = crate::win::local_timestamp();
-    gate_set("SelfTest", &match result {
-        Ok(_) => format!("PASS {ts}"),
-        Err(e) => format!("FAIL {ts}: {e}"),
-    });
+    gate_set(
+        "SelfTest",
+        &match result {
+            Ok(_) => format!("PASS {ts}"),
+            Err(e) => format!("FAIL {ts}: {e}"),
+        },
+    );
 }
 
 // ------------------------------------------------------------------ plan
@@ -193,7 +221,10 @@ fn is_usb_device_root(id_upper: &str) -> bool {
 /// The kept instance IDs plus every phantom whose stored parent chain leads to one of them.
 fn with_children(keep: &BTreeSet<String>, phantoms: &[String]) -> BTreeSet<String> {
     let mut out: BTreeSet<String> = keep.iter().map(|k| k.to_uppercase()).collect();
-    let links: Vec<(String, Option<String>)> = phantoms.iter().map(|p| (p.to_uppercase(), stored_parent(p))).collect();
+    let links: Vec<(String, Option<String>)> = phantoms
+        .iter()
+        .map(|p| (p.to_uppercase(), stored_parent(p)))
+        .collect();
     loop {
         let before = out.len();
         for (id, parent) in &links {
@@ -237,29 +268,47 @@ pub fn plan(hid_friendly: bool) -> Plan {
         }
     }
     let mut deny_ids: BTreeSet<String> = reg::read_list(&list_path(DENY_IDS)).into_iter().collect();
-    deny_ids.extend(DENY_DEVICE_IDS.iter().chain(DENY_EXTRA).map(|s| s.to_string()));
-    let mut deny_classes: BTreeSet<String> = reg::read_list(&list_path(DENY_CLS)).into_iter().collect();
+    deny_ids.extend(
+        DENY_DEVICE_IDS
+            .iter()
+            .chain(DENY_EXTRA)
+            .map(|s| s.to_string()),
+    );
+    let mut deny_classes: BTreeSet<String> =
+        reg::read_list(&list_path(DENY_CLS)).into_iter().collect();
     deny_classes.extend(DENY_CLASSES.iter().map(|s| s.to_string()));
     if hid_friendly {
         deny_ids.retain(|d| !HID_DENIES.iter().any(|h| h.eq_ignore_ascii_case(d)));
         deny_classes.retain(|d| !HID_CLASSES.iter().any(|h| h.eq_ignore_ascii_case(d)));
     }
-    let mut allow_classes: BTreeSet<String> = reg::read_list(&list_path(ALLOW_CLS)).into_iter().collect();
+    let mut allow_classes: BTreeSet<String> =
+        reg::read_list(&list_path(ALLOW_CLS)).into_iter().collect();
     allow_classes.extend(ALLOW_CLASSES.iter().map(|s| s.to_string()));
 
-    let mut phantoms: Vec<String> = cfg::all_device_ids().into_iter().filter(|id| usb_related(id) && !present_upper.contains(&id.to_uppercase())).collect();
+    let mut phantoms: Vec<String> = cfg::all_device_ids()
+        .into_iter()
+        .filter(|id| usb_related(id) && !present_upper.contains(&id.to_uppercase()))
+        .collect();
     phantoms.sort_by_key(|id| uninstall_rank(id));
 
     let mut foreign = Vec::new();
     if let Some(k) = reg::open(RESTRICTIONS, false) {
         if phase() == Phase::Off {
             for v in ["AllowDeviceIDs", ALLOW_CLS, "AllowDeviceInstanceIDs"] {
-                let extra: Vec<String> = reg::read_list(&list_path(v)).into_iter().filter(|x| !ALLOW_CLASSES.iter().any(|a| a.eq_ignore_ascii_case(x))).collect();
+                let extra: Vec<String> = reg::read_list(&list_path(v))
+                    .into_iter()
+                    .filter(|x| !ALLOW_CLASSES.iter().any(|a| a.eq_ignore_ascii_case(x)))
+                    .collect();
                 if k.dword(v) == Some(1) && !extra.is_empty() {
                     foreign.push(format!("{v}: {}", extra.join(", ")));
                 }
             }
-            for v in ["DenyUnspecified", "AllowAdminInstall", "DenyDeviceIDsRetroactive", "DenyDeviceClassesRetroactive"] {
+            for v in [
+                "DenyUnspecified",
+                "AllowAdminInstall",
+                "DenyDeviceIDsRetroactive",
+                "DenyDeviceClassesRetroactive",
+            ] {
                 if k.dword(v) == Some(1) {
                     foreign.push(format!("{v}=1"));
                 }
@@ -283,8 +332,14 @@ pub fn plan(hid_friendly: bool) -> Plan {
 fn run_hidden(exe: &str, args: &[&str]) -> Option<String> {
     use std::os::windows::process::CommandExt;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    let out = std::process::Command::new(super::system32().join(exe)).args(args).creation_flags(CREATE_NO_WINDOW).output().ok()?;
-    out.status.success().then(|| String::from_utf8_lossy(&out.stdout).to_string())
+    let out = std::process::Command::new(super::system32().join(exe))
+        .args(args)
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+        .ok()?;
+    out.status
+        .success()
+        .then(|| String::from_utf8_lossy(&out.stdout).to_string())
 }
 
 const SYNC_TASK: &str = r"\Microsoft\Windows\Plug and Play\Device Install Group Policy";
@@ -297,11 +352,23 @@ const SYNC_TASK: &str = r"\Microsoft\Windows\Plug and Play\Device Install Group 
 /// applies them.)
 pub fn sync(log: Log) {
     let started = run_hidden("schtasks.exe", &["/run", "/tn", SYNC_TASK]).is_some();
-    log(&format!("policy sync task: {}", if started { "started" } else { "FAILED to start" }));
+    log(&format!(
+        "policy sync task: {}",
+        if started {
+            "started"
+        } else {
+            "FAILED to start"
+        }
+    ));
     let t0 = crate::win::tick_ms();
     std::thread::sleep(std::time::Duration::from_millis(150));
     while crate::win::tick_ms() - t0 < 30_000 {
-        let running = run_hidden("schtasks.exe", &["/query", "/tn", SYNC_TASK, "/fo", "csv", "/nh"]).map(|o| o.contains("\"Running\"")).unwrap_or(false);
+        let running = run_hidden(
+            "schtasks.exe",
+            &["/query", "/tn", SYNC_TASK, "/fo", "csv", "/nh"],
+        )
+        .map(|o| o.contains("\"Running\""))
+        .unwrap_or(false);
         if !running {
             break;
         }
@@ -309,22 +376,31 @@ pub fn sync(log: Log) {
     }
 }
 
-
 // ------------------------------------------------------------------ write / restore
 
 fn write_policy(p: &Plan) -> Result<(), String> {
     let k = reg::create(RESTRICTIONS).map_err(|e| format!("create policy key: error {e}"))?;
     // Lists first, then flags; the allow list is in force before any deny is.
-    reg::write_list(&list_path(ALLOW_IDS), &p.allow).map_err(|e| format!("allow list: error {e}"))?;
-    reg::write_list(&list_path(ALLOW_CLS), &p.allow_classes).map_err(|e| format!("allow classes: error {e}"))?;
-    reg::write_list(&list_path(DENY_IDS), &p.deny_ids).map_err(|e| format!("deny ids: error {e}"))?;
-    reg::write_list(&list_path(DENY_CLS), &p.deny_classes).map_err(|e| format!("deny classes: error {e}"))?;
-    k.set_dword("AllowDenyLayered", 1).map_err(|e| format!("layered: error {e}"))?;
-    k.set_dword(ALLOW_IDS, 1).map_err(|e| format!("allow flag: error {e}"))?;
-    k.set_dword(ALLOW_CLS, 1).map_err(|e| format!("allow classes flag: error {e}"))?;
-    k.set_dword(DENY_IDS, 1).map_err(|e| format!("deny ids flag: error {e}"))?;
-    k.set_dword(DENY_CLS, 1).map_err(|e| format!("deny classes flag: error {e}"))?;
-    k.set_dword("DenyRemovableDevices", 1).map_err(|e| format!("removable: error {e}"))?;
+    reg::write_list(&list_path(ALLOW_IDS), &p.allow)
+        .map_err(|e| format!("allow list: error {e}"))?;
+    reg::write_list(&list_path(ALLOW_CLS), &p.allow_classes)
+        .map_err(|e| format!("allow classes: error {e}"))?;
+    reg::write_list(&list_path(DENY_IDS), &p.deny_ids)
+        .map_err(|e| format!("deny ids: error {e}"))?;
+    reg::write_list(&list_path(DENY_CLS), &p.deny_classes)
+        .map_err(|e| format!("deny classes: error {e}"))?;
+    k.set_dword("AllowDenyLayered", 1)
+        .map_err(|e| format!("layered: error {e}"))?;
+    k.set_dword(ALLOW_IDS, 1)
+        .map_err(|e| format!("allow flag: error {e}"))?;
+    k.set_dword(ALLOW_CLS, 1)
+        .map_err(|e| format!("allow classes flag: error {e}"))?;
+    k.set_dword(DENY_IDS, 1)
+        .map_err(|e| format!("deny ids flag: error {e}"))?;
+    k.set_dword(DENY_CLS, 1)
+        .map_err(|e| format!("deny classes flag: error {e}"))?;
+    k.set_dword("DenyRemovableDevices", 1)
+        .map_err(|e| format!("removable: error {e}"))?;
     // Never retroactive: an installed device is never yanked.
     k.delete_value("DenyDeviceIDsRetroactive");
     k.delete_value("DenyDeviceClassesRetroactive");
@@ -347,15 +423,21 @@ pub fn restore_verified(log: Log) -> Result<(), String> {
         k.flush();
     }
     if !reg::delete_tree(RESTRICTIONS) || reg::exists(RESTRICTIONS) {
-        return Err("could not remove the gate policy; state left at Disabling (retry disable)".into());
+        return Err(
+            "could not remove the gate policy; state left at Disabling (retry disable)".into(),
+        );
     }
     let backup = format!(r"{BACKUP_KEY}\Restrictions");
     let had_backup = reg::open(GATE_KEY, false).and_then(|k| k.dword("BackupPresent")) == Some(1);
     if had_backup {
-        reg::copy_tree(&backup, RESTRICTIONS).map_err(|e| format!("restore backup: error {e}; backup kept"))?;
+        reg::copy_tree(&backup, RESTRICTIONS)
+            .map_err(|e| format!("restore backup: error {e}; backup kept"))?;
         reg::flush_path(RESTRICTIONS);
         if reg::snapshot(&backup) != reg::snapshot(RESTRICTIONS) {
-            return Err("restored policy does not match the backup; backup kept, state left at Disabling".into());
+            return Err(
+                "restored policy does not match the backup; backup kept, state left at Disabling"
+                    .into(),
+            );
         }
         log("restored the device-install policy that existed before (verified)");
     }
@@ -400,15 +482,23 @@ pub fn enable(o: &EnableOptions, log: Log) -> Result<String, String> {
     }
     let p = plan(o.hid_friendly);
     if !p.foreign.is_empty() && !o.consent_foreign {
-        return Err(format!("another tool set device-install policy that would weaken the gate: {}. Enable again with consent to keep it.", p.foreign.join("; ")));
+        return Err(format!(
+            "another tool set device-install policy that would weaken the gate: {}. Enable again with consent to keep it.",
+            p.foreign.join("; ")
+        ));
     }
-    log(&format!("snapshot: {} devices with drivers allowlisted; {} remembered USB devices to forget", p.allow.len(), p.phantoms.len()));
+    log(&format!(
+        "snapshot: {} devices with drivers allowlisted; {} remembered USB devices to forget",
+        p.allow.len(),
+        p.phantoms.len()
+    ));
 
     // Backup, written once, before anything changes.
     reg::delete_tree(BACKUP_KEY);
     let g = reg::create(GATE_KEY).map_err(|e| format!("gate key: error {e}"))?;
     if p.existing_policy {
-        reg::copy_tree(RESTRICTIONS, &format!(r"{BACKUP_KEY}\Restrictions")).map_err(|e| format!("backup existing policy: error {e}"))?;
+        reg::copy_tree(RESTRICTIONS, &format!(r"{BACKUP_KEY}\Restrictions"))
+            .map_err(|e| format!("backup existing policy: error {e}"))?;
         let _ = g.set_dword("BackupPresent", 1);
         log("backed up the existing device-install policy");
     } else {
@@ -432,12 +522,18 @@ pub fn enable(o: &EnableOptions, log: Log) -> Result<String, String> {
                 continue;
             }
             if let Some(dn) = cfg::locate(id, true) {
-                if cfg::locate(id, false).is_none() && unsafe { windows_sys::Win32::Devices::DeviceAndDriverInstallation::CM_Uninstall_DevNode(dn, 0) } == 0 {
+                if cfg::locate(id, false).is_none()
+                    && unsafe {
+                        windows_sys::Win32::Devices::DeviceAndDriverInstallation::CM_Uninstall_DevNode(dn, 0)
+                    } == 0
+                {
                     forgot += 1;
                 }
             }
         }
-        log(&format!("forgot {forgot} remembered USB devices (they are checked again next time they are plugged in)"));
+        log(&format!(
+            "forgot {forgot} remembered USB devices (they are checked again next time they are plugged in)"
+        ));
         sync(log);
         super::selftest::run(log)
     })();
@@ -472,8 +568,14 @@ pub fn orphaned_ours() -> bool {
     if reg::exists(GATE_KEY) || !reg::exists(RESTRICTIONS) {
         return false;
     }
-    let deny: BTreeSet<String> = reg::read_list(&list_path(DENY_IDS)).into_iter().map(|s| s.to_uppercase()).collect();
-    super::DENY_DEVICE_IDS.iter().all(|d| deny.contains(&d.to_uppercase())) && DENY_EXTRA.iter().all(|d| deny.contains(&d.to_uppercase()))
+    let deny: BTreeSet<String> = reg::read_list(&list_path(DENY_IDS))
+        .into_iter()
+        .map(|s| s.to_uppercase())
+        .collect();
+    super::DENY_DEVICE_IDS
+        .iter()
+        .all(|d| deny.contains(&d.to_uppercase()))
+        && DENY_EXTRA.iter().all(|d| deny.contains(&d.to_uppercase()))
 }
 
 /// Removes an orphaned gate policy (see `orphaned_ours`). Its backup was lost with the
@@ -512,13 +614,15 @@ pub fn disable(log: Log) -> Result<(), String> {
 // ------------------------------------------------------------------ approvals (reworked in step 4)
 
 pub fn add_allows(ids: &[String]) -> Result<usize, String> {
-    let n = reg::append_list(&list_path(ALLOW_IDS), ids).map_err(|e| format!("allow list: error {e}"))?;
+    let n = reg::append_list(&list_path(ALLOW_IDS), ids)
+        .map_err(|e| format!("allow list: error {e}"))?;
     record_hash();
     Ok(n)
 }
 
 pub fn remove_allows(ids: &[String]) -> Result<(), String> {
-    reg::remove_from_list(&list_path(ALLOW_IDS), ids).map_err(|e| format!("allow list: error {e}"))?;
+    reg::remove_from_list(&list_path(ALLOW_IDS), ids)
+        .map_err(|e| format!("allow list: error {e}"))?;
     record_hash();
     Ok(())
 }
@@ -543,15 +647,26 @@ enum Func {
 }
 
 fn func(dn: u32, id: &str) -> Func {
-    use windows_sys::Win32::Devices::Properties::{DEVPKEY_Device_CompatibleIds, DEVPKEY_Device_HardwareIds};
+    use windows_sys::Win32::Devices::Properties::{
+        DEVPKEY_Device_CompatibleIds, DEVPKEY_Device_HardwareIds,
+    };
     let u = id.to_uppercase();
-    if u.starts_with("USBSTOR\\") || u.starts_with("UASPSTOR\\") || u.starts_with("SCSI\\") || u.starts_with("STORAGE\\") || u.starts_with("SWD\\WPDBUSENUM\\") {
+    if u.starts_with("USBSTOR\\")
+        || u.starts_with("UASPSTOR\\")
+        || u.starts_with("SCSI\\")
+        || u.starts_with("STORAGE\\")
+        || u.starts_with("SWD\\WPDBUSENUM\\")
+    {
         return Func::Storage;
     }
     if u.starts_with("HID\\") {
         return Func::Hid;
     }
-    let ids: Vec<String> = cfg::prop_list(dn, &DEVPKEY_Device_CompatibleIds).into_iter().chain(cfg::prop_list(dn, &DEVPKEY_Device_HardwareIds)).map(|s| s.to_uppercase()).collect();
+    let ids: Vec<String> = cfg::prop_list(dn, &DEVPKEY_Device_CompatibleIds)
+        .into_iter()
+        .chain(cfg::prop_list(dn, &DEVPKEY_Device_HardwareIds))
+        .map(|s| s.to_uppercase())
+        .collect();
     if ids.iter().any(|s| s == "USB\\COMPOSITE") {
         Func::Composite
     } else if ids.iter().any(|s| s.starts_with("USB\\CLASS_08")) {
@@ -595,7 +710,11 @@ fn subtree(dn: u32, out: &mut Vec<(u32, String)>) {
 /// no function of its own and the devices behind it are gated one by one).
 pub fn validate_root(instance: &str) -> Result<u32, String> {
     let u = instance.to_uppercase();
-    if !super::safe_instance_id(instance) || !u.starts_with("USB\\") || u.contains("&MI_") || u.starts_with("USB\\ROOT_HUB") {
+    if !super::safe_instance_id(instance)
+        || !u.starts_with("USB\\")
+        || u.contains("&MI_")
+        || u.starts_with("USB\\ROOT_HUB")
+    {
         return Err("not a USB device instance".into());
     }
     let dn = cfg::locate(instance, false).ok_or("device is not present")?;
@@ -638,18 +757,34 @@ pub fn approve(instance: &str, mode: Mode, persist: bool, log: Log) -> Result<Ve
     }
     gate_set(
         "LastResult",
-        &format!("{} {} · {} allowed, {} not working{}", crate::win::local_timestamp(), instance, seen.len() - failed.len(), failed.len(), if failed.is_empty() { String::new() } else { format!(" ({})", failed.join(", ")) }),
+        &format!(
+            "{} {} · {} allowed, {} not working{}",
+            crate::win::local_timestamp(),
+            instance,
+            seen.len() - failed.len(),
+            failed.len(),
+            if failed.is_empty() {
+                String::new()
+            } else {
+                format!(" ({})", failed.join(", "))
+            }
+        ),
     );
     if !persist {
         let k = reg::create(ONCE_KEY).map_err(|e| format!("once key: error {e}"))?;
         let mut all = k.multi(instance);
         all.extend(added.iter().cloned());
-        k.set_multi(instance, &all).map_err(|e| format!("once record: error {e}"))?;
+        k.set_multi(instance, &all)
+            .map_err(|e| format!("once record: error {e}"))?;
         k.flush();
         log("one-time approval: revoked when unplugged");
     }
     if !failed.is_empty() {
-        return Err(format!("{} of {} parts did not start; see the gate log", failed.len(), seen.len()));
+        return Err(format!(
+            "{} of {} parts did not start; see the gate log",
+            failed.len(),
+            seen.len()
+        ));
     }
     Ok(added)
 }
@@ -665,7 +800,9 @@ fn approve_inner(instance: &str, mode: Mode, log: Log) -> Result<Approved, Strin
     let mut added: Vec<String> = Vec::new();
     let mut seen: BTreeSet<String> = BTreeSet::new();
     for round in 0..8 {
-        let Some(root) = cfg::locate(instance, false) else { break };
+        let Some(root) = cfg::locate(instance, false) else {
+            break;
+        };
         let mut nodes = Vec::new();
         subtree(root, &mut nodes);
         let todo: Vec<(u32, String)> = nodes
@@ -673,14 +810,18 @@ fn approve_inner(instance: &str, mode: Mode, log: Log) -> Result<Approved, Strin
             .filter(|(dn, id)| blocked(*dn) && !seen.contains(&id.to_uppercase()))
             .filter(|(dn, id)| {
                 let f = func(*dn, id);
-                (id.eq_ignore_ascii_case(instance) && (f == Func::Composite || mode == Mode::Full)) || permitted(f, mode)
+                (id.eq_ignore_ascii_case(instance) && (f == Func::Composite || mode == Mode::Full))
+                    || permitted(f, mode)
             })
             .collect();
         if todo.is_empty() {
             break;
         }
         let ids: Vec<String> = todo.iter().map(|(_, id)| id.clone()).collect();
-        let before: BTreeSet<String> = reg::read_list(&list_path(ALLOW_IDS)).into_iter().map(|s| s.to_uppercase()).collect();
+        let before: BTreeSet<String> = reg::read_list(&list_path(ALLOW_IDS))
+            .into_iter()
+            .map(|s| s.to_uppercase())
+            .collect();
         add_allows(&ids)?;
         for id in &ids {
             seen.insert(id.to_uppercase());
@@ -691,7 +832,12 @@ fn approve_inner(instance: &str, mode: Mode, log: Log) -> Result<Approved, Strin
         }
         sync(log);
         for (dn, _) in &todo {
-            unsafe { CM_Reenumerate_DevNode(*dn, CM_REENUMERATE_SYNCHRONOUS | CM_REENUMERATE_RETRY_INSTALLATION) };
+            unsafe {
+                CM_Reenumerate_DevNode(
+                    *dn,
+                    CM_REENUMERATE_SYNCHRONOUS | CM_REENUMERATE_RETRY_INSTALLATION,
+                )
+            };
         }
         std::thread::sleep(std::time::Duration::from_millis(1500));
     }
@@ -706,7 +852,10 @@ fn approve_inner(instance: &str, mode: Mode, log: Log) -> Result<Approved, Strin
             .iter()
             .filter(|id| {
                 let ok_driver = super::selftest::driver_installed(id);
-                let started = cfg::locate(id, false).and_then(cfg::status).map(|(st, _)| st & DN_STARTED != 0 && st & DN_HAS_PROBLEM == 0).unwrap_or(false);
+                let started = cfg::locate(id, false)
+                    .and_then(cfg::status)
+                    .map(|(st, _)| st & DN_STARTED != 0 && st & DN_HAS_PROBLEM == 0)
+                    .unwrap_or(false);
                 // A node that vanished (e.g. re-enumerated under a new parent) is not a failure.
                 cfg::locate(id, true).is_some() && !(ok_driver && started)
             })
@@ -736,7 +885,9 @@ fn approve_inner(instance: &str, mode: Mode, log: Log) -> Result<Approved, Strin
 /// nodes, so the next plug is checked again (policy never re-checks an installed device).
 pub fn revoke_once(root: &str, log: Log) {
     use windows_sys::Win32::Devices::DeviceAndDriverInstallation::CM_Uninstall_DevNode;
-    let Some(k) = reg::open(ONCE_KEY, true) else { return };
+    let Some(k) = reg::open(ONCE_KEY, true) else {
+        return;
+    };
     let mut ids = k.multi(root);
     let _ = remove_allows(&ids);
     ids.sort_by_key(|id| uninstall_rank(id));
@@ -774,12 +925,16 @@ const WP_ABSENT: u32 = 0xFFFF_FFFF;
 fn write_protect_new_disks(log: Log) -> Result<(), String> {
     let gate = reg::create(super::GATE_KEY).map_err(|e| format!("gate key: error {e}"))?;
     if gate.dword("WriteProtectPrev").is_none() {
-        let prev = reg::open(STORAGE_POLICIES, false).and_then(|k| k.dword("WriteProtect")).unwrap_or(WP_ABSENT);
-        gate.set_dword("WriteProtectPrev", prev).map_err(|e| format!("write-protect record: error {e}"))?;
+        let prev = reg::open(STORAGE_POLICIES, false)
+            .and_then(|k| k.dword("WriteProtect"))
+            .unwrap_or(WP_ABSENT);
+        gate.set_dword("WriteProtectPrev", prev)
+            .map_err(|e| format!("write-protect record: error {e}"))?;
         gate.flush();
     }
     let k = reg::create(STORAGE_POLICIES).map_err(|e| format!("storage policy: error {e}"))?;
-    k.set_dword("WriteProtect", 1).map_err(|e| format!("write-protect: error {e}"))?;
+    k.set_dword("WriteProtect", 1)
+        .map_err(|e| format!("write-protect: error {e}"))?;
     k.flush();
     log("USB disks that start now are write-protected until this approval finishes");
     Ok(())
@@ -787,8 +942,12 @@ fn write_protect_new_disks(log: Log) -> Result<(), String> {
 
 /// Puts StorageDevicePolicies\WriteProtect back to what it was (no-op when nothing recorded).
 fn restore_write_protect(log: Log) {
-    let Some(gate) = reg::open(super::GATE_KEY, true) else { return };
-    let Some(prev) = gate.dword("WriteProtectPrev") else { return };
+    let Some(gate) = reg::open(super::GATE_KEY, true) else {
+        return;
+    };
+    let Some(prev) = gate.dword("WriteProtectPrev") else {
+        return;
+    };
     if let Ok(k) = reg::create(STORAGE_POLICIES) {
         if prev == WP_ABSENT {
             k.delete_value("WriteProtect");
@@ -805,8 +964,18 @@ fn restore_write_protect(log: Log) {
 /// Disk interfaces of the allowed nodes, and how many disk nodes there are.
 fn disk_paths(nodes: &[String]) -> (Vec<(String, String)>, usize) {
     use windows_sys::Win32::System::Ioctl::GUID_DEVINTERFACE_DISK;
-    let disk_nodes = nodes.iter().filter(|id| id.to_uppercase().contains("\\DISK&")).count();
-    let paths = nodes.iter().flat_map(|id| cfg::interfaces_of(&GUID_DEVINTERFACE_DISK, id).into_iter().map(move |p| (id.clone(), p))).collect();
+    let disk_nodes = nodes
+        .iter()
+        .filter(|id| id.to_uppercase().contains("\\DISK&"))
+        .count();
+    let paths = nodes
+        .iter()
+        .flat_map(|id| {
+            cfg::interfaces_of(&GUID_DEVINTERFACE_DISK, id)
+                .into_iter()
+                .map(move |p| (id.clone(), p))
+        })
+        .collect();
     (paths, disk_nodes)
 }
 
@@ -838,20 +1007,29 @@ fn set_disks_read_only(nodes: &[String], log: Log) -> Result<(), String> {
             break paths;
         }
         if crate::win::tick_ms() - t0 > 10_000 {
-            return Err(format!("{} of {} disks appeared", paths.len(), disk_nodes.max(1)));
+            return Err(format!(
+                "{} of {} disks appeared",
+                paths.len(),
+                disk_nodes.max(1)
+            ));
         }
         std::thread::sleep(std::time::Duration::from_millis(300));
     };
     for (id, path) in &disks {
-        let h = crate::win::open_device_access(path, GENERIC_READ | GENERIC_WRITE).ok_or_else(|| format!("could not open {path}"))?;
+        let h = crate::win::open_device_access(path, GENERIC_READ | GENERIC_WRITE)
+            .ok_or_else(|| format!("could not open {path}"))?;
         // SET_DISK_ATTRIBUTES: Version=40, Persist=0 (until unplugged), READ_ONLY bit.
         let mut a = [0u8; 40];
         a[0..4].copy_from_slice(&40u32.to_le_bytes());
         a[8..16].copy_from_slice(&2u64.to_le_bytes());
         a[16..24].copy_from_slice(&2u64.to_le_bytes());
-        crate::win::ioctl(&h, IOCTL_DISK_SET_DISK_ATTRIBUTES, &a, &mut []).map_err(|e| format!("could not set {path} read-only (error {e})"))?;
+        crate::win::ioctl(&h, IOCTL_DISK_SET_DISK_ATTRIBUTES, &a, &mut [])
+            .map_err(|e| format!("could not set {path} read-only (error {e})"))?;
         for v in crate::device::storage::read_disk(id, path).volumes {
-            if let Some(vh) = crate::win::open_device_access(v.guid_path.trim_end_matches('\\'), GENERIC_READ | GENERIC_WRITE) {
+            if let Some(vh) = crate::win::open_device_access(
+                v.guid_path.trim_end_matches('\\'),
+                GENERIC_READ | GENERIC_WRITE,
+            ) {
                 let _ = crate::win::ioctl(&vh, FSCTL_DISMOUNT_VOLUME, &[], &mut []);
             }
         }
@@ -876,8 +1054,14 @@ fn verify_read_only(nodes: &[String]) -> Result<(), String> {
 
 /// One-time roots whose device is no longer present.
 pub fn unplugged_once() -> Vec<String> {
-    let Some(k) = reg::open(ONCE_KEY, false) else { return Vec::new() };
-    k.values().into_iter().map(|(n, _)| n).filter(|n| cfg::locate(n, false).is_none()).collect()
+    let Some(k) = reg::open(ONCE_KEY, false) else {
+        return Vec::new();
+    };
+    k.values()
+        .into_iter()
+        .map(|(n, _)| n)
+        .filter(|n| cfg::locate(n, false).is_none())
+        .collect()
 }
 
 #[cfg(test)]
@@ -895,9 +1079,15 @@ mod root_tests {
     #[test]
     fn device_root_ignores_the_device_chosen_serial() {
         assert!(super::is_usb_device_root(r"USB\VID_1234&PID_5678\X&MI_00"));
-        assert!(super::is_usb_device_root(r"USB\VID_046D&PID_C529\5&274D72C6&0&1"));
-        assert!(!super::is_usb_device_root(r"USB\VID_046D&PID_C08B&MI_00\7&D1BA0A2&0&0000"));
-        assert!(!super::is_usb_device_root(r"HID\VID_046D&PID_C529&COL01\6&354EE8A6&3&0000"));
+        assert!(super::is_usb_device_root(
+            r"USB\VID_046D&PID_C529\5&274D72C6&0&1"
+        ));
+        assert!(!super::is_usb_device_root(
+            r"USB\VID_046D&PID_C08B&MI_00\7&D1BA0A2&0&0000"
+        ));
+        assert!(!super::is_usb_device_root(
+            r"HID\VID_046D&PID_C529&COL01\6&354EE8A6&3&0000"
+        ));
     }
 }
 
@@ -909,15 +1099,31 @@ mod keep_tests {
     #[ignore]
     fn children_follow_stored_parent() {
         let ids = crate::device::cfg::all_device_ids();
-        let (child, parent) = ids.iter().find_map(|i| super::stored_parent(i).filter(|p| !p.starts_with("HTREE")).map(|p| (i.to_uppercase(), p))).expect("a device with a stored parent");
+        let (child, parent) = ids
+            .iter()
+            .find_map(|i| {
+                super::stored_parent(i)
+                    .filter(|p| !p.starts_with("HTREE"))
+                    .map(|p| (i.to_uppercase(), p))
+            })
+            .expect("a device with a stored parent");
         let keep: std::collections::BTreeSet<String> = [parent.clone()].into_iter().collect();
         let got = super::with_children(&keep, &ids);
         assert!(got.contains(&child), "{child} not kept under {parent}");
         let none = super::with_children(&std::collections::BTreeSet::new(), &ids);
         assert!(none.is_empty());
         // A kept hub never brings the devices behind it along.
-        let hubs: std::collections::BTreeSet<String> = ids.iter().filter(|i| i.to_uppercase().contains("ROOT_HUB")).map(|i| i.to_uppercase()).collect();
+        let hubs: std::collections::BTreeSet<String> = ids
+            .iter()
+            .filter(|i| i.to_uppercase().contains("ROOT_HUB"))
+            .map(|i| i.to_uppercase())
+            .collect();
         let behind = super::with_children(&hubs, &ids);
-        assert!(behind.iter().all(|i| hubs.contains(i) || !super::is_usb_device_root(i)), "{behind:?}");
+        assert!(
+            behind
+                .iter()
+                .all(|i| hubs.contains(i) || !super::is_usb_device_root(i)),
+            "{behind:?}"
+        );
     }
 }

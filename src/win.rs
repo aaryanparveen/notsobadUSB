@@ -40,13 +40,18 @@ pub fn sanitize(s: &str) -> String {
 
 /// Null-terminated UTF-16 copy of `s`.
 pub fn wide(s: &str) -> Vec<u16> {
-    std::ffi::OsStr::new(s).encode_wide().chain(Some(0)).collect()
+    std::ffi::OsStr::new(s)
+        .encode_wide()
+        .chain(Some(0))
+        .collect()
 }
 
 /// String from a UTF-16 buffer, stopping at the first NUL.
 pub fn from_wide(buf: &[u16]) -> String {
     let end = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
-    OsString::from_wide(&buf[..end]).to_string_lossy().into_owned()
+    OsString::from_wide(&buf[..end])
+        .to_string_lossy()
+        .into_owned()
 }
 
 /// Reads a NUL-terminated UTF-16 string from a raw pointer, capped at `max` units.
@@ -79,8 +84,17 @@ pub fn guid_eq(a: &GUID, b: &GUID) -> bool {
 pub fn guid_str(g: &GUID) -> String {
     format!(
         "{:08x}-{:04x}-{:04x}-{:02x}{:02x}-{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}",
-        g.data1, g.data2, g.data3, g.data4[0], g.data4[1], g.data4[2], g.data4[3], g.data4[4],
-        g.data4[5], g.data4[6], g.data4[7]
+        g.data1,
+        g.data2,
+        g.data3,
+        g.data4[0],
+        g.data4[1],
+        g.data4[2],
+        g.data4[3],
+        g.data4[4],
+        g.data4[5],
+        g.data4[6],
+        g.data4[7]
     )
 }
 
@@ -130,9 +144,15 @@ pub fn json_str(s: &str) -> String {
 /// A non-admin keyboard hook cannot see keystrokes sent to such windows (UIPI).
 pub fn foreground_elevated() -> bool {
     use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
-    use windows_sys::Win32::Security::{GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation};
-    use windows_sys::Win32::System::Threading::{OpenProcess, OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION};
-    use windows_sys::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
+    use windows_sys::Win32::Security::{
+        GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation,
+    };
+    use windows_sys::Win32::System::Threading::{
+        OpenProcess, OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION,
+    };
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        GetForegroundWindow, GetWindowThreadProcessId,
+    };
     unsafe {
         let hwnd = GetForegroundWindow();
         if hwnd.is_null() {
@@ -153,7 +173,13 @@ pub fn foreground_elevated() -> bool {
         } else {
             let mut e = TOKEN_ELEVATION { TokenIsElevated: 0 };
             let mut len = 0u32;
-            let ok = GetTokenInformation(tok, TokenElevation, &mut e as *mut _ as *mut _, std::mem::size_of::<TOKEN_ELEVATION>() as u32, &mut len);
+            let ok = GetTokenInformation(
+                tok,
+                TokenElevation,
+                &mut e as *mut _ as *mut _,
+                std::mem::size_of::<TOKEN_ELEVATION>() as u32,
+                &mut len,
+            );
             CloseHandle(tok);
             ok != 0 && e.TokenIsElevated != 0
         };
@@ -165,7 +191,10 @@ pub fn foreground_elevated() -> bool {
 /// Milliseconds since the user's last keyboard/mouse input.
 pub fn idle_ms() -> u64 {
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO};
-    let mut li = LASTINPUTINFO { cbSize: std::mem::size_of::<LASTINPUTINFO>() as u32, dwTime: 0 };
+    let mut li = LASTINPUTINFO {
+        cbSize: std::mem::size_of::<LASTINPUTINFO>() as u32,
+        dwTime: 0,
+    };
     if unsafe { GetLastInputInfo(&mut li) } == 0 {
         return 0;
     }
@@ -177,7 +206,11 @@ pub fn idle_ms() -> u64 {
 pub fn data_dir() -> std::path::PathBuf {
     let base = std::env::var_os("LOCALAPPDATA")
         .map(std::path::PathBuf::from)
-        .or_else(|| std::env::current_exe().ok().and_then(|p| p.parent().map(|p| p.to_path_buf())))
+        .or_else(|| {
+            std::env::current_exe()
+                .ok()
+                .and_then(|p| p.parent().map(|p| p.to_path_buf()))
+        })
         .unwrap_or_else(|| std::path::PathBuf::from("."));
     let dir = base.join("notsobadUSB");
     // One-time migration from the old name.
@@ -200,7 +233,9 @@ pub fn wipe_user_data() {
         targets.push(b.join("goodUSB"));
     }
     for t in targets {
-        let Ok(md) = std::fs::symlink_metadata(&t) else { continue };
+        let Ok(md) = std::fs::symlink_metadata(&t) else {
+            continue;
+        };
         if md.file_type().is_symlink() || md.file_type().is_file() {
             let _ = std::fs::remove_file(&t).or_else(|_| std::fs::remove_dir(&t));
         } else {
@@ -227,12 +262,26 @@ pub fn open_device(path: &str) -> Option<Handle> {
 }
 
 pub fn open_device_access(path: &str, access: u32) -> Option<Handle> {
-    use windows_sys::Win32::Storage::FileSystem::{CreateFileW, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING};
+    use windows_sys::Win32::Storage::FileSystem::{
+        CreateFileW, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING,
+    };
     let w = wide(path);
     let h = unsafe {
-        CreateFileW(w.as_ptr(), access, FILE_SHARE_READ | FILE_SHARE_WRITE, std::ptr::null(), OPEN_EXISTING, 0, std::ptr::null_mut())
+        CreateFileW(
+            w.as_ptr(),
+            access,
+            FILE_SHARE_READ | FILE_SHARE_WRITE,
+            std::ptr::null(),
+            OPEN_EXISTING,
+            0,
+            std::ptr::null_mut(),
+        )
     };
-    if h == windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE || h.is_null() { None } else { Some(Handle(h)) }
+    if h == windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE || h.is_null() {
+        None
+    } else {
+        Some(Handle(h))
+    }
 }
 
 /// DeviceIoControl with byte buffers. Returns bytes written or the Win32 error.
@@ -242,15 +291,27 @@ pub fn ioctl(h: &Handle, code: u32, input: &[u8], output: &mut [u8]) -> Result<u
         windows_sys::Win32::System::IO::DeviceIoControl(
             h.0,
             code,
-            if input.is_empty() { std::ptr::null() } else { input.as_ptr() as *const _ },
+            if input.is_empty() {
+                std::ptr::null()
+            } else {
+                input.as_ptr() as *const _
+            },
             input.len() as u32,
-            if output.is_empty() { std::ptr::null_mut() } else { output.as_mut_ptr() as *mut _ },
+            if output.is_empty() {
+                std::ptr::null_mut()
+            } else {
+                output.as_mut_ptr() as *mut _
+            },
             output.len() as u32,
             &mut ret,
             std::ptr::null_mut(),
         )
     };
-    if ok != 0 { Ok(ret as usize) } else { Err(unsafe { windows_sys::Win32::Foundation::GetLastError() }) }
+    if ok != 0 {
+        Ok(ret as usize)
+    } else {
+        Err(unsafe { windows_sys::Win32::Foundation::GetLastError() })
+    }
 }
 
 /// In-place variant: the same buffer is input and output (hub IOCTLs work this way).
@@ -268,17 +329,27 @@ pub fn ioctl_inplace(h: &Handle, code: u32, buf: &mut [u8]) -> Result<usize, u32
             std::ptr::null_mut(),
         )
     };
-    if ok != 0 { Ok(ret as usize) } else { Err(unsafe { windows_sys::Win32::Foundation::GetLastError() }) }
+    if ok != 0 {
+        Ok(ret as usize)
+    } else {
+        Err(unsafe { windows_sys::Win32::Foundation::GetLastError() })
+    }
 }
 
 pub fn le16(b: &[u8], off: usize) -> u16 {
-    b.get(off..off + 2).map(|s| u16::from_le_bytes([s[0], s[1]])).unwrap_or(0)
+    b.get(off..off + 2)
+        .map(|s| u16::from_le_bytes([s[0], s[1]]))
+        .unwrap_or(0)
 }
 pub fn le32(b: &[u8], off: usize) -> u32 {
-    b.get(off..off + 4).map(|s| u32::from_le_bytes([s[0], s[1], s[2], s[3]])).unwrap_or(0)
+    b.get(off..off + 4)
+        .map(|s| u32::from_le_bytes([s[0], s[1], s[2], s[3]]))
+        .unwrap_or(0)
 }
 pub fn le64(b: &[u8], off: usize) -> u64 {
-    b.get(off..off + 8).map(|s| u64::from_le_bytes(s.try_into().unwrap())).unwrap_or(0)
+    b.get(off..off + 8)
+        .map(|s| u64::from_le_bytes(s.try_into().unwrap()))
+        .unwrap_or(0)
 }
 
 /// Reads a GUID stored little-endian at `off`.
@@ -296,7 +367,10 @@ pub fn guid_at(b: &[u8], off: usize) -> Option<GUID> {
 pub fn filetime_local(ft: u64) -> String {
     use windows_sys::Win32::Foundation::{FILETIME, SYSTEMTIME};
     use windows_sys::Win32::System::Time::{FileTimeToSystemTime, SystemTimeToTzSpecificLocalTime};
-    let f = FILETIME { dwLowDateTime: ft as u32, dwHighDateTime: (ft >> 32) as u32 };
+    let f = FILETIME {
+        dwLowDateTime: ft as u32,
+        dwHighDateTime: (ft >> 32) as u32,
+    };
     let mut utc: SYSTEMTIME = unsafe { std::mem::zeroed() };
     let mut loc: SYSTEMTIME = unsafe { std::mem::zeroed() };
     unsafe {
@@ -307,7 +381,10 @@ pub fn filetime_local(ft: u64) -> String {
             loc = utc;
         }
     }
-    format!("{:04}-{:02}-{:02} {:02}:{:02}:{:02}", loc.wYear, loc.wMonth, loc.wDay, loc.wHour, loc.wMinute, loc.wSecond)
+    format!(
+        "{:04}-{:02}-{:02} {:02}:{:02}:{:02}",
+        loc.wYear, loc.wMonth, loc.wDay, loc.wHour, loc.wMinute, loc.wSecond
+    )
 }
 
 pub fn human_bytes(n: u64) -> String {
@@ -318,7 +395,11 @@ pub fn human_bytes(n: u64) -> String {
         v /= 1000.0;
         i += 1;
     }
-    if i == 0 { format!("{n} B") } else { format!("{v:.2} {}", U[i]) }
+    if i == 0 {
+        format!("{n} B")
+    } else {
+        format!("{v:.2} {}", U[i])
+    }
 }
 
 #[cfg(test)]

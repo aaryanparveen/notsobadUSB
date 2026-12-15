@@ -20,7 +20,10 @@ const SAFE_REMOVAL: u128 = 0xafd97640_86a3_4210_b67c_289c41aabe55;
 const DRVPKG: u128 = 0xcf73bb51_3abf_44a2_85e0_9a3dc7a12132;
 
 fn g(k: &GUID) -> u128 {
-    ((k.data1 as u128) << 96) | ((k.data2 as u128) << 80) | ((k.data3 as u128) << 64) | u64::from_be_bytes(k.data4) as u128
+    ((k.data1 as u128) << 96)
+        | ((k.data2 as u128) << 80)
+        | ((k.data3 as u128) << 64)
+        | u64::from_be_bytes(k.data4) as u128
 }
 
 /// Friendly name for a property key, if we know it.
@@ -158,7 +161,11 @@ pub fn capabilities(v: u32) -> String {
         (0x200, "non-dynamic"),
         (0x400, "secure device"),
     ];
-    let names: Vec<&str> = B.iter().filter(|(b, _)| v & b != 0).map(|(_, n)| *n).collect();
+    let names: Vec<&str> = B
+        .iter()
+        .filter(|(b, _)| v & b != 0)
+        .map(|(_, n)| *n)
+        .collect();
     format!("0x{v:03X} {}", names.join(" · "))
 }
 
@@ -178,7 +185,11 @@ pub fn devnode_status(v: u32) -> String {
         (0x0002_0000, "multifunction child"),
         (0x4000_0000, "hidden in Device Manager"),
     ];
-    let names: Vec<&str> = B.iter().filter(|(b, _)| v & b != 0).map(|(_, n)| *n).collect();
+    let names: Vec<&str> = B
+        .iter()
+        .filter(|(b, _)| v & b != 0)
+        .map(|(_, n)| *n)
+        .collect();
     format!("0x{v:08X} {}", names.join(" · "))
 }
 
@@ -243,7 +254,11 @@ pub fn format(k: &DEVPROPKEY, v: &PropValue) -> String {
 pub fn format_value(v: &PropValue) -> String {
     match v {
         PropValue::Str(s) => crate::win::sanitize(s),
-        PropValue::StrList(l) => l.iter().map(|s| crate::win::sanitize(s)).collect::<Vec<_>>().join("\n"),
+        PropValue::StrList(l) => l
+            .iter()
+            .map(|s| crate::win::sanitize(s))
+            .collect::<Vec<_>>()
+            .join("\n"),
         PropValue::U8(x) => format!("{x}"),
         PropValue::I16(x) => format!("{x}"),
         PropValue::U16(x) => format!("{x} (0x{x:04X})"),

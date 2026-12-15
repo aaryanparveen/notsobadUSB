@@ -40,7 +40,7 @@ pub fn layout(desc: &[u8]) -> Layout {
             data |= (*desc.get(i + 1 + k).unwrap_or(&0) as u32) << (8 * k);
         }
         match b & 0xFC {
-            0x04 => page = data,                     // Usage Page
+            0x04 => page = data,                                          // Usage Page
             0x08 => usage = if size == 4 { data & 0xFFFF } else { data }, // Usage
             0x84 => {
                 // Report ID
@@ -99,7 +99,14 @@ impl KeyDecoder {
             return Vec::new();
         }
         let mods = payload[0];
-        let keys: Vec<u8> = payload.get(2..).unwrap_or(&[]).iter().take(16).copied().filter(|&k| k >= 4).collect();
+        let keys: Vec<u8> = payload
+            .get(2..)
+            .unwrap_or(&[])
+            .iter()
+            .take(16)
+            .copied()
+            .filter(|&k| k >= 4)
+            .collect();
         let mut out = Vec::new();
         for &k in &keys {
             if self.prev.contains(&k) {
@@ -114,15 +121,24 @@ impl KeyDecoder {
 
 fn token(mods: u8, key: u8) -> String {
     let shift = mods & 0x22 != 0;
-    let combo: Vec<&str> = (0..8).filter(|b| mods & (1 << b) != 0 && b % 4 != 1).map(|b| MOD_NAMES[b as usize]).collect();
+    let combo: Vec<&str> = (0..8)
+        .filter(|b| mods & (1 << b) != 0 && b % 4 != 1)
+        .map(|b| MOD_NAMES[b as usize])
+        .collect();
     let printable = printable(key, shift);
     match (combo.is_empty(), printable) {
         (true, Some(c)) => c.to_string(),
         _ => {
             let mut combo: Vec<&str> = combo;
             combo.dedup();
-            let name = printable.map(|c| c.to_ascii_uppercase().to_string()).unwrap_or_else(|| special(key));
-            if combo.is_empty() { name } else { format!("{}+{}", combo.join("+"), name) }
+            let name = printable
+                .map(|c| c.to_ascii_uppercase().to_string())
+                .unwrap_or_else(|| special(key));
+            if combo.is_empty() {
+                name
+            } else {
+                format!("{}+{}", combo.join("+"), name)
+            }
         }
     }
 }
@@ -137,17 +153,83 @@ fn printable(key: u8, shift: bool) -> Option<char> {
         }
         0x1E..=0x27 => (if shift { SHIFTED } else { UNSHIFTED })[(key - 0x1E) as usize] as char,
         0x2C => ' ',
-        0x2D => if shift { '_' } else { '-' },
-        0x2E => if shift { '+' } else { '=' },
-        0x2F => if shift { '{' } else { '[' },
-        0x30 => if shift { '}' } else { ']' },
-        0x31 => if shift { '|' } else { '\\' },
-        0x33 => if shift { ':' } else { ';' },
-        0x34 => if shift { '"' } else { '\'' },
-        0x35 => if shift { '~' } else { '`' },
-        0x36 => if shift { '<' } else { ',' },
-        0x37 => if shift { '>' } else { '.' },
-        0x38 => if shift { '?' } else { '/' },
+        0x2D => {
+            if shift {
+                '_'
+            } else {
+                '-'
+            }
+        }
+        0x2E => {
+            if shift {
+                '+'
+            } else {
+                '='
+            }
+        }
+        0x2F => {
+            if shift {
+                '{'
+            } else {
+                '['
+            }
+        }
+        0x30 => {
+            if shift {
+                '}'
+            } else {
+                ']'
+            }
+        }
+        0x31 => {
+            if shift {
+                '|'
+            } else {
+                '\\'
+            }
+        }
+        0x33 => {
+            if shift {
+                ':'
+            } else {
+                ';'
+            }
+        }
+        0x34 => {
+            if shift {
+                '"'
+            } else {
+                '\''
+            }
+        }
+        0x35 => {
+            if shift {
+                '~'
+            } else {
+                '`'
+            }
+        }
+        0x36 => {
+            if shift {
+                '<'
+            } else {
+                ','
+            }
+        }
+        0x37 => {
+            if shift {
+                '>'
+            } else {
+                '.'
+            }
+        }
+        0x38 => {
+            if shift {
+                '?'
+            } else {
+                '/'
+            }
+        }
         _ => return None,
     })
 }
@@ -188,8 +270,9 @@ mod tests {
 
     // Boot keyboard with report ID 1, then a mouse collection with report ID 2 (Flipper-like).
     const DESC: &[u8] = &[
-        0x05, 0x01, 0x09, 0x06, 0xA1, 0x01, 0x85, 0x01, 0x05, 0x07, 0x19, 0xE0, 0x29, 0xE7, 0x15, 0x00, 0x25, 0x01, 0x75, 0x01,
-        0x95, 0x08, 0x81, 0x02, 0xC0, 0x05, 0x01, 0x09, 0x02, 0xA1, 0x01, 0x85, 0x02, 0x09, 0x01, 0xA1, 0x00, 0xC0, 0xC0,
+        0x05, 0x01, 0x09, 0x06, 0xA1, 0x01, 0x85, 0x01, 0x05, 0x07, 0x19, 0xE0, 0x29, 0xE7, 0x15,
+        0x00, 0x25, 0x01, 0x75, 0x01, 0x95, 0x08, 0x81, 0x02, 0xC0, 0x05, 0x01, 0x09, 0x02, 0xA1,
+        0x01, 0x85, 0x02, 0x09, 0x01, 0xA1, 0x00, 0xC0, 0xC0,
     ];
 
     #[test]

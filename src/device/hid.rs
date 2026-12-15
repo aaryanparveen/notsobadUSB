@@ -2,9 +2,10 @@
 //! so the handle is opened with zero desired access (attributes and caps still work).
 
 use windows_sys::Win32::Devices::HumanInterfaceDevice::{
-    GUID_DEVINTERFACE_HID, HIDD_ATTRIBUTES, HIDP_BUTTON_CAPS, HIDP_CAPS, HIDP_STATUS_SUCCESS, HidD_FreePreparsedData,
-    HidD_GetAttributes, HidD_GetManufacturerString, HidD_GetPreparsedData, HidD_GetProductString,
-    HidD_GetSerialNumberString, HidP_GetButtonCaps, HidP_GetCaps, HidP_Input, HidP_Output,
+    GUID_DEVINTERFACE_HID, HIDD_ATTRIBUTES, HIDP_BUTTON_CAPS, HIDP_CAPS, HIDP_STATUS_SUCCESS,
+    HidD_FreePreparsedData, HidD_GetAttributes, HidD_GetManufacturerString, HidD_GetPreparsedData,
+    HidD_GetProductString, HidD_GetSerialNumberString, HidP_GetButtonCaps, HidP_GetCaps,
+    HidP_Input, HidP_Output,
 };
 
 use super::cfg;
@@ -68,13 +69,22 @@ pub fn usage_name(page: u16, usage: u16) -> String {
         (0x12, _) => "Eye/head tracker",
         (0x14, _) => "Auxiliary display",
         (0x59, _) => "Lighting",
-        (0xFF00..=0xFFFF, _) => return format!("Vendor-defined (page 0x{page:04X}, usage 0x{usage:02X})"),
+        (0xFF00..=0xFFFF, _) => {
+            return format!("Vendor-defined (page 0x{page:04X}, usage 0x{usage:02X})");
+        }
         _ => return format!("page 0x{page:04X} usage 0x{usage:02X}"),
     };
     s.to_string()
 }
 
-fn hid_string(h: &Handle, f: unsafe extern "system" fn(windows_sys::Win32::Foundation::HANDLE, *mut core::ffi::c_void, u32) -> bool) -> Option<String> {
+fn hid_string(
+    h: &Handle,
+    f: unsafe extern "system" fn(
+        windows_sys::Win32::Foundation::HANDLE,
+        *mut core::ffi::c_void,
+        u32,
+    ) -> bool,
+) -> Option<String> {
     // Buffers of 4096 bytes or more are rejected with ERROR_INVALID_PARAMETER; 254 covers any USB string.
     let mut buf = [0u16; 127];
     let ok = unsafe { f(h.0, buf.as_mut_ptr() as *mut _, (buf.len() * 2) as u32) };
@@ -84,7 +94,12 @@ fn hid_string(h: &Handle, f: unsafe extern "system" fn(windows_sys::Win32::Found
 
 pub fn read_path(instance: &str, path: &str) -> Option<HidInfo> {
     let h = open_device(path)?;
-    let mut attr = HIDD_ATTRIBUTES { Size: std::mem::size_of::<HIDD_ATTRIBUTES>() as u32, VendorID: 0, ProductID: 0, VersionNumber: 0 };
+    let mut attr = HIDD_ATTRIBUTES {
+        Size: std::mem::size_of::<HIDD_ATTRIBUTES>() as u32,
+        VendorID: 0,
+        ProductID: 0,
+        VersionNumber: 0,
+    };
     if !unsafe { HidD_GetAttributes(h.0, &mut attr) } {
         return None;
     }
@@ -135,7 +150,9 @@ pub fn read_path(instance: &str, path: &str) -> Option<HidInfo> {
                 }
                 let mut v: Vec<HIDP_BUTTON_CAPS> = vec![unsafe { std::mem::zeroed() }; n as usize];
                 let mut len = n;
-                if unsafe { HidP_GetButtonCaps(kind, v.as_mut_ptr(), &mut len, pp) } == HIDP_STATUS_SUCCESS {
+                if unsafe { HidP_GetButtonCaps(kind, v.as_mut_ptr(), &mut len, pp) }
+                    == HIDP_STATUS_SUCCESS
+                {
                     v.truncate(len as usize);
                     v
                 } else {
@@ -149,7 +166,11 @@ pub fn read_path(instance: &str, path: &str) -> Option<HidInfo> {
             }
             for b in button_caps(HidP_Input, caps.NumberInputButtonCaps) {
                 if b.UsagePage == 0x07 {
-                    let (lo, hi) = if b.IsRange { unsafe { (b.Anonymous.Range.UsageMin, b.Anonymous.Range.UsageMax) } } else { unsafe { (b.Anonymous.NotRange.Usage, b.Anonymous.NotRange.Usage) } };
+                    let (lo, hi) = if b.IsRange {
+                        unsafe { (b.Anonymous.Range.UsageMin, b.Anonymous.Range.UsageMax) }
+                    } else {
+                        unsafe { (b.Anonymous.NotRange.Usage, b.Anonymous.NotRange.Usage) }
+                    };
                     info.key_usage_range = Some(match info.key_usage_range {
                         Some((a, z)) => (a.min(lo), z.max(hi)),
                         None => (lo, hi),
@@ -164,6 +185,8 @@ pub fn read_path(instance: &str, path: &str) -> Option<HidInfo> {
 
 /// HID info for a `HID\...` device node.
 pub fn read(instance: &str) -> Option<HidInfo> {
-    let path = cfg::interfaces_of(&GUID_DEVINTERFACE_HID, instance).into_iter().next()?;
+    let path = cfg::interfaces_of(&GUID_DEVINTERFACE_HID, instance)
+        .into_iter()
+        .next()?;
     read_path(instance, &path)
 }

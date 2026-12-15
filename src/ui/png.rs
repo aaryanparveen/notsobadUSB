@@ -9,10 +9,19 @@ pub fn encode(w: u32, h: u32, rgba: &[u8]) -> Vec<u8> {
     let stride = w as usize * 4;
     let mut raw = Vec::with_capacity((stride + 1) * h as usize);
     let zero = vec![0u8; stride];
-    let mut cand = [vec![0u8; stride], vec![0u8; stride], vec![0u8; stride], vec![0u8; stride]];
+    let mut cand = [
+        vec![0u8; stride],
+        vec![0u8; stride],
+        vec![0u8; stride],
+        vec![0u8; stride],
+    ];
     for y in 0..h as usize {
         let row = &rgba[y * stride..(y + 1) * stride];
-        let up = if y == 0 { &zero[..] } else { &rgba[(y - 1) * stride..y * stride] };
+        let up = if y == 0 {
+            &zero[..]
+        } else {
+            &rgba[(y - 1) * stride..y * stride]
+        };
         for i in 0..stride {
             let a = if i >= 4 { row[i - 4] } else { 0 };
             let b = up[i];
@@ -22,7 +31,11 @@ pub fn encode(w: u32, h: u32, rgba: &[u8]) -> Vec<u8> {
             cand[2][i] = row[i].wrapping_sub(b);
             cand[3][i] = row[i].wrapping_sub(paeth(a, b, c));
         }
-        let cost = |v: &[u8]| v.iter().map(|&x| (x as i8).unsigned_abs() as u32).sum::<u32>();
+        let cost = |v: &[u8]| {
+            v.iter()
+                .map(|&x| (x as i8).unsigned_abs() as u32)
+                .sum::<u32>()
+        };
         let best = (0..4).min_by_key(|&k| cost(&cand[k])).unwrap_or(0);
         raw.push([0u8, 1, 2, 4][best]);
         raw.extend_from_slice(&cand[best]);
@@ -42,7 +55,11 @@ pub fn encode(w: u32, h: u32, rgba: &[u8]) -> Vec<u8> {
 
 fn paeth(a: u8, b: u8, c: u8) -> u8 {
     let p = a as i16 + b as i16 - c as i16;
-    let (pa, pb, pc) = ((p - a as i16).abs(), (p - b as i16).abs(), (p - c as i16).abs());
+    let (pa, pb, pc) = (
+        (p - a as i16).abs(),
+        (p - b as i16).abs(),
+        (p - c as i16).abs(),
+    );
     if pa <= pb && pa <= pc {
         a
     } else if pb <= pc {
@@ -66,7 +83,11 @@ pub fn crc32(data: &[u8]) -> u32 {
     for (n, t) in table.iter_mut().enumerate() {
         let mut c = n as u32;
         for _ in 0..8 {
-            c = if c & 1 != 0 { 0xEDB8_8320 ^ (c >> 1) } else { c >> 1 };
+            c = if c & 1 != 0 {
+                0xEDB8_8320 ^ (c >> 1)
+            } else {
+                c >> 1
+            };
         }
         *t = c;
     }
@@ -129,10 +150,21 @@ impl Bits {
     }
 }
 
-const LBASE: [u16; 29] = [3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67, 83, 99, 115, 131, 163, 195, 227, 258];
-const LEXTRA: [u8; 29] = [0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0];
-const DBASE: [u16; 30] = [1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193, 257, 385, 513, 769, 1025, 1537, 2049, 3073, 4097, 6145, 8193, 12289, 16385, 24577];
-const DEXTRA: [u8; 30] = [0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13];
+const LBASE: [u16; 29] = [
+    3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67, 83, 99, 115, 131,
+    163, 195, 227, 258,
+];
+const LEXTRA: [u8; 29] = [
+    0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0,
+];
+const DBASE: [u16; 30] = [
+    1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193, 257, 385, 513, 769, 1025, 1537,
+    2049, 3073, 4097, 6145, 8193, 12289, 16385, 24577,
+];
+const DEXTRA: [u8; 30] = [
+    0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13,
+    13,
+];
 
 /// One final fixed-Huffman block; greedy matches over a 32 KiB window, hash chains capped.
 fn deflate(data: &[u8]) -> Vec<u8> {
@@ -140,12 +172,20 @@ fn deflate(data: &[u8]) -> Vec<u8> {
     const HBITS: u32 = 15;
     const NONE: usize = usize::MAX;
     let n = data.len();
-    let mut b = Bits { out: Vec::with_capacity(n / 8 + 64), acc: 0, n: 0 };
+    let mut b = Bits {
+        out: Vec::with_capacity(n / 8 + 64),
+        acc: 0,
+        n: 0,
+    };
     b.put(1, 1); // BFINAL
     b.put(1, 2); // BTYPE = fixed Huffman
     let mut head = vec![NONE; 1 << HBITS];
     let mut prev = vec![NONE; WIN];
-    let hash = |i: usize| (((data[i] as u32) << 16 | (data[i + 1] as u32) << 8 | data[i + 2] as u32).wrapping_mul(0x9E37_79B1) >> (32 - HBITS)) as usize;
+    let hash = |i: usize| {
+        (((data[i] as u32) << 16 | (data[i + 1] as u32) << 8 | data[i + 2] as u32)
+            .wrapping_mul(0x9E37_79B1)
+            >> (32 - HBITS)) as usize
+    };
     let insert = |i: usize, head: &mut Vec<usize>, prev: &mut Vec<usize>| {
         if i + 2 < n {
             let h = hash(i);
@@ -177,10 +217,16 @@ fn deflate(data: &[u8]) -> Vec<u8> {
             }
         }
         if best_len >= 3 {
-            let li = LBASE.iter().rposition(|&x| x as usize <= best_len).unwrap_or(0);
+            let li = LBASE
+                .iter()
+                .rposition(|&x| x as usize <= best_len)
+                .unwrap_or(0);
             b.lit(257 + li as u32);
             b.put((best_len - LBASE[li] as usize) as u32, LEXTRA[li] as u32);
-            let di = DBASE.iter().rposition(|&x| x as usize <= best_dist).unwrap_or(0);
+            let di = DBASE
+                .iter()
+                .rposition(|&x| x as usize <= best_dist)
+                .unwrap_or(0);
             b.code(di as u32, 5);
             b.put((best_dist - DBASE[di] as usize) as u32, DEXTRA[di] as u32);
             for k in i..i + best_len {
@@ -244,7 +290,8 @@ mod tests {
                     for _ in 0..5 {
                         dc = dc << 1 | bit();
                     }
-                    let dist = DBASE[dc as usize] as usize + read(&mut bit, DEXTRA[dc as usize] as u32) as usize;
+                    let dist = DBASE[dc as usize] as usize
+                        + read(&mut bit, DEXTRA[dc as usize] as u32) as usize;
                     for _ in 0..len {
                         out.push(out[out.len() - dist]);
                     }
@@ -264,7 +311,11 @@ mod tests {
     fn deflate_round_trips() {
         let mut data = Vec::new();
         for i in 0..70_000u32 {
-            data.push(if i % 1000 < 600 { 7 } else { (i * 31 % 251) as u8 });
+            data.push(if i % 1000 < 600 {
+                7
+            } else {
+                (i * 31 % 251) as u8
+            });
         }
         data.extend_from_slice(b"abcabcabcabcabc hello hello hello");
         assert_eq!(inflate_fixed(&deflate(&data)), data);

@@ -8,7 +8,10 @@
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
 
-use eframe::egui::{self, Color32, ColorImage, Context, Painter, Pos2, Rect, Shape, TextureHandle, TextureOptions, Vec2, pos2, vec2};
+use eframe::egui::{
+    self, Color32, ColorImage, Context, Painter, Pos2, Rect, Shape, TextureHandle, TextureOptions,
+    Vec2, pos2, vec2,
+};
 
 use super::pixdata::{glyph, icon};
 
@@ -27,7 +30,13 @@ pub fn bayer(n: usize) -> Vec<Vec<u8>> {
     let s = bayer(h);
     let o = [[0u8, 2], [3, 1]];
     (0..n)
-        .map(|y| (0..n).map(|x| 4 * s[y % h][x % h] + o[if y < h { 0 } else { 1 }][if x < h { 0 } else { 1 }]).collect())
+        .map(|y| {
+            (0..n)
+                .map(|x| {
+                    4 * s[y % h][x % h] + o[if y < h { 0 } else { 1 }][if x < h { 0 } else { 1 }]
+                })
+                .collect()
+        })
         .collect()
 }
 
@@ -50,7 +59,10 @@ pub fn lit(m: usize, k: u32, cx: i64, cy: i64) -> bool {
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Pattern {
-    Bayer { m: u8, k: u8 },
+    Bayer {
+        m: u8,
+        k: u8,
+    },
     /// Diagonal hatch: every 4th diagonal.
     Hatch,
 }
@@ -96,7 +108,11 @@ pub struct Gfx {
 
 impl Default for Gfx {
     fn default() -> Self {
-        Gfx { tiles: HashMap::new(), bitmaps: HashMap::new(), ppp: 1.0 }
+        Gfx {
+            tiles: HashMap::new(),
+            bitmaps: HashMap::new(),
+            ppp: 1.0,
+        }
     }
 }
 
@@ -138,9 +154,21 @@ impl Gfx {
         self.ppp
     }
 
-    fn tile(&mut self, ctx: &Context, pat: Pattern, fg: Color32, bg: Option<Color32>, cell_dip: f32) -> (TextureHandle, f32) {
+    fn tile(
+        &mut self,
+        ctx: &Context,
+        pat: Pattern,
+        fg: Color32,
+        bg: Option<Color32>,
+        cell_dip: f32,
+    ) -> (TextureHandle, f32) {
         let cell_px = ((cell_dip * self.ppp).round() as u16).max(1);
-        let key = TileKey { pat, fg: rgba(fg), bg: rgba(bg.unwrap_or(Color32::TRANSPARENT)), cell_px };
+        let key = TileKey {
+            pat,
+            fg: rgba(fg),
+            bg: rgba(bg.unwrap_or(Color32::TRANSPARENT)),
+            cell_px,
+        };
         let m = match pat {
             Pattern::Bayer { m, .. } => m as usize,
             Pattern::Hatch => 4,
@@ -150,10 +178,14 @@ impl Gfx {
             .tiles
             .entry(key)
             .or_insert_with(|| {
-                let mut img = ColorImage::new([size, size], vec![bg.unwrap_or(Color32::TRANSPARENT); size * size]);
+                let mut img = ColorImage::new(
+                    [size, size],
+                    vec![bg.unwrap_or(Color32::TRANSPARENT); size * size],
+                );
                 for y in 0..size {
                     for x in 0..size {
-                        let (cx, cy) = ((x / cell_px as usize) as i64, (y / cell_px as usize) as i64);
+                        let (cx, cy) =
+                            ((x / cell_px as usize) as i64, (y / cell_px as usize) as i64);
                         let on = match pat {
                             Pattern::Bayer { m, k } => lit(m as usize, k as u32, cx, cy),
                             Pattern::Hatch => (cx + cy).rem_euclid(4) == 0,
@@ -170,7 +202,16 @@ impl Gfx {
     }
 
     /// Fills `rect` with a dither pattern anchored to the window origin.
-    pub fn field(&mut self, ctx: &Context, painter: &Painter, rect: Rect, pat: Pattern, fg: Color32, bg: Option<Color32>, cell_dip: f32) {
+    pub fn field(
+        &mut self,
+        ctx: &Context,
+        painter: &Painter,
+        rect: Rect,
+        pat: Pattern,
+        fg: Color32,
+        bg: Option<Color32>,
+        cell_dip: f32,
+    ) {
         if rect.width() <= 0.0 || rect.height() <= 0.0 {
             return;
         }
@@ -186,36 +227,82 @@ impl Gfx {
         let (tex, t) = self.tile(ctx, pat, fg, bg, cell_dip);
         let r = snap(rect, self.ppp);
         let p = self.ppp;
-        let uv = Rect::from_min_max(pos2(r.min.x * p / t, r.min.y * p / t), pos2(r.max.x * p / t, r.max.y * p / t));
+        let uv = Rect::from_min_max(
+            pos2(r.min.x * p / t, r.min.y * p / t),
+            pos2(r.max.x * p / t, r.max.y * p / t),
+        );
         painter.add(Shape::image(tex.id(), r, uv, Color32::WHITE));
     }
 
     /// Bayer-4 field shorthand.
     pub fn dither(&mut self, ctx: &Context, painter: &Painter, rect: Rect, k: u8, fg: Color32) {
-        self.field(ctx, painter, rect, Pattern::Bayer { m: 4, k }, fg, None, 1.0);
+        self.field(
+            ctx,
+            painter,
+            rect,
+            Pattern::Bayer { m: 4, k },
+            fg,
+            None,
+            1.0,
+        );
     }
 
     /// A 1-px dotted horizontal rule (the "leader" between a heading and its note).
-    pub fn dotted_h(&mut self, ctx: &Context, painter: &Painter, x0: f32, x1: f32, y: f32, color: Color32) {
-        self.field(ctx, painter, Rect::from_min_max(pos2(x0, y), pos2(x1, y + 1.0 / self.ppp)), Pattern::Bayer { m: 2, k: 2 }, color, None, 1.0);
+    pub fn dotted_h(
+        &mut self,
+        ctx: &Context,
+        painter: &Painter,
+        x0: f32,
+        x1: f32,
+        y: f32,
+        color: Color32,
+    ) {
+        self.field(
+            ctx,
+            painter,
+            Rect::from_min_max(pos2(x0, y), pos2(x1, y + 1.0 / self.ppp)),
+            Pattern::Bayer { m: 2, k: 2 },
+            color,
+            None,
+            1.0,
+        );
     }
 
-    fn bitmap(&mut self, ctx: &Context, key: BitmapKey, build: impl FnOnce() -> ColorImage) -> (TextureHandle, [usize; 2]) {
+    fn bitmap(
+        &mut self,
+        ctx: &Context,
+        key: BitmapKey,
+        build: impl FnOnce() -> ColorImage,
+    ) -> (TextureHandle, [usize; 2]) {
         self.bitmaps
             .entry(key.clone())
             .or_insert_with(|| {
                 let img = build();
                 let size = img.size;
-                (ctx.load_texture(format!("bm{:x}", key.what), img, TextureOptions::NEAREST), size)
+                (
+                    ctx.load_texture(format!("bm{:x}", key.what), img, TextureOptions::NEAREST),
+                    size,
+                )
             })
             .clone()
     }
 
-    fn draw_bitmap(&self, painter: &Painter, pos: Pos2, tex: &TextureHandle, size: [usize; 2]) -> Rect {
+    fn draw_bitmap(
+        &self,
+        painter: &Painter,
+        pos: Pos2,
+        tex: &TextureHandle,
+        size: [usize; 2],
+    ) -> Rect {
         let p = self.ppp;
         let min = pos2((pos.x * p).round() / p, (pos.y * p).round() / p);
         let r = Rect::from_min_size(min, vec2(size[0] as f32 / p, size[1] as f32 / p));
-        painter.add(Shape::image(tex.id(), r, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE));
+        painter.add(Shape::image(
+            tex.id(),
+            r,
+            Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
+            Color32::WHITE,
+        ));
         r
     }
 
@@ -228,7 +315,16 @@ impl Gfx {
     }
 
     /// Draws THRESHOLD 5x7 pixel text with its top-left at `pos`.
-    pub fn ptext(&mut self, ctx: &Context, painter: &Painter, pos: Pos2, text: &str, s: f32, color: Color32, o: Pt) -> Rect {
+    pub fn ptext(
+        &mut self,
+        ctx: &Context,
+        painter: &Painter,
+        pos: Pos2,
+        text: &str,
+        s: f32,
+        color: Color32,
+        o: Pt,
+    ) -> Rect {
         let u = ((s * self.ppp).round() as usize).max(1);
         let key = BitmapKey {
             what: what(b't', text, 0),
@@ -266,7 +362,11 @@ impl Gfx {
                 }
             }
             for &(gx, gy, ci) in &mask {
-                let d = if (ci as u8) < o.dk { Some((2, 2)) } else { o.fill };
+                let d = if (ci as u8) < o.dk {
+                    Some((2, 2))
+                } else {
+                    o.fill
+                };
                 block(gx, gy, color, d);
             }
             img
@@ -275,9 +375,28 @@ impl Gfx {
     }
 
     /// Draws a 12x12 pixel icon; `+` pixels are drawn through a 2x2 threshold `fk`.
-    pub fn icon(&mut self, ctx: &Context, painter: &Painter, pos: Pos2, name: &str, s: f32, color: Color32, fk: u8) -> Rect {
+    pub fn icon(
+        &mut self,
+        ctx: &Context,
+        painter: &Painter,
+        pos: Pos2,
+        name: &str,
+        s: f32,
+        color: Color32,
+        fk: u8,
+    ) -> Rect {
         let u = ((s * self.ppp).round() as usize).max(1);
-        let key = BitmapKey { what: what(b'i', name, 0), u: u as u16, color: rgba(color), bg: [0; 4], shadow: [0; 4], shk: 0, fill: (0, 0), fk, dk: 0 };
+        let key = BitmapKey {
+            what: what(b'i', name, 0),
+            u: u as u16,
+            color: rgba(color),
+            bg: [0; 4],
+            shadow: [0; 4],
+            shk: 0,
+            fill: (0, 0),
+            fk,
+            dk: 0,
+        };
         let (tex, size) = self.bitmap(ctx, key, || {
             let rows = icon(name);
             let (w, h) = (12 * u, 12 * u);
@@ -312,9 +431,30 @@ impl Gfx {
     /// DIP per art pixel, top-left at `pos`. `floor` adds the dithered floor glow under a
     /// 32-wide mascot. `id` names the bitmap for the cache (e.g. "m32:calm").
     #[allow(clippy::too_many_arguments)]
-    pub fn art(&mut self, ctx: &Context, painter: &Painter, pos: Pos2, rows: &'static [&'static str], id: &str, s: f32, body: Color32, shade: Color32, floor: bool) -> Rect {
+    pub fn art(
+        &mut self,
+        ctx: &Context,
+        painter: &Painter,
+        pos: Pos2,
+        rows: &'static [&'static str],
+        id: &str,
+        s: f32,
+        body: Color32,
+        shade: Color32,
+        floor: bool,
+    ) -> Rect {
         let u = ((s * self.ppp).round() as usize).max(1);
-        let key = BitmapKey { what: what(b'a', id, floor as usize), u: u as u16, color: rgba(body), bg: rgba(shade), shadow: [0; 4], shk: 0, fill: (0, 0), fk: 0, dk: 0 };
+        let key = BitmapKey {
+            what: what(b'a', id, floor as usize),
+            u: u as u16,
+            color: rgba(body),
+            bg: rgba(shade),
+            shadow: [0; 4],
+            shk: 0,
+            fill: (0, 0),
+            fk: 0,
+            dk: 0,
+        };
         let (tex, size) = self.bitmap(ctx, key, || {
             let floor_rows: &[&str] = if floor { &super::art::FLOOR32 } else { &[] };
             let gw = rows.first().map(|r| r.len()).unwrap_or(0);
@@ -323,7 +463,9 @@ impl Gfx {
             let mut img = ColorImage::new([w, h], vec![Color32::TRANSPARENT; w * h]);
             for (gy, row) in rows.iter().chain(floor_rows.iter()).enumerate() {
                 for (gx, ch) in row.bytes().enumerate() {
-                    let Some(c) = super::art::pixel(ch, gx, gy, body, shade) else { continue };
+                    let Some(c) = super::art::pixel(ch, gx, gy, body, shade) else {
+                        continue;
+                    };
                     for y in gy * u..gy * u + u {
                         let line = &mut img.pixels[y * w..y * w + w];
                         line[gx * u..(gx * u + u).min(w)].fill(c);
@@ -338,16 +480,38 @@ impl Gfx {
     /// Size of Nib text (the wordmark / unlock-code face) at `s` DIP per pixel.
     pub fn nib_size(&self, text: &str, s: f32, split: Option<usize>) -> Vec2 {
         let u = (s * self.ppp).round().max(1.0);
-        vec2(nib_cols(text, split) as f32 * u / self.ppp, 7.0 * u / self.ppp)
+        vec2(
+            nib_cols(text, split) as f32 * u / self.ppp,
+            7.0 * u / self.ppp,
+        )
     }
 
     /// Draws Nib pixel text. Characters from index `split.0` on take `split.1`, one extra pixel
     /// further right (how the wordmark sets "USB" apart from "notsobad").
-    pub fn nib(&mut self, ctx: &Context, painter: &Painter, pos: Pos2, text: &str, s: f32, color: Color32, split: Option<(usize, Color32)>) -> Rect {
+    pub fn nib(
+        &mut self,
+        ctx: &Context,
+        painter: &Painter,
+        pos: Pos2,
+        text: &str,
+        s: f32,
+        color: Color32,
+        split: Option<(usize, Color32)>,
+    ) -> Rect {
         let u = ((s * self.ppp).round() as usize).max(1);
         let at = split.map(|x| x.0);
         let c2 = split.map(|x| x.1).unwrap_or(color);
-        let key = BitmapKey { what: what(b'n', text, at.unwrap_or(usize::MAX)), u: u as u16, color: rgba(color), bg: rgba(c2), shadow: [0; 4], shk: 0, fill: (0, 0), fk: 0, dk: 0 };
+        let key = BitmapKey {
+            what: what(b'n', text, at.unwrap_or(usize::MAX)),
+            u: u as u16,
+            color: rgba(color),
+            bg: rgba(c2),
+            shadow: [0; 4],
+            shk: 0,
+            fill: (0, 0),
+            fk: 0,
+            dk: 0,
+        };
         let (tex, size) = self.bitmap(ctx, key, || {
             let cols = nib_cols(text, at);
             let (w, h) = (cols * u, 7 * u);
@@ -358,7 +522,11 @@ impl Gfx {
                     x0 += 1;
                 }
                 let g = super::art::nib(ch);
-                let c = if at.is_some_and(|a| i >= a) { c2 } else { color };
+                let c = if at.is_some_and(|a| i >= a) {
+                    c2
+                } else {
+                    color
+                };
                 for (gy, row) in g.iter().enumerate() {
                     for (gx, b) in row.bytes().enumerate() {
                         if b != b'#' {
@@ -413,8 +581,13 @@ fn text_mask(text: &str) -> (usize, Vec<(usize, usize, usize)>) {
 
 /// Window/taskbar icon: the logo's small form (the mark on its tile), `size` px.
 pub fn app_icon(size: usize) -> egui::IconData {
-    let rgba = super::art::mark_icon_rgba("wink", super::theme::MINT, super::theme::MINT_SHADE, size);
-    egui::IconData { rgba, width: size as u32, height: size as u32 }
+    let rgba =
+        super::art::mark_icon_rgba("wink", super::theme::MINT, super::theme::MINT_SHADE, size);
+    egui::IconData {
+        rgba,
+        width: size as u32,
+        height: size as u32,
+    }
 }
 
 #[cfg(test)]

@@ -1,9 +1,14 @@
 //! Builds a complete [`DeviceReport`] for one USB device and everything under it.
 
-use windows_sys::Win32::Devices::HumanInterfaceDevice::{GUID_DEVINTERFACE_HID, GUID_DEVINTERFACE_KEYBOARD, GUID_DEVINTERFACE_MOUSE};
+use windows_sys::Win32::Devices::HumanInterfaceDevice::{
+    GUID_DEVINTERFACE_HID, GUID_DEVINTERFACE_KEYBOARD, GUID_DEVINTERFACE_MOUSE,
+};
 use windows_sys::Win32::Devices::Properties::*;
 use windows_sys::Win32::NetworkManagement::Ndis::GUID_DEVINTERFACE_NET;
-use windows_sys::Win32::System::Ioctl::{GUID_DEVINTERFACE_CDROM, GUID_DEVINTERFACE_COMPORT, GUID_DEVINTERFACE_DISK, GUID_DEVINTERFACE_VOLUME};
+use windows_sys::Win32::System::Ioctl::{
+    GUID_DEVINTERFACE_CDROM, GUID_DEVINTERFACE_COMPORT, GUID_DEVINTERFACE_DISK,
+    GUID_DEVINTERFACE_VOLUME,
+};
 use windows_sys::core::GUID;
 
 use super::cfg::{self, PropValue};
@@ -103,7 +108,9 @@ const SURFACE_GUIDS: [(IfaceClass, GUID); 8] = [
 pub fn parse_ids(s: &str) -> (Option<u16>, Option<u16>, Option<u16>) {
     let u = s.to_uppercase();
     let grab = |tag: &str| {
-        u.find(tag).and_then(|i| u.get(i + tag.len()..i + tag.len() + 4)).and_then(|h| u16::from_str_radix(h, 16).ok())
+        u.find(tag)
+            .and_then(|i| u.get(i + tag.len()..i + tag.len() + 4))
+            .and_then(|h| u16::from_str_radix(h, 16).ok())
     };
     (grab("VID_"), grab("PID_"), grab("REV_"))
 }
@@ -124,18 +131,24 @@ fn node(dn: u32, depth: usize) -> Option<Node> {
         .into_iter()
         .map(|(k, v)| Prop {
             known: props::name(&k).is_some(),
-            name: props::name(&k).map(str::to_string).unwrap_or_else(|| cfg::key_id(&k)),
+            name: props::name(&k)
+                .map(str::to_string)
+                .unwrap_or_else(|| cfg::key_id(&k)),
             value: props::format(&k, &v),
         })
         .collect();
     props.sort_by(|a, b| b.known.cmp(&a.known).then(a.name.cmp(&b.name)));
-    let (status, problem) = cfg::status(dn).map(|(s, p)| (Some(s), Some(p))).unwrap_or((None, None));
+    let (status, problem) = cfg::status(dn)
+        .map(|(s, p)| (Some(s), Some(p)))
+        .unwrap_or((None, None));
     let driver_date = match cfg::prop(dn, &DEVPKEY_Device_DriverDate) {
         Some(PropValue::FileTime(t)) => Some(crate::win::filetime_local(t)[..10].to_string()),
         _ => None,
     };
     Some(Node {
-        description: s(&DEVPKEY_Device_FriendlyName).or_else(|| s(&DEVPKEY_Device_DeviceDesc)).unwrap_or_else(|| instance.clone()),
+        description: s(&DEVPKEY_Device_FriendlyName)
+            .or_else(|| s(&DEVPKEY_Device_DeviceDesc))
+            .unwrap_or_else(|| instance.clone()),
         class: s(&DEVPKEY_Device_Class),
         service: s(&DEVPKEY_Device_Service),
         manufacturer: s(&DEVPKEY_Device_Manufacturer),
@@ -164,14 +177,25 @@ fn walk(dn: u32, depth: usize, out: &mut Vec<Node>) {
     for c in cfg::children(dn) {
         // Stay on the USB function tree. A Bluetooth radio's children are paired wireless
         // devices, audio endpoints etc.; they are not things this USB device exposes.
-        if cfg::device_id(c).map(|id| on_usb_tree(&id)).unwrap_or(false) {
+        if cfg::device_id(c)
+            .map(|id| on_usb_tree(&id))
+            .unwrap_or(false)
+        {
             walk(c, depth + 1, out);
         }
     }
 }
 
 fn on_usb_tree(id: &str) -> bool {
-    const ENUMS: [&str; 7] = ["USB\\", "HID\\", "USBSTOR\\", "UASPSTOR\\", "SCSI\\", "USBPRINT\\", "WPDBUSENUM\\"];
+    const ENUMS: [&str; 7] = [
+        "USB\\",
+        "HID\\",
+        "USBSTOR\\",
+        "UASPSTOR\\",
+        "SCSI\\",
+        "USBPRINT\\",
+        "WPDBUSENUM\\",
+    ];
     let u = id.to_uppercase();
     ENUMS.iter().any(|e| u.starts_with(e))
 }
@@ -192,7 +216,8 @@ pub fn inspect(instance: &str, behaviour: &super::risk::Behaviour) -> DeviceRepo
                 (Some(v), Some(p)) => ids::attack_match(v, p),
                 _ => None,
             };
-            r.error = Some("inspection aborted: the device returned data the parser rejected".into());
+            r.error =
+                Some("inspection aborted: the device returned data the parser rejected".into());
             r.risk = super::risk::assess(&r, behaviour);
             r
         }
@@ -237,7 +262,9 @@ fn inspect_inner(instance: &str, behaviour: &super::risk::Behaviour) -> DeviceRe
         return r;
     };
     r.present = true;
-    r.driverless = cfg::status(dn).map(|(st, _)| st & 0x8 == 0 || st & 0x400 != 0).unwrap_or(false);
+    r.driverless = cfg::status(dn)
+        .map(|(st, _)| st & 0x8 == 0 || st & 0x400 != 0)
+        .unwrap_or(false);
     walk(dn, 0, &mut r.nodes);
     r.usb = usb::read(instance);
 
@@ -283,12 +310,16 @@ fn inspect_inner(instance: &str, behaviour: &super::risk::Behaviour) -> DeviceRe
 
     let root = r.nodes.first();
     r.location = cfg::prop_str(dn, &DEVPKEY_Device_LocationInfo);
-    r.serial_is_unique = cfg::prop_u32(dn, &DEVPKEY_Device_Capabilities).map(|c| c & 0x10 != 0).unwrap_or(false);
+    r.serial_is_unique = cfg::prop_u32(dn, &DEVPKEY_Device_Capabilities)
+        .map(|c| c & 0x10 != 0)
+        .unwrap_or(false);
     r.serial = r.usb.as_ref().and_then(|u| u.serial.clone()).or_else(|| {
-        r.serial_is_unique.then(|| instance.rsplit('\\').next().unwrap_or("").to_string())
+        r.serial_is_unique
+            .then(|| instance.rsplit('\\').next().unwrap_or("").to_string())
     });
     // Bus-reported description is the product string Windows cached at enumeration.
-    let bus_desc = cfg::prop_str(dn, &DEVPKEY_Device_BusReportedDeviceDesc).map(|s| crate::win::sanitize(&s));
+    let bus_desc =
+        cfg::prop_str(dn, &DEVPKEY_Device_BusReportedDeviceDesc).map(|s| crate::win::sanitize(&s));
     r.claimed_manufacturer = r.usb.as_ref().and_then(|u| u.manufacturer.clone());
     r.claimed_product = r.usb.as_ref().and_then(|u| u.product.clone()).or(bus_desc);
     r.title = r
@@ -296,7 +327,10 @@ fn inspect_inner(instance: &str, behaviour: &super::risk::Behaviour) -> DeviceRe
         .clone()
         .or_else(|| root.map(|n| crate::win::sanitize(&n.description)))
         .unwrap_or_else(|| instance.to_string());
-    r.vendor_label = vid.and_then(ids::vendor_name).map(str::to_string).unwrap_or_else(|| "Unregistered vendor ID".into());
+    r.vendor_label = vid
+        .and_then(ids::vendor_name)
+        .map(str::to_string)
+        .unwrap_or_else(|| "Unregistered vendor ID".into());
     r.attack_match = match (vid, pid) {
         (Some(v), Some(p)) => ids::attack_match(v, p),
         _ => None,

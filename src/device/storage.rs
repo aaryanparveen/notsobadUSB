@@ -95,7 +95,11 @@ fn cstr_at(b: &[u8], off: u32) -> Option<String> {
     if off == 0 || off >= b.len() {
         return None;
     }
-    let end = b[off..].iter().position(|&c| c == 0).map(|e| off + e).unwrap_or(b.len());
+    let end = b[off..]
+        .iter()
+        .position(|&c| c == 0)
+        .map(|e| off + e)
+        .unwrap_or(b.len());
     let s = crate::win::sanitize(&String::from_utf8_lossy(&b[off..end]));
     (!s.is_empty()).then_some(s)
 }
@@ -131,7 +135,11 @@ fn mbr_type_name(t: u8) -> &'static str {
 }
 
 pub fn read_disk(instance: &str, path: &str) -> DiskInfo {
-    let mut d = DiskInfo { instance: instance.to_string(), path: path.to_string(), ..Default::default() };
+    let mut d = DiskInfo {
+        instance: instance.to_string(),
+        path: path.to_string(),
+        ..Default::default()
+    };
     let Some(h) = open_device(path) else {
         d.errors.push("could not open disk interface".into());
         return d;
@@ -203,13 +211,29 @@ pub fn read_disk(instance: &str, path: &str) -> DiskInfo {
                     }
                     1 => {
                         let g = guid_at(p, 32).map(|g| guid_str(&g)).unwrap_or_default();
-                        let units: Vec<u16> = p[72..144].chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
+                        let units: Vec<u16> = p[72..144]
+                            .chunks_exact(2)
+                            .map(|c| u16::from_le_bytes([c[0], c[1]]))
+                            .collect();
                         let label = gpt_type_name(&g);
-                        (if label.is_empty() { g } else { label.to_string() }, from_wide(&units))
+                        (
+                            if label.is_empty() {
+                                g
+                            } else {
+                                label.to_string()
+                            },
+                            from_wide(&units),
+                        )
                     }
                     _ => ("raw".into(), String::new()),
                 };
-                d.partitions.push(Partition { number: le32(p, 24), offset: le64(p, 8), length, kind, name });
+                d.partitions.push(Partition {
+                    number: le32(p, 24),
+                    offset: le64(p, 8),
+                    length,
+                    kind,
+                    name,
+                });
             }
         }
         Ok(_) => {}
@@ -236,7 +260,8 @@ pub fn volumes_on_disk(disk_number: u32) -> Vec<VolumeInfo> {
             let mut ext = [0u8; 8 + 24 * 8];
             if let Ok(n) = ioctl(&h, IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS, &[], &mut ext) {
                 let count = le32(&ext, 0) as usize;
-                let on_disk = (0..count.min(8)).any(|i| 8 + i * 24 + 4 <= n && le32(&ext, 8 + i * 24) == disk_number);
+                let on_disk = (0..count.min(8))
+                    .any(|i| 8 + i * 24 + 4 <= n && le32(&ext, 8 + i * 24) == disk_number);
                 if on_disk {
                     out.push(volume_info(&vol));
                 }
@@ -252,10 +277,21 @@ pub fn volumes_on_disk(disk_number: u32) -> Vec<VolumeInfo> {
 
 fn volume_info(guid_path: &str) -> VolumeInfo {
     let w = wide(guid_path);
-    let mut v = VolumeInfo { guid_path: guid_path.to_string(), ..Default::default() };
+    let mut v = VolumeInfo {
+        guid_path: guid_path.to_string(),
+        ..Default::default()
+    };
     let mut paths = [0u16; 1024];
     let mut ret = 0u32;
-    if unsafe { GetVolumePathNamesForVolumeNameW(w.as_ptr(), paths.as_mut_ptr(), paths.len() as u32, &mut ret) } != 0 {
+    if unsafe {
+        GetVolumePathNamesForVolumeNameW(
+            w.as_ptr(),
+            paths.as_mut_ptr(),
+            paths.len() as u32,
+            &mut ret,
+        )
+    } != 0
+    {
         v.mount_points = multi_sz(&paths[..(ret as usize).min(paths.len())]);
     }
     // GetVolumeInformationW / GetDiskFreeSpaceExW open the root directory, which makes
@@ -267,7 +303,16 @@ fn volume_info(guid_path: &str) -> VolumeInfo {
     let mut fs = [0u16; 261];
     let (mut serial, mut maxc, mut flags) = (0u32, 0u32, 0u32);
     if unsafe {
-        GetVolumeInformationW(w.as_ptr(), label.as_mut_ptr(), label.len() as u32, &mut serial, &mut maxc, &mut flags, fs.as_mut_ptr(), fs.len() as u32)
+        GetVolumeInformationW(
+            w.as_ptr(),
+            label.as_mut_ptr(),
+            label.len() as u32,
+            &mut serial,
+            &mut maxc,
+            &mut flags,
+            fs.as_mut_ptr(),
+            fs.len() as u32,
+        )
     } != 0
     {
         let l = from_wide(&label);
@@ -287,7 +332,10 @@ fn volume_info(guid_path: &str) -> VolumeInfo {
 
 /// Disk info for every disk interface on `instance` (a USBSTOR/UASPSTOR/SCSI disk node).
 pub fn read(instance: &str) -> Vec<DiskInfo> {
-    cfg::interfaces_of(&GUID_DEVINTERFACE_DISK, instance).iter().map(|p| read_disk(instance, p)).collect()
+    cfg::interfaces_of(&GUID_DEVINTERFACE_DISK, instance)
+        .iter()
+        .map(|p| read_disk(instance, p))
+        .collect()
 }
 
 /// Names for the volume flag bits that matter for triage.
@@ -302,5 +350,9 @@ pub fn volume_flag_names(f: u32) -> Vec<&'static str> {
         (0x0000_8000, "reparse points"),
         (0x2000_0000, "DAX"),
     ];
-    FLAGS.iter().filter(|(b, _)| f & b != 0).map(|(_, n)| *n).collect()
+    FLAGS
+        .iter()
+        .filter(|(b, _)| f & b != 0)
+        .map(|(_, n)| *n)
+        .collect()
 }

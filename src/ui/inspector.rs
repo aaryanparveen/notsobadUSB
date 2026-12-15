@@ -31,7 +31,9 @@ pub fn show(app: &mut App, ctx: &Context, ui: &mut Ui, r: Rect) {
         && !held
         && !dev.switched_off
         && dev.origin == super::state::Origin::New
-        && dev.surfaces.contains(&super::state::IfaceClassKey::of(IfaceClass::Keyboard))
+        && dev
+            .surfaces
+            .contains(&super::state::IfaceClassKey::of(IfaceClass::Keyboard))
         && !report.as_ref().is_some_and(|r| r.driverless);
     let status: Option<(Badge, &str)> = match super::rail::status_badge(app, dev) {
         Badge::Disconnected => Some((Badge::Disconnected, "DISCONNECTED")),
@@ -44,36 +46,109 @@ pub fn show(app: &mut App, ctx: &Context, ui: &mut Ui, r: Rect) {
     let hx = r.min.x + 24.0;
     let hy = r.min.y + 20.0;
     let plate = Rect::from_min_size(pos2(hx, hy), vec2(56.0, 56.0));
-    let danger = report.as_ref().map(|r| r.risk.level == crate::device::risk::Level::Danger).unwrap_or(false) || held;
-    p.rect_filled(plate, 0.0, if !present { RAISED } else if danger { VERM } else { RAISED });
+    let danger = report
+        .as_ref()
+        .map(|r| r.risk.level == crate::device::risk::Level::Danger)
+        .unwrap_or(false)
+        || held;
+    p.rect_filled(
+        plate,
+        0.0,
+        if !present {
+            RAISED
+        } else if danger {
+            VERM
+        } else {
+            RAISED
+        },
+    );
     let icon = widgets::icon_for_surfaces(report.as_deref(), &surfaces);
-    app.gfx.icon(ctx, &p, plate.min + vec2(10.0, 10.0), icon, 3.0, if !present { T_DIS } else if danger { ON_INK } else { T1 }, 2);
+    app.gfx.icon(
+        ctx,
+        &p,
+        plate.min + vec2(10.0, 10.0),
+        icon,
+        3.0,
+        if !present {
+            T_DIS
+        } else if danger {
+            ON_INK
+        } else {
+            T1
+        },
+        2,
+    );
     let kind = if held {
         Badge::Danger
     } else {
-        report.as_ref().map(|r| Badge::of(r.risk.level)).unwrap_or(Badge::Unknown)
+        report
+            .as_ref()
+            .map(|r| Badge::of(r.risk.level))
+            .unwrap_or(Badge::Unknown)
     };
     let vw = app.gfx.ptext_size(kind.label(), 3.0, false).x + 46.0;
     let text_w = (r.max.x - 24.0 - vw - 24.0 - (hx + 72.0)).max(120.0);
-    widgets::clip(ctx, &p, pos2(hx + 72.0, hy - 2.0), &title, ui_strong(22.0), if present { T1 } else { T2 }, text_w);
+    widgets::clip(
+        ctx,
+        &p,
+        pos2(hx + 72.0, hy - 2.0),
+        &title,
+        ui_strong(22.0),
+        if present { T1 } else { T2 },
+        text_w,
+    );
     let mut idy = hy + 32.0;
     if let Some((skind, slabel)) = status {
         let bw = widgets::job_w(ctx, caps(slabel, T1)) + 24.0;
-        let mut cx = Cx { ctx, gfx: &mut app.gfx };
-        let br = widgets::badge(&mut cx, &p, pos2(hx + 72.0 + bw, hy + 30.0), skind, Some(slabel));
+        let mut cx = Cx {
+            ctx,
+            gfx: &mut app.gfx,
+        };
+        let br = widgets::badge(
+            &mut cx,
+            &p,
+            pos2(hx + 72.0 + bw, hy + 30.0),
+            skind,
+            Some(slabel),
+        );
         if let Some(t) = gone_at.as_deref().filter(|_| skind == Badge::Disconnected) {
-            p.text(pos2(br.max.x + 8.0, br.center().y), Align2::LEFT_CENTER, t, monof(12.0), T2);
+            p.text(
+                pos2(br.max.x + 8.0, br.center().y),
+                Align2::LEFT_CENTER,
+                t,
+                monof(12.0),
+                T2,
+            );
         }
         idy = hy + 54.0;
     }
-    let pr = widgets::clip(ctx, &p, pos2(hx + 72.0, idy), &id, monof(12.0), T3, text_w - 24.0);
+    let pr = widgets::clip(
+        ctx,
+        &p,
+        pos2(hx + 72.0, idy),
+        &id,
+        monof(12.0),
+        T3,
+        text_w - 24.0,
+    );
     let cr = Rect::from_min_size(pos2(pr.max.x + 6.0, idy), vec2(14.0, 14.0));
     let cresp = widgets::hit(ui, cr.expand(3.0), ("copyid", &id)).on_hover_text("Copy instance ID");
-    app.gfx.icon(ctx, &p, cr.min, "copy", 1.0, if cresp.hovered() { T1 } else { T3 }, 2);
+    app.gfx.icon(
+        ctx,
+        &p,
+        cr.min,
+        "copy",
+        1.0,
+        if cresp.hovered() { T1 } else { T3 },
+        2,
+    );
     if cresp.clicked() {
         widgets::copy(ctx, id.clone());
     }
-    let mut cx = Cx { ctx, gfx: &mut app.gfx };
+    let mut cx = Cx {
+        ctx,
+        gfx: &mut app.gfx,
+    };
     widgets::verdict_big(&mut cx, &p, pos2(r.max.x - 24.0, hy), kind);
 
     // ---- tabs
@@ -81,15 +156,44 @@ pub fn show(app: &mut App, ctx: &Context, ui: &mut Ui, r: Rect) {
     widgets::hsep(&p, r.min.x, r.max.x, ty + 39.0);
     let (nifs, nprops) = report
         .as_deref()
-        .map(|r| (r.usb.as_ref().and_then(|u| u.config.as_ref()).map(|c| c.interfaces.iter().filter(|i| i.alt == 0).count()).unwrap_or(0), r.nodes.iter().map(|n| n.props.len()).sum::<usize>()))
+        .map(|r| {
+            (
+                r.usb
+                    .as_ref()
+                    .and_then(|u| u.config.as_ref())
+                    .map(|c| c.interfaces.iter().filter(|i| i.alt == 0).count())
+                    .unwrap_or(0),
+                r.nodes.iter().map(|n| n.props.len()).sum::<usize>(),
+            )
+        })
         .unwrap_or((0, 0));
-    let has_storage = report.as_ref().map(|r| !r.disks.is_empty()).unwrap_or(false);
+    let has_storage = report
+        .as_ref()
+        .map(|r| !r.disks.is_empty())
+        .unwrap_or(false);
     let tabs: Vec<(Tab, &str, Option<String>)> = vec![
         (Tab::Overview, "Overview", None),
-        (Tab::Descriptors, "Descriptors", (nifs > 0).then(|| format!("{nifs} IF"))),
-        (Tab::Interfaces, "Interfaces", report.as_ref().map(|r| r.nodes.len().to_string())),
+        (
+            Tab::Descriptors,
+            "Descriptors",
+            (nifs > 0).then(|| format!("{nifs} IF")),
+        ),
+        (
+            Tab::Interfaces,
+            "Interfaces",
+            report.as_ref().map(|r| r.nodes.len().to_string()),
+        ),
         (Tab::Driver, "Driver stack", None),
-        (Tab::Storage, "Storage", has_storage.then(|| report.as_ref().map(|r| r.disks.len().to_string()).unwrap_or_default())),
+        (
+            Tab::Storage,
+            "Storage",
+            has_storage.then(|| {
+                report
+                    .as_ref()
+                    .map(|r| r.disks.len().to_string())
+                    .unwrap_or_default()
+            }),
+        ),
         (Tab::Properties, "Properties", Some(nprops.to_string())),
         (Tab::Dump, "Dump", None),
     ];
@@ -109,20 +213,52 @@ pub fn show(app: &mut App, ctx: &Context, ui: &mut Ui, r: Rect) {
     // Actions; icons only when the tabs need the room (narrow window).
     if let Some(rep) = report.clone() {
         let tabs_end = x;
-        let mut cx = Cx { ctx, gfx: &mut app.gfx };
-        let full = widgets::button_w(ctx, "Save report", true, true) + widgets::button_w(ctx, "Copy report", true, true) + 4.0;
+        let mut cx = Cx {
+            ctx,
+            gfx: &mut app.gfx,
+        };
+        let full = widgets::button_w(ctx, "Save report", true, true)
+            + widgets::button_w(ctx, "Copy report", true, true)
+            + 4.0;
         let compact = r.max.x - 16.0 - full < tabs_end + 8.0;
-        let (l2, l1) = if compact { ("", "") } else { ("Save report", "Copy report") };
-        let w2 = if compact { 28.0 } else { widgets::button_w(ctx, l2, true, true) };
+        let (l2, l1) = if compact {
+            ("", "")
+        } else {
+            ("Save report", "Copy report")
+        };
+        let w2 = if compact {
+            28.0
+        } else {
+            widgets::button_w(ctx, l2, true, true)
+        };
         let r2 = Rect::from_min_size(pos2(r.max.x - 16.0 - w2, ty + 6.0), vec2(w2, 28.0));
-        if widgets::button(&mut cx, ui, &p, r2, l2, Some("arrowout"), Btn::Ghost, "save").on_hover_text("Save report").clicked() {
+        if widgets::button(
+            &mut cx,
+            ui,
+            &p,
+            r2,
+            l2,
+            Some("arrowout"),
+            Btn::Ghost,
+            "save",
+        )
+        .on_hover_text("Save report")
+        .clicked()
+        {
             if let Some(path) = save_report(&rep) {
                 super::open_folder(path.parent().unwrap_or(&path));
             }
         }
-        let w1 = if compact { 28.0 } else { widgets::button_w(ctx, l1, true, true) };
+        let w1 = if compact {
+            28.0
+        } else {
+            widgets::button_w(ctx, l1, true, true)
+        };
         let r1 = Rect::from_min_size(pos2(r2.min.x - 4.0 - w1, ty + 6.0), vec2(w1, 28.0));
-        if widgets::button(&mut cx, ui, &p, r1, l1, Some("copy"), Btn::Ghost, "copyrep").on_hover_text("Copy report").clicked() {
+        if widgets::button(&mut cx, ui, &p, r1, l1, Some("copy"), Btn::Ghost, "copyrep")
+            .on_hover_text("Copy report")
+            .clicked()
+        {
             widgets::copy(ctx, report_text(&rep));
         }
     }
@@ -134,14 +270,46 @@ pub fn show(app: &mut App, ctx: &Context, ui: &mut Ui, r: Rect) {
     if let Some(id) = sel_id.filter(|id| app.model.device(id).is_some_and(|d| d.switched_off)) {
         let bar = Rect::from_min_size(pos2(r.min.x, content_top), vec2(r.width(), 44.0));
         p.rect_filled(bar, 0.0, VERM_FIELD);
-        p.rect_filled(Rect::from_min_size(bar.min, vec2(3.0, bar.height())), 0.0, VERM);
-        app.gfx.icon(ctx, &p, pos2(bar.min.x + 24.0, bar.center().y - 6.0), "lock", 1.0, VERM, 2);
-        let t = p.text(pos2(bar.min.x + 44.0, bar.center().y), Align2::LEFT_CENTER, "Switched off", ui_strong(14.0), T1);
-        let mut cx = Cx { ctx, gfx: &mut app.gfx };
+        p.rect_filled(
+            Rect::from_min_size(bar.min, vec2(3.0, bar.height())),
+            0.0,
+            VERM,
+        );
+        app.gfx.icon(
+            ctx,
+            &p,
+            pos2(bar.min.x + 24.0, bar.center().y - 6.0),
+            "lock",
+            1.0,
+            VERM,
+            2,
+        );
+        let t = p.text(
+            pos2(bar.min.x + 44.0, bar.center().y),
+            Align2::LEFT_CENTER,
+            "Switched off",
+            ui_strong(14.0),
+            T1,
+        );
+        let mut cx = Cx {
+            ctx,
+            gfx: &mut app.gfx,
+        };
         let w = widgets::button_w(ctx, "Allow it", false, true);
         let br = Rect::from_min_size(pos2(t.max.x + 16.0, bar.min.y + 8.0), vec2(w, 28.0));
-        let resp = widgets::button(&mut cx, ui, &p, br, "Allow it", None, Btn::Primary, "allow-off")
-            .on_hover_text("Until you unplug it. Your own keyboard and mouse are not affected either way.");
+        let resp = widgets::button(
+            &mut cx,
+            ui,
+            &p,
+            br,
+            "Allow it",
+            None,
+            Btn::Primary,
+            "allow-off",
+        )
+        .on_hover_text(
+            "Until you unplug it. Your own keyboard and mouse are not affected either way.",
+        );
         if resp.clicked() {
             if let Some(e) = &app.engine {
                 e.allow_switched_off(&id);
@@ -150,21 +318,67 @@ pub fn show(app: &mut App, ctx: &Context, ui: &mut Ui, r: Rect) {
         content_top += 44.0;
     }
     // ---- approval card for devices the quarantine gate is holding
-    let sel_off = app.model.selected.as_deref().and_then(|id| app.model.device(id)).is_some_and(|d| d.switched_off);
-    if let Some(rep) = report.as_ref().filter(|r| r.driverless && r.present && app.model.gate.enabled && !sel_off) {
-        let dev_id = app.model.selected.clone().unwrap_or_else(|| rep.instance.clone());
-        let outcome = app.model.gate_outcome.as_ref().filter(|(d, _, _)| *d == dev_id).cloned();
+    let sel_off = app
+        .model
+        .selected
+        .as_deref()
+        .and_then(|id| app.model.device(id))
+        .is_some_and(|d| d.switched_off);
+    if let Some(rep) = report
+        .as_ref()
+        .filter(|r| r.driverless && r.present && app.model.gate.enabled && !sel_off)
+    {
+        let dev_id = app
+            .model
+            .selected
+            .clone()
+            .unwrap_or_else(|| rep.instance.clone());
+        let outcome = app
+            .model
+            .gate_outcome
+            .as_ref()
+            .filter(|(d, _, _)| *d == dev_id)
+            .cloned();
         let busy = app.model.gate_busy;
         if app.model.gate_dismissed.contains(&dev_id) && !busy {
             // Collapsed: kept blocked this session.
             let bar = Rect::from_min_size(pos2(r.min.x, content_top), vec2(r.width(), 40.0));
             p.rect_filled(bar, 0.0, ASH_FIELD);
-            app.gfx.icon(ctx, &p, pos2(bar.min.x + 24.0, bar.min.y + 12.0), "lock", 1.0, T3, 2);
-            p.text(pos2(bar.min.x + 44.0, bar.center().y), Align2::LEFT_CENTER, "Kept blocked", uif(13.0), T2);
+            app.gfx.icon(
+                ctx,
+                &p,
+                pos2(bar.min.x + 24.0, bar.min.y + 12.0),
+                "lock",
+                1.0,
+                T3,
+                2,
+            );
+            p.text(
+                pos2(bar.min.x + 44.0, bar.center().y),
+                Align2::LEFT_CENTER,
+                "Kept blocked",
+                uif(13.0),
+                T2,
+            );
             let w = widgets::button_w(ctx, "Decide again", false, true);
-            let br = Rect::from_min_size(pos2(bar.max.x - 16.0 - w, bar.min.y + 6.0), vec2(w, 28.0));
-            let mut cx = Cx { ctx, gfx: &mut app.gfx };
-            if widgets::button(&mut cx, ui, &p, br, "Decide again", None, Btn::Ghost, "gate-again").clicked() {
+            let br =
+                Rect::from_min_size(pos2(bar.max.x - 16.0 - w, bar.min.y + 6.0), vec2(w, 28.0));
+            let mut cx = Cx {
+                ctx,
+                gfx: &mut app.gfx,
+            };
+            if widgets::button(
+                &mut cx,
+                ui,
+                &p,
+                br,
+                "Decide again",
+                None,
+                Btn::Ghost,
+                "gate-again",
+            )
+            .clicked()
+            {
                 app.model.gate_dismissed.remove(&dev_id);
             }
             content_top += 40.0;
@@ -180,23 +394,65 @@ pub fn show(app: &mut App, ctx: &Context, ui: &mut Ui, r: Rect) {
             const CARD_H: f32 = 48.0;
             let bar = Rect::from_min_size(pos2(r.min.x, content_top), vec2(r.width(), CARD_H));
             p.rect_filled(bar, 0.0, field);
-            p.rect_filled(Rect::from_min_size(bar.min, vec2(3.0, bar.height())), 0.0, accent);
-            app.gfx.icon(ctx, &p, pos2(bar.min.x + 24.0, bar.center().y - 6.0), "lock", 1.0, accent, 2);
-            let head = p.text(pos2(bar.min.x + 44.0, bar.center().y), Align2::LEFT_CENTER, "Waiting for your OK", ui_strong(14.0), T1);
+            p.rect_filled(
+                Rect::from_min_size(bar.min, vec2(3.0, bar.height())),
+                0.0,
+                accent,
+            );
+            app.gfx.icon(
+                ctx,
+                &p,
+                pos2(bar.min.x + 24.0, bar.center().y - 6.0),
+                "lock",
+                1.0,
+                accent,
+                2,
+            );
+            let head = p.text(
+                pos2(bar.min.x + 44.0, bar.center().y),
+                Align2::LEFT_CENTER,
+                "Waiting for your OK",
+                ui_strong(14.0),
+                T1,
+            );
             let _ = level;
-            let ifs: Vec<u8> = rep.usb.as_ref().and_then(|u| u.config.as_ref()).map(|c| c.interfaces.iter().map(|i| i.class).collect()).unwrap_or_default();
+            let ifs: Vec<u8> = rep
+                .usb
+                .as_ref()
+                .and_then(|u| u.config.as_ref())
+                .map(|c| c.interfaces.iter().map(|i| i.class).collect())
+                .unwrap_or_default();
             let dev_class = rep.usb.as_ref().map(|u| u.device.class).unwrap_or(0);
             let has = |c: u8| ifs.contains(&c) || dev_class == c;
             let hid = crate::gate::has_hid(rep);
             // (label, mode, always, tooltip); None mode = keep blocked.
             let mut btns: Vec<(&str, Option<crate::gate::Mode>, bool, &str)> = Vec::new();
             if has(0x08) {
-                btns.push(("Allow storage, read-only", Some(crate::gate::Mode::StorageReadOnly), false, "Files can be read, not changed. Everything else stays blocked."));
+                btns.push((
+                    "Allow storage, read-only",
+                    Some(crate::gate::Mode::StorageReadOnly),
+                    false,
+                    "Files can be read, not changed. Everything else stays blocked.",
+                ));
             }
             if has(0x03) {
-                btns.push(("Allow keyboard/mouse", Some(crate::gate::Mode::HidOnly), false, "Only its keyboard and mouse. Storage, network and serial stay blocked."));
+                btns.push((
+                    "Allow keyboard/mouse",
+                    Some(crate::gate::Mode::HidOnly),
+                    false,
+                    "Only its keyboard and mouse. Storage, network and serial stay blocked.",
+                ));
             }
-            btns.push(("Allow all once", Some(crate::gate::Mode::Full), false, if hid { "Everything, its keyboard included, until you unplug it." } else { "Everything, until you unplug it." }));
+            btns.push((
+                "Allow all once",
+                Some(crate::gate::Mode::Full),
+                false,
+                if hid {
+                    "Everything, its keyboard included, until you unplug it."
+                } else {
+                    "Everything, until you unplug it."
+                },
+            ));
             if rep.serial_is_unique {
                 btns.push(("Allow all always", Some(crate::gate::Mode::Full), true, if hid { "Everything, its keyboard included, whenever this exact device is plugged in." } else { "Everything, whenever this exact device is plugged in." }));
             }
@@ -213,8 +469,15 @@ pub fn show(app: &mut App, ctx: &Context, ui: &mut Ui, r: Rect) {
                     _ if i == 0 => Btn::Primary,
                     _ => Btn::Secondary,
                 };
-                let mut cx = Cx { ctx, gfx: &mut app.gfx };
-                if widgets::button(&mut cx, ui, &p, br, label, None, kind, ("gate", i)).on_hover_text(*tip).clicked() && !busy {
+                let mut cx = Cx {
+                    ctx,
+                    gfx: &mut app.gfx,
+                };
+                if widgets::button(&mut cx, ui, &p, br, label, None, kind, ("gate", i))
+                    .on_hover_text(*tip)
+                    .clicked()
+                    && !busy
+                {
                     clicked = Some((*mode, *always));
                 }
                 x = br.max.x + 8.0;
@@ -224,7 +487,10 @@ pub fn show(app: &mut App, ctx: &Context, ui: &mut Ui, r: Rect) {
                 let label = "Capture";
                 let w = widgets::button_w(ctx, label, false, true);
                 let br = Rect::from_min_size(pos2(x, by), vec2(w, 28.0));
-                let mut cx = Cx { ctx, gfx: &mut app.gfx };
+                let mut cx = Cx {
+                    ctx,
+                    gfx: &mut app.gfx,
+                };
                 let busy_cap = app.capture_proc.is_some();
                 if widgets::button(&mut cx, ui, &p, br, label, None, Btn::Secondary, "gate-capture")
                     .on_hover_text("Puts Microsoft's WinUSB driver on it in place of its own and shows what it types. Nothing it sends reaches Windows. Stop puts it back.")
@@ -238,13 +504,31 @@ pub fn show(app: &mut App, ctx: &Context, ui: &mut Ui, r: Rect) {
                 x = br.max.x + 8.0;
             }
             // A status only while busy or after a result.
-            let status: Option<(String, Color32)> = if busy && app.model.gate_inflight.as_deref() == Some(dev_id.as_str()) {
-                Some(("Answer the admin prompt…".into(), T2))
-            } else {
-                outcome.map(|(_, ok, msg)| (if ok { format!("Done: {msg}") } else { format!("Not allowed: {msg}") }, if ok { MINT } else { VERM }))
-            };
+            let status: Option<(String, Color32)> =
+                if busy && app.model.gate_inflight.as_deref() == Some(dev_id.as_str()) {
+                    Some(("Answer the admin prompt…".into(), T2))
+                } else {
+                    outcome.map(|(_, ok, msg)| {
+                        (
+                            if ok {
+                                format!("Done: {msg}")
+                            } else {
+                                format!("Not allowed: {msg}")
+                            },
+                            if ok { MINT } else { VERM },
+                        )
+                    })
+                };
             if let Some((t, c)) = status {
-                widgets::clip(ctx, &p, pos2(x + 8.0, by + 6.0), &t, uif(12.0), c, (bar.max.x - x - 24.0).max(40.0));
+                widgets::clip(
+                    ctx,
+                    &p,
+                    pos2(x + 8.0, by + 6.0),
+                    &t,
+                    uif(12.0),
+                    c,
+                    (bar.max.x - x - 24.0).max(40.0),
+                );
             }
             match clicked {
                 Some((Some(mode), always)) => {
@@ -266,20 +550,62 @@ pub fn show(app: &mut App, ctx: &Context, ui: &mut Ui, r: Rect) {
     }
 
     // ---- live capture of this device
-    let cap = app.model.selected.as_deref().and_then(|id| app.model.device(id)).and_then(|d| d.capture.clone());
+    let cap = app
+        .model
+        .selected
+        .as_deref()
+        .and_then(|id| app.model.device(id))
+        .and_then(|d| d.capture.clone());
     if let Some(c) = cap {
         const CAP_H: f32 = 168.0;
         let bar = Rect::from_min_size(pos2(r.min.x, content_top), vec2(r.width(), CAP_H));
-        let accent = if c.failed { VERM } else if c.live { AMBER } else { MINT };
+        let accent = if c.failed {
+            VERM
+        } else if c.live {
+            AMBER
+        } else {
+            MINT
+        };
         p.rect_filled(bar, 0.0, PANEL);
-        p.rect_filled(Rect::from_min_size(bar.min, vec2(3.0, bar.height())), 0.0, accent);
-        let head = p.text(pos2(bar.min.x + 24.0, bar.min.y + 20.0), Align2::LEFT_CENTER, if c.live { "Capturing" } else { "Capture" }, ui_strong(14.0), T1);
-        p.text(pos2(head.max.x + 12.0, bar.min.y + 20.0), Align2::LEFT_CENTER, format!("{} keys", c.keys), monof(11.0), T3);
-        widgets::clip(ctx, &p, pos2(head.max.x + 90.0, bar.min.y + 13.0), &c.status, uif(12.0), if c.failed { VERM } else { T2 }, (bar.max.x - head.max.x - 220.0).max(60.0));
-        let (label, kind) = if c.live { ("Stop", Btn::Primary) } else { ("Clear", Btn::Ghost) };
+        p.rect_filled(
+            Rect::from_min_size(bar.min, vec2(3.0, bar.height())),
+            0.0,
+            accent,
+        );
+        let head = p.text(
+            pos2(bar.min.x + 24.0, bar.min.y + 20.0),
+            Align2::LEFT_CENTER,
+            if c.live { "Capturing" } else { "Capture" },
+            ui_strong(14.0),
+            T1,
+        );
+        p.text(
+            pos2(head.max.x + 12.0, bar.min.y + 20.0),
+            Align2::LEFT_CENTER,
+            format!("{} keys", c.keys),
+            monof(11.0),
+            T3,
+        );
+        widgets::clip(
+            ctx,
+            &p,
+            pos2(head.max.x + 90.0, bar.min.y + 13.0),
+            &c.status,
+            uif(12.0),
+            if c.failed { VERM } else { T2 },
+            (bar.max.x - head.max.x - 220.0).max(60.0),
+        );
+        let (label, kind) = if c.live {
+            ("Stop", Btn::Primary)
+        } else {
+            ("Clear", Btn::Ghost)
+        };
         let w = widgets::button_w(ctx, label, false, true);
         let br = Rect::from_min_size(pos2(bar.max.x - 16.0 - w, bar.min.y + 6.0), vec2(w, 28.0));
-        let mut cx = Cx { ctx, gfx: &mut app.gfx };
+        let mut cx = Cx {
+            ctx,
+            gfx: &mut app.gfx,
+        };
         if widgets::button(&mut cx, ui, &p, br, label, None, kind, "cap-btn").clicked() {
             if c.live {
                 app.capture_stop();
@@ -294,18 +620,43 @@ pub fn show(app: &mut App, ctx: &Context, ui: &mut Ui, r: Rect) {
             let lines: Vec<&str> = c.typed.lines().collect();
             let tail = lines.len().saturating_sub(5);
             let t = lines[tail..].join("\n");
-            if t.is_empty() { if c.live { "nothing typed yet".into() } else { "nothing typed".into() } } else { t }
+            if t.is_empty() {
+                if c.live {
+                    "nothing typed yet".into()
+                } else {
+                    "nothing typed".into()
+                }
+            } else {
+                t
+            }
         };
-        let tb = Rect::from_min_size(pos2(bar.min.x + 24.0, bar.min.y + 40.0), vec2(bar.width() - 48.0, CAP_H - 52.0));
+        let tb = Rect::from_min_size(
+            pos2(bar.min.x + 24.0, bar.min.y + 40.0),
+            vec2(bar.width() - 48.0, CAP_H - 52.0),
+        );
         p.rect_filled(tb, 0.0, GROUND);
-        let mut j = job(&shown, monof(13.0), if c.typed.is_empty() { T3 } else { T1 }, 0.0, Some(18.0));
+        let mut j = job(
+            &shown,
+            monof(13.0),
+            if c.typed.is_empty() { T3 } else { T1 },
+            0.0,
+            Some(18.0),
+        );
         j.wrap.max_width = tb.width() - 20.0;
         let g = ctx.fonts(|f| f.layout_job(j));
         p.with_clip_rect(tb).galley(tb.min + vec2(10.0, 8.0), g, T1);
         if !c.typed.is_empty() {
             let cr = Rect::from_min_size(pos2(tb.max.x - 30.0, tb.min.y + 6.0), vec2(24.0, 24.0));
             let resp = widgets::hit(ui, cr, "cap-copy").on_hover_text("Copy what it typed");
-            app.gfx.icon(ctx, &p, cr.min + vec2(6.0, 6.0), "copy", 1.0, if resp.hovered() { T1 } else { T3 }, 2);
+            app.gfx.icon(
+                ctx,
+                &p,
+                cr.min + vec2(6.0, 6.0),
+                "copy",
+                1.0,
+                if resp.hovered() { T1 } else { T3 },
+                2,
+            );
             if resp.clicked() {
                 widgets::copy(ctx, c.typed.clone());
             }
@@ -317,39 +668,90 @@ pub fn show(app: &mut App, ctx: &Context, ui: &mut Ui, r: Rect) {
     let content = Rect::from_min_max(pos2(r.min.x, content_top), r.max);
     let Some(rep) = report else {
         let pc = ui.painter().with_clip_rect(content);
-        app.gfx.ptext(ctx, &pc, content.min + vec2(24.0, 24.0), "READING", 3.0, T3, Pt::default());
-        pc.text(content.min + vec2(24.0, 60.0), Align2::LEFT_TOP, "Reading its details…", uif(13.0), T3);
+        app.gfx.ptext(
+            ctx,
+            &pc,
+            content.min + vec2(24.0, 24.0),
+            "READING",
+            3.0,
+            T3,
+            Pt::default(),
+        );
+        pc.text(
+            content.min + vec2(24.0, 60.0),
+            Align2::LEFT_TOP,
+            "Reading its details…",
+            uif(13.0),
+            T3,
+        );
         return;
     };
-    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(content).layout(egui::Layout::top_down(egui::Align::Min)));
+    let mut child = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(content)
+            .layout(egui::Layout::top_down(egui::Align::Min)),
+    );
     let key = format!("insp:{:?}:{}", app.tab as u8, rep.instance);
-    let prev_h = ctx.data(|d| d.get_temp::<f32>(egui::Id::new(&key))).unwrap_or(content.height());
-    egui::ScrollArea::vertical().id_salt(("insp", app.tab as u8, &rep.instance)).auto_shrink([false, false]).show(&mut child, |ui| {
-        let (area, _) = ui.allocate_exact_size(vec2(content.width(), prev_h.max(content.height() - 2.0)), Sense::hover());
-        let p = ui.painter().clone();
-        let mut cx = Cx { ctx, gfx: &mut app.gfx };
-        let h = match app.tab {
-            Tab::Overview => overview(&mut cx, ui, &p, area, &rep),
-            Tab::Descriptors => descriptors(&mut cx, ui, &p, area, &rep),
-            Tab::Interfaces => interfaces(&mut cx, ui, &p, area, &rep),
-            Tab::Driver => driver(&mut cx, ui, &p, area, &rep),
-            Tab::Storage => storage_tab(&mut cx, ui, &p, area, &rep),
-            Tab::Properties => properties(&mut cx, ui, &p, area, &rep),
-            Tab::Dump => dump(&mut cx, ui, &p, area, &rep, &mut app.dump_query, &mut app.dump_focus),
-        };
-        let h = h + 32.0;
-        if (h - prev_h).abs() > 0.5 {
-            ctx.data_mut(|d| d.insert_temp(egui::Id::new(&key), h));
-            ctx.request_repaint();
-        }
-    });
+    let prev_h = ctx
+        .data(|d| d.get_temp::<f32>(egui::Id::new(&key)))
+        .unwrap_or(content.height());
+    egui::ScrollArea::vertical()
+        .id_salt(("insp", app.tab as u8, &rep.instance))
+        .auto_shrink([false, false])
+        .show(&mut child, |ui| {
+            let (area, _) = ui.allocate_exact_size(
+                vec2(content.width(), prev_h.max(content.height() - 2.0)),
+                Sense::hover(),
+            );
+            let p = ui.painter().clone();
+            let mut cx = Cx {
+                ctx,
+                gfx: &mut app.gfx,
+            };
+            let h = match app.tab {
+                Tab::Overview => overview(&mut cx, ui, &p, area, &rep),
+                Tab::Descriptors => descriptors(&mut cx, ui, &p, area, &rep),
+                Tab::Interfaces => interfaces(&mut cx, ui, &p, area, &rep),
+                Tab::Driver => driver(&mut cx, ui, &p, area, &rep),
+                Tab::Storage => storage_tab(&mut cx, ui, &p, area, &rep),
+                Tab::Properties => properties(&mut cx, ui, &p, area, &rep),
+                Tab::Dump => dump(
+                    &mut cx,
+                    ui,
+                    &p,
+                    area,
+                    &rep,
+                    &mut app.dump_query,
+                    &mut app.dump_focus,
+                ),
+            };
+            let h = h + 32.0;
+            if (h - prev_h).abs() > 0.5 {
+                ctx.data_mut(|d| d.insert_temp(egui::Id::new(&key), h));
+                ctx.request_repaint();
+            }
+        });
 }
 
 fn empty(app: &mut App, ctx: &Context, p: &Painter, r: Rect) {
     let c = r.center();
     let s = app.gfx.ptext_size("NO DEVICE", 4.0, false);
-    app.gfx.ptext(ctx, p, pos2(c.x - s.x / 2.0, c.y - 40.0), "NO DEVICE", 4.0, T3, Pt::default());
-    p.text(pos2(c.x, c.y + 10.0), Align2::CENTER_TOP, "Plug something in, or pick a device on the left.", uif(13.0), T3);
+    app.gfx.ptext(
+        ctx,
+        p,
+        pos2(c.x - s.x / 2.0, c.y - 40.0),
+        "NO DEVICE",
+        4.0,
+        T3,
+        Pt::default(),
+    );
+    p.text(
+        pos2(c.x, c.y + 10.0),
+        Align2::CENTER_TOP,
+        "Plug something in, or pick a device on the left.",
+        uif(13.0),
+        T3,
+    );
 }
 
 // ------------------------------------------------------------------ helpers
@@ -363,8 +765,21 @@ struct Col {
 /// A finding: icon, sentence, evidence at the right. A sentence that does not fit ends in
 /// "…"; clicking the row shows all of it (click again to fold).
 #[allow(clippy::too_many_arguments)]
-fn reason_row(cx: &mut Cx, ui: &Ui, p: &Painter, c: &mut Col, icon: &str, color: Color32, text: &str, ev: &str) {
-    let ew = if ev.is_empty() { 0.0 } else { widgets::text_w(cx.ctx, ev, monof(12.0)) + 12.0 };
+fn reason_row(
+    cx: &mut Cx,
+    ui: &Ui,
+    p: &Painter,
+    c: &mut Col,
+    icon: &str,
+    color: Color32,
+    text: &str,
+    ev: &str,
+) {
+    let ew = if ev.is_empty() {
+        0.0
+    } else {
+        widgets::text_w(cx.ctx, ev, monof(12.0)) + 12.0
+    };
     let tw = c.w - 22.0 - ew;
     let fits = widgets::text_w(cx.ctx, text, uif(13.0)) <= tw;
     let key = egui::Id::new(("reason-open", text));
@@ -387,15 +802,30 @@ fn reason_row(cx: &mut Cx, ui: &Ui, p: &Painter, c: &mut Col, icon: &str, color:
             cx.ctx.request_repaint();
         }
     }
-    cx.gfx.icon(cx.ctx, p, pos2(c.x, c.y + 7.0), icon, 1.0, color, 2);
+    cx.gfx
+        .icon(cx.ctx, p, pos2(c.x, c.y + 7.0), icon, 1.0, color, 2);
     match full {
         Some(g) => p.galley(pos2(c.x + 22.0, c.y + 4.0), g, T1),
         None => {
-            widgets::clip(cx.ctx, p, pos2(c.x + 22.0, c.y + 4.0), text, uif(13.0), T1, tw);
+            widgets::clip(
+                cx.ctx,
+                p,
+                pos2(c.x + 22.0, c.y + 4.0),
+                text,
+                uif(13.0),
+                T1,
+                tw,
+            );
         }
     }
     if !ev.is_empty() {
-        p.text(pos2(c.x + c.w, c.y + 13.0), Align2::RIGHT_CENTER, ev, monof(12.0), T2);
+        p.text(
+            pos2(c.x + c.w, c.y + 13.0),
+            Align2::RIGHT_CENTER,
+            ev,
+            monof(12.0),
+            T2,
+        );
     }
     c.y += h;
 }
@@ -403,7 +833,18 @@ fn reason_row(cx: &mut Cx, ui: &Ui, p: &Painter, c: &mut Col, icon: &str, color:
 /// A key/value row: label and value, nothing beside them (a fact worth keeping goes into the
 /// value). Click copies the value.
 fn kv(cx: &mut Cx, ui: &Ui, p: &Painter, c: &mut Col, k: &str, v: &str) {
-    let (resp, h) = widgets::kv(cx, ui, p, pos2(c.x, c.y), c.w, 132.0, k, v, T1, ("kv", k, c.x as i32, c.y as i32));
+    let (resp, h) = widgets::kv(
+        cx,
+        ui,
+        p,
+        pos2(c.x, c.y),
+        c.w,
+        132.0,
+        k,
+        v,
+        T1,
+        ("kv", k, c.x as i32, c.y as i32),
+    );
     if resp.clicked() {
         widgets::copy(cx.ctx, v.to_string());
     }
@@ -414,7 +855,15 @@ fn sec(cx: &mut Cx, p: &Painter, c: &mut Col, t: &str, note: Option<&str>) {
     c.y += widgets::section(cx, p, pos2(c.x, c.y), c.w, t, note);
 }
 
-fn wrap_text(cx: &Cx, p: &Painter, c: &mut Col, s: &str, font: egui::FontId, color: Color32, lh: f32) {
+fn wrap_text(
+    cx: &Cx,
+    p: &Painter,
+    c: &mut Col,
+    s: &str,
+    font: egui::FontId,
+    color: Color32,
+    lh: f32,
+) {
     let mut j = job(s, font, color, 0.0, Some(lh));
     j.wrap.max_width = c.w;
     let g = cx.ctx.fonts(|f| f.layout_job(j));
@@ -457,7 +906,11 @@ fn string_field(u: &UsbInfo, i: u8) -> &'static str {
         "iSerialNumber"
     } else if u.config.as_ref().is_some_and(|c| c.i_config == i) {
         "iConfiguration"
-    } else if u.config.as_ref().is_some_and(|c| c.interfaces.iter().any(|x| x.i_interface == i)) {
+    } else if u
+        .config
+        .as_ref()
+        .is_some_and(|c| c.interfaces.iter().any(|x| x.i_interface == i))
+    {
         "iInterface"
     } else {
         "string"
@@ -469,28 +922,69 @@ fn string_field(u: &UsbInfo, i: u8) -> &'static str {
 fn overview(cx: &mut Cx, ui: &Ui, p: &Painter, a: Rect, r: &DeviceReport) -> f32 {
     // Every fact once: state is in the header and cards, what it is in IDENTITY and
     // CONFIGURATION, what it did in the verdict's findings. Only real findings are listed.
-    let top = Col { x: a.min.x + 24.0, y: a.min.y + 20.0, w: a.width() - 48.0 };
+    let top = Col {
+        x: a.min.x + 24.0,
+        y: a.min.y + 20.0,
+        w: a.width() - 48.0,
+    };
     let colw = ((a.width() - 72.0) / 2.0).max(300.0);
-    let mut l = Col { x: a.min.x + 24.0, y: top.y, w: colw };
-    let mut rc = Col { x: a.min.x + 48.0 + colw, y: top.y, w: colw };
+    let mut l = Col {
+        x: a.min.x + 24.0,
+        y: top.y,
+        w: colw,
+    };
+    let mut rc = Col {
+        x: a.min.x + 48.0 + colw,
+        y: top.y,
+        w: colw,
+    };
 
     // VERDICT
-    sec(cx, p, &mut l, "VERDICT", Some(&format!("score {}", r.risk.score)));
+    sec(
+        cx,
+        p,
+        &mut l,
+        "VERDICT",
+        Some(&format!("score {}", r.risk.score)),
+    );
     // The verdict's first sentence; the advice that follows it is in the tooltip.
     let summary = &r.risk.summary;
-    let first = summary.find(". ").map(|i| &summary[..=i]).unwrap_or(summary);
+    let first = summary
+        .find(". ")
+        .map(|i| &summary[..=i])
+        .unwrap_or(summary);
     let y0 = l.y;
     wrap_text(cx, p, &mut l, first, ui_strong(13.0), T1, 18.0);
     if first.len() < summary.len() {
-        ui.interact(Rect::from_min_size(pos2(l.x, y0), vec2(l.w, l.y - y0)), ui.id().with("verdict-tip"), Sense::hover()).on_hover_text(summary.as_str());
+        ui.interact(
+            Rect::from_min_size(pos2(l.x, y0), vec2(l.w, l.y - y0)),
+            ui.id().with("verdict-tip"),
+            Sense::hover(),
+        )
+        .on_hover_text(summary.as_str());
     }
     l.y += 6.0;
     if let Some(e) = &r.error {
         reason_row(cx, ui, p, &mut l, "danger", VERM, e, "");
     }
     for reason in r.risk.reasons.iter().filter(|x| x.weight > 0) {
-        let (icon, c) = if reason.weight >= 20 { ("danger", VERM) } else if reason.weight >= 8 { ("warn", AMBER) } else { ("info", T3) };
-        reason_row(cx, ui, p, &mut l, icon, c, &reason.text, &format!("+{}", reason.weight));
+        let (icon, c) = if reason.weight >= 20 {
+            ("danger", VERM)
+        } else if reason.weight >= 8 {
+            ("warn", AMBER)
+        } else {
+            ("info", T3)
+        };
+        reason_row(
+            cx,
+            ui,
+            p,
+            &mut l,
+            icon,
+            c,
+            &reason.text,
+            &format!("+{}", reason.weight),
+        );
     }
     l.y += 20.0;
 
@@ -499,10 +993,27 @@ fn overview(cx: &mut Cx, ui: &Ui, p: &Painter, a: Rect, r: &DeviceReport) -> f32
     // what the device says about itself.
     sec(cx, p, &mut l, "IDENTITY", None);
     let vendor = r.vid.and_then(ids::vendor_name);
-    let vid = r.vid.map(|v| format!("{} {}", hex(v), vendor.unwrap_or("unregistered"))).unwrap_or("-".into());
+    let vid = r
+        .vid
+        .map(|v| format!("{} {}", hex(v), vendor.unwrap_or("unregistered")))
+        .unwrap_or("-".into());
     kv(cx, ui, p, &mut l, "idVendor", &vid);
-    kv(cx, ui, p, &mut l, "idProduct", &r.pid.map(hex).unwrap_or("-".into()));
-    kv(cx, ui, p, &mut l, "iSerialNumber", r.serial.as_deref().unwrap_or("none"));
+    kv(
+        cx,
+        ui,
+        p,
+        &mut l,
+        "idProduct",
+        &r.pid.map(hex).unwrap_or("-".into()),
+    );
+    kv(
+        cx,
+        ui,
+        p,
+        &mut l,
+        "iSerialNumber",
+        r.serial.as_deref().unwrap_or("none"),
+    );
     if let Some(m) = &r.claimed_manufacturer {
         kv(cx, ui, p, &mut l, "iManufacturer", &format!("\"{m}\""));
     }
@@ -514,7 +1025,8 @@ fn overview(cx: &mut Cx, ui: &Ui, p: &Painter, a: Rect, r: &DeviceReport) -> f32
 
     // INTERFACES (chips), only when Windows made any.
     let mut chips: Vec<(&str, String, String, bool)> = Vec::new();
-    let mut counts: std::collections::BTreeMap<String, (usize, &str, bool, String)> = Default::default();
+    let mut counts: std::collections::BTreeMap<String, (usize, &str, bool, String)> =
+        Default::default();
     for n in &r.nodes {
         for (c, path) in &n.interface_paths {
             let (icon, risk) = match c {
@@ -528,18 +1040,37 @@ fn overview(cx: &mut Cx, ui: &Ui, p: &Painter, a: Rect, r: &DeviceReport) -> f32
                 _ => ("chip", false),
             };
             let _ = path;
-            let e = counts.entry(c.label().to_string()).or_insert((0, icon, risk, String::new()));
+            let e = counts
+                .entry(c.label().to_string())
+                .or_insert((0, icon, risk, String::new()));
             e.0 += 1;
         }
     }
     for d in &r.disks {
         for v in &d.volumes {
             let m = v.mount_points.first().cloned().unwrap_or_default();
-            counts.insert("VOLUME".into(), (1, "volume", false, format!("{} {}", m.trim_end_matches('\\'), v.filesystem.clone().unwrap_or_default())));
+            counts.insert(
+                "VOLUME".into(),
+                (
+                    1,
+                    "volume",
+                    false,
+                    format!(
+                        "{} {}",
+                        m.trim_end_matches('\\'),
+                        v.filesystem.clone().unwrap_or_default()
+                    ),
+                ),
+            );
         }
     }
     for (label, (n, icon, risk, aside)) in counts {
-        chips.push((icon, label, if n > 1 { format!("×{n}") } else { aside }, risk));
+        chips.push((
+            icon,
+            label,
+            if n > 1 { format!("×{n}") } else { aside },
+            risk,
+        ));
     }
     if !chips.is_empty() {
         sec(cx, p, &mut rc, "INTERFACES", None);
@@ -547,7 +1078,9 @@ fn overview(cx: &mut Cx, ui: &Ui, p: &Painter, a: Rect, r: &DeviceReport) -> f32
     let mut x = rc.x;
     let mut y = rc.y;
     for (icon, label, aside, risk) in &chips {
-        let w = widgets::job_w(cx.ctx, caps(label, T1)) + 40.0 + widgets::text_w(cx.ctx, aside, monof(11.0));
+        let w = widgets::job_w(cx.ctx, caps(label, T1))
+            + 40.0
+            + widgets::text_w(cx.ctx, aside, monof(11.0));
         if x + w > rc.x + rc.w {
             x = rc.x;
             y += 32.0;
@@ -569,17 +1102,56 @@ fn overview(cx: &mut Cx, ui: &Ui, p: &Painter, a: Rect, r: &DeviceReport) -> f32
     // STORAGE
     for d in &r.disks {
         sec(cx, p, &mut rc, "STORAGE", None);
-        let ident = [d.vendor.clone(), d.product.clone(), d.revision.clone()].into_iter().flatten().collect::<Vec<_>>().join(" · ");
+        let ident = [d.vendor.clone(), d.product.clone(), d.revision.clone()]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>()
+            .join(" · ");
         kv(cx, ui, p, &mut rc, "SCSI identity", &ident);
         if d.serial.is_some() && d.serial != r.serial {
-            kv(cx, ui, p, &mut rc, "Disk serial", d.serial.as_deref().unwrap_or("-"));
+            kv(
+                cx,
+                ui,
+                p,
+                &mut rc,
+                "Disk serial",
+                d.serial.as_deref().unwrap_or("-"),
+            );
         }
-        kv(cx, ui, p, &mut rc, "Capacity", &d.size.map(crate::win::human_bytes).unwrap_or("-".into()));
-        kv(cx, ui, p, &mut rc, "Partitions", &format!("{} · {}", d.partition_style.clone().unwrap_or("-".into()), d.partitions.len()));
+        kv(
+            cx,
+            ui,
+            p,
+            &mut rc,
+            "Capacity",
+            &d.size.map(crate::win::human_bytes).unwrap_or("-".into()),
+        );
+        kv(
+            cx,
+            ui,
+            p,
+            &mut rc,
+            "Partitions",
+            &format!(
+                "{} · {}",
+                d.partition_style.clone().unwrap_or("-".into()),
+                d.partitions.len()
+            ),
+        );
         for v in &d.volumes {
             let m = v.mount_points.join(" ");
-            let mut val = if m.is_empty() { "no drive letter".to_string() } else { m };
-            for x in [v.filesystem.clone(), v.label.clone().map(|l| format!("\"{l}\""))].into_iter().flatten() {
+            let mut val = if m.is_empty() {
+                "no drive letter".to_string()
+            } else {
+                m
+            };
+            for x in [
+                v.filesystem.clone(),
+                v.label.clone().map(|l| format!("\"{l}\"")),
+            ]
+            .into_iter()
+            .flatten()
+            {
                 val.push_str(" · ");
                 val.push_str(&x);
             }
@@ -590,9 +1162,34 @@ fn overview(cx: &mut Cx, ui: &Ui, p: &Painter, a: Rect, r: &DeviceReport) -> f32
     // NETWORK
     for n in &r.nets {
         sec(cx, p, &mut rc, "NETWORK", None);
-        kv(cx, ui, p, &mut rc, "Adapter", &format!("{} · {}", n.friendly, n.description));
-        kv(cx, ui, p, &mut rc, "MAC", &format!("{} · {}", n.mac, crate::device::net::if_type_name(n.if_type)));
-        kv(cx, ui, p, &mut rc, "Status", if n.oper_up { "up" } else { "down" });
+        kv(
+            cx,
+            ui,
+            p,
+            &mut rc,
+            "Adapter",
+            &format!("{} · {}", n.friendly, n.description),
+        );
+        kv(
+            cx,
+            ui,
+            p,
+            &mut rc,
+            "MAC",
+            &format!(
+                "{} · {}",
+                n.mac,
+                crate::device::net::if_type_name(n.if_type)
+            ),
+        );
+        kv(
+            cx,
+            ui,
+            p,
+            &mut rc,
+            "Status",
+            if n.oper_up { "up" } else { "down" },
+        );
         kv(cx, ui, p, &mut rc, "IPv4", &n.ipv4.join(", "));
         kv(cx, ui, p, &mut rc, "Gateway", &n.gateways.join(", "));
         rc.y += 20.0;
@@ -606,10 +1203,38 @@ fn overview(cx: &mut Cx, ui: &Ui, p: &Painter, a: Rect, r: &DeviceReport) -> f32
     }
     // HID
     if !r.hid.is_empty() {
-        sec(cx, p, &mut rc, "HID", Some(&format!("{} collections", r.hid.len())));
+        sec(
+            cx,
+            p,
+            &mut rc,
+            "HID",
+            Some(&format!("{} collections", r.hid.len())),
+        );
         for h in &r.hid {
-            let v = format!("{} · in {} · out {} · feat {}{}", h.usage_name(), h.input_len, h.output_len, h.feature_len, if h.is_keyboard() { if h.has_led_output { " · LEDs" } else { " · no LEDs" } } else { "" });
-            kv(cx, ui, p, &mut rc, &format!("{:04X}:{:04X}", h.usage_page, h.usage), &v);
+            let v = format!(
+                "{} · in {} · out {} · feat {}{}",
+                h.usage_name(),
+                h.input_len,
+                h.output_len,
+                h.feature_len,
+                if h.is_keyboard() {
+                    if h.has_led_output {
+                        " · LEDs"
+                    } else {
+                        " · no LEDs"
+                    }
+                } else {
+                    ""
+                }
+            );
+            kv(
+                cx,
+                ui,
+                p,
+                &mut rc,
+                &format!("{:04X}:{:04X}", h.usage_page, h.usage),
+                &v,
+            );
         }
     }
     l.y.max(rc.y) - a.min.y
@@ -619,29 +1244,87 @@ fn overview(cx: &mut Cx, ui: &Ui, p: &Painter, a: Rect, r: &DeviceReport) -> f32
 
 fn tree(cx: &mut Cx, p: &Painter, c: &mut Col, u: &UsbInfo, detailed: bool) {
     let d = &u.device;
-    let row = |cx: &mut Cx, p: &Painter, c: &mut Col, indent: usize, tg: &str, risk: bool, text: &str, dim: &str| {
+    let row = |cx: &mut Cx,
+               p: &Painter,
+               c: &mut Col,
+               indent: usize,
+               tg: &str,
+               risk: bool,
+               text: &str,
+               dim: &str| {
         let x = c.x + indent as f32 * 22.0;
         if indent > 0 {
             let lx = x - 13.0;
-            p.line_segment([pos2(lx + 0.5, c.y - 6.0), pos2(lx + 0.5, c.y + 11.0)], egui::Stroke::new(1.0, RULE_STRONG));
-            p.line_segment([pos2(lx, c.y + 11.5), pos2(x - 4.0, c.y + 11.5)], egui::Stroke::new(1.0, RULE_STRONG));
+            p.line_segment(
+                [pos2(lx + 0.5, c.y - 6.0), pos2(lx + 0.5, c.y + 11.0)],
+                egui::Stroke::new(1.0, RULE_STRONG),
+            );
+            p.line_segment(
+                [pos2(lx, c.y + 11.5), pos2(x - 4.0, c.y + 11.5)],
+                egui::Stroke::new(1.0, RULE_STRONG),
+            );
         }
-        let (tc, bc) = if risk { (VERM, VERM) } else { (T2, RULE_STRONG) };
+        let (tc, bc) = if risk {
+            (VERM, VERM)
+        } else {
+            (T2, RULE_STRONG)
+        };
         let t = widgets::tag(cx.ctx, p, pos2(x, c.y + 3.0), tg, tc, bc);
         let mut j = egui::text::LayoutJob::default();
-        j.append(text, 0.0, egui::TextFormat { font_id: monof(12.0), color: if risk { VERM } else { T1 }, ..Default::default() });
+        j.append(
+            text,
+            0.0,
+            egui::TextFormat {
+                font_id: monof(12.0),
+                color: if risk { VERM } else { T1 },
+                ..Default::default()
+            },
+        );
         if !dim.is_empty() {
-            j.append(&format!(" {dim}"), 0.0, egui::TextFormat { font_id: monof(12.0), color: T3, ..Default::default() });
+            j.append(
+                &format!(" {dim}"),
+                0.0,
+                egui::TextFormat {
+                    font_id: monof(12.0),
+                    color: T3,
+                    ..Default::default()
+                },
+            );
         }
-        widgets::job_at(cx.ctx, p, pos2(t.max.x + 8.0, c.y + 3.0), j, c.x + c.w - t.max.x - 8.0);
+        widgets::job_at(
+            cx.ctx,
+            p,
+            pos2(t.max.x + 8.0, c.y + 3.0),
+            j,
+            c.x + c.w - t.max.x - 8.0,
+        );
         c.y += 22.0;
     };
-    row(cx, p, c, 0, "DEVICE", false, &format!("USB {} · {} configuration{} · EP0 {} B", bcd(d.bcd_usb), d.num_configs, if d.num_configs == 1 { "" } else { "s" }, d.max_packet0), &format!("{:02X}/{:02X}/{:02X}", d.class, d.subclass, d.protocol));
+    row(
+        cx,
+        p,
+        c,
+        0,
+        "DEVICE",
+        false,
+        &format!(
+            "USB {} · {} configuration{} · EP0 {} B",
+            bcd(d.bcd_usb),
+            d.num_configs,
+            if d.num_configs == 1 { "" } else { "s" },
+            d.max_packet0
+        ),
+        &format!("{:02X}/{:02X}/{:02X}", d.class, d.subclass, d.protocol),
+    );
     let Some(cfg) = &u.config else {
         row(cx, p, c, 1, "CONFIG", false, "not readable", "");
         return;
     };
-    let ifs: Vec<&Interface> = cfg.interfaces.iter().filter(|i| detailed || i.alt == 0).collect();
+    let ifs: Vec<&Interface> = cfg
+        .interfaces
+        .iter()
+        .filter(|i| detailed || i.alt == 0)
+        .collect();
     row(
         cx,
         p,
@@ -649,28 +1332,126 @@ fn tree(cx: &mut Cx, p: &Painter, c: &mut Col, u: &UsbInfo, detailed: bool) {
         1,
         &format!("CONFIG {}", cfg.value),
         false,
-        &format!("{} · {} mA · {} interface{}", if cfg.self_powered() { "self-powered" } else { "bus-powered" }, cfg.max_power_ma, cfg.num_interfaces, if cfg.num_interfaces == 1 { "" } else { "s" }),
-        if cfg.remote_wakeup() { "· remote wakeup" } else { "" },
+        &format!(
+            "{} · {} mA · {} interface{}",
+            if cfg.self_powered() {
+                "self-powered"
+            } else {
+                "bus-powered"
+            },
+            cfg.max_power_ma,
+            cfg.num_interfaces,
+            if cfg.num_interfaces == 1 { "" } else { "s" }
+        ),
+        if cfg.remote_wakeup() {
+            "· remote wakeup"
+        } else {
+            ""
+        },
     );
     for iad in &cfg.iads {
-        row(cx, p, c, 2, "IAD", false, &format!("IF {}..{} · {:02X}/{:02X}/{:02X}", iad.first, iad.first + iad.count.saturating_sub(1), iad.class, iad.subclass, iad.protocol), ids::interface_triple(iad.class, iad.subclass, iad.protocol).unwrap_or(""));
+        row(
+            cx,
+            p,
+            c,
+            2,
+            "IAD",
+            false,
+            &format!(
+                "IF {}..{} · {:02X}/{:02X}/{:02X}",
+                iad.first,
+                iad.first + iad.count.saturating_sub(1),
+                iad.class,
+                iad.subclass,
+                iad.protocol
+            ),
+            ids::interface_triple(iad.class, iad.subclass, iad.protocol).unwrap_or(""),
+        );
     }
     for i in ifs {
-        let risky = matches!((i.class, i.subclass, i.protocol), (0x03, _, 0x01) | (0x02, 0x02, _) | (0x02, 0x06, _) | (0x02, 0x0D, _) | (0xE0, 0x01, 0x03) | (0xEF, 0x04, 0x01) | (0x08, 0x02, _));
-        let tg = if i.alt > 0 { format!("IF {}.{}", i.number, i.alt) } else { format!("IF {}", i.number) };
-        let desc = ids::interface_triple(i.class, i.subclass, i.protocol).unwrap_or(ids::class_name(i.class));
-        let name = i.name.as_ref().map(|n| format!("\"{n}\"")).unwrap_or_default();
-        row(cx, p, c, 2, &tg, risky, &format!("{:02X}/{:02X}/{:02X}", i.class, i.subclass, i.protocol), &format!("{desc} {name}"));
+        let risky = matches!(
+            (i.class, i.subclass, i.protocol),
+            (0x03, _, 0x01)
+                | (0x02, 0x02, _)
+                | (0x02, 0x06, _)
+                | (0x02, 0x0D, _)
+                | (0xE0, 0x01, 0x03)
+                | (0xEF, 0x04, 0x01)
+                | (0x08, 0x02, _)
+        );
+        let tg = if i.alt > 0 {
+            format!("IF {}.{}", i.number, i.alt)
+        } else {
+            format!("IF {}", i.number)
+        };
+        let desc = ids::interface_triple(i.class, i.subclass, i.protocol)
+            .unwrap_or(ids::class_name(i.class));
+        let name = i
+            .name
+            .as_ref()
+            .map(|n| format!("\"{n}\""))
+            .unwrap_or_default();
+        row(
+            cx,
+            p,
+            c,
+            2,
+            &tg,
+            risky,
+            &format!("{:02X}/{:02X}/{:02X}", i.class, i.subclass, i.protocol),
+            &format!("{desc} {name}"),
+        );
         if let Some(h) = &i.hid {
-            let rd = i.report_descriptor.as_ref().map(|r| format!("· got {} B", r.len())).unwrap_or_default();
-            row(cx, p, c, 3, "HID", false, &format!("{} · report descriptor {} B", bcd(h.bcd_hid), h.report_len), &rd);
+            let rd = i
+                .report_descriptor
+                .as_ref()
+                .map(|r| format!("· got {} B", r.len()))
+                .unwrap_or_default();
+            row(
+                cx,
+                p,
+                c,
+                3,
+                "HID",
+                false,
+                &format!("{} · report descriptor {} B", bcd(h.bcd_hid), h.report_len),
+                &rd,
+            );
         }
         if detailed && !i.class_specific.is_empty() {
-            row(cx, p, c, 3, "CS", false, &format!("{} class-specific descriptors", i.class_specific.len()), "");
+            row(
+                cx,
+                p,
+                c,
+                3,
+                "CS",
+                false,
+                &format!("{} class-specific descriptors", i.class_specific.len()),
+                "",
+            );
         }
         for e in &i.endpoints {
-            let iv = if e.attributes & 3 == 3 { format!(" · {} ms", e.interval) } else { String::new() };
-            row(cx, p, c, 3, &format!("EP 0x{:02X}", e.address), false, &format!("{} {} {} B{}", if e.dir_in() { "IN " } else { "OUT" }, e.transfer(), e.max_packet & 0x7FF, iv), "");
+            let iv = if e.attributes & 3 == 3 {
+                format!(" · {} ms", e.interval)
+            } else {
+                String::new()
+            };
+            row(
+                cx,
+                p,
+                c,
+                3,
+                &format!("EP 0x{:02X}", e.address),
+                false,
+                &format!(
+                    "{} {} {} B{}",
+                    if e.dir_in() { "IN " } else { "OUT" },
+                    e.transfer(),
+                    e.max_packet & 0x7FF,
+                    iv
+                ),
+                "",
+            );
         }
     }
     for a in &cfg.anomalies {
@@ -682,17 +1463,46 @@ fn tree(cx: &mut Cx, p: &Painter, c: &mut Col, u: &UsbInfo, detailed: bool) {
 
 fn descriptors(cx: &mut Cx, ui: &Ui, p: &Painter, a: Rect, r: &DeviceReport) -> f32 {
     let colw = ((a.width() - 72.0) / 2.0).max(300.0);
-    let mut l = Col { x: a.min.x + 24.0, y: a.min.y + 20.0, w: colw };
-    let mut rc = Col { x: a.min.x + 48.0 + colw, y: a.min.y + 20.0, w: colw };
+    let mut l = Col {
+        x: a.min.x + 24.0,
+        y: a.min.y + 20.0,
+        w: colw,
+    };
+    let mut rc = Col {
+        x: a.min.x + 48.0 + colw,
+        y: a.min.y + 20.0,
+        w: colw,
+    };
     let Some(u) = &r.usb else {
-        wrap_text(cx, p, &mut l, "No descriptors from the hub.", ui_f(13.0), T3, 18.0);
+        wrap_text(
+            cx,
+            p,
+            &mut l,
+            "No descriptors from the hub.",
+            ui_f(13.0),
+            T3,
+            18.0,
+        );
         return l.y - a.min.y;
     };
     sec(cx, p, &mut l, "CONFIGURATION", None);
     tree(cx, p, &mut l, u, true);
     l.y += 20.0;
     if !u.strings.is_empty() {
-        sec(cx, p, &mut l, "STRINGS", Some(&format!("langs {}", u.languages.iter().map(|x| format!("{x:04X}")).collect::<Vec<_>>().join(" "))));
+        sec(
+            cx,
+            p,
+            &mut l,
+            "STRINGS",
+            Some(&format!(
+                "langs {}",
+                u.languages
+                    .iter()
+                    .map(|x| format!("{x:04X}"))
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            )),
+        );
         for (i, s) in &u.strings {
             kv(cx, ui, p, &mut l, string_field(u, *i), &format!("\"{s}\""));
         }
@@ -721,8 +1531,28 @@ fn descriptors(cx: &mut Cx, ui: &Ui, p: &Painter, a: Rect, r: &DeviceReport) -> 
     }
 
     // RAW
-    sec(cx, p, &mut rc, "RAW DESCRIPTORS", Some(&format!("{} bytes", u.device_raw.len() + u.config_raw.len())));
-    hexline(cx, p, &mut rc, "DEV", &u.device_raw, &format!("USB {} · EP0 {} B", bcd(u.device.bcd_usb), u.device.max_packet0));
+    sec(
+        cx,
+        p,
+        &mut rc,
+        "RAW DESCRIPTORS",
+        Some(&format!(
+            "{} bytes",
+            u.device_raw.len() + u.config_raw.len()
+        )),
+    );
+    hexline(
+        cx,
+        p,
+        &mut rc,
+        "DEV",
+        &u.device_raw,
+        &format!(
+            "USB {} · EP0 {} B",
+            bcd(u.device.bcd_usb),
+            u.device.max_packet0
+        ),
+    );
     let mut off = 0usize;
     let cfg = &u.config_raw;
     let mut guard = 0;
@@ -735,11 +1565,52 @@ fn descriptors(cx: &mut Cx, ui: &Ui, p: &Painter, a: Rect, r: &DeviceReport) -> 
         }
         let d = &cfg[off..off + len];
         let (tag, note) = match d[1] {
-            2 => ("CFG", format!("{} B total · {} interfaces · {} mA", u16::from_le_bytes([d.get(2).copied().unwrap_or(0), d.get(3).copied().unwrap_or(0)]), d.get(4).copied().unwrap_or(0), d.get(8).copied().unwrap_or(0) as u32 * 2)),
-            4 => ("IF", d.get(5..8).map(|t| ids::interface_triple(t[0], t[1], t[2]).unwrap_or(ids::class_name(t[0])).to_string()).unwrap_or_default()),
-            5 => ("EP", d.get(2..5).map(|t| format!("0x{:02X} {}", t[0], match t[1] & 3 { 0 => "control", 1 => "iso", 2 => "bulk", _ => "interrupt" })).unwrap_or_default()),
+            2 => (
+                "CFG",
+                format!(
+                    "{} B total · {} interfaces · {} mA",
+                    u16::from_le_bytes([
+                        d.get(2).copied().unwrap_or(0),
+                        d.get(3).copied().unwrap_or(0)
+                    ]),
+                    d.get(4).copied().unwrap_or(0),
+                    d.get(8).copied().unwrap_or(0) as u32 * 2
+                ),
+            ),
+            4 => (
+                "IF",
+                d.get(5..8)
+                    .map(|t| {
+                        ids::interface_triple(t[0], t[1], t[2])
+                            .unwrap_or(ids::class_name(t[0]))
+                            .to_string()
+                    })
+                    .unwrap_or_default(),
+            ),
+            5 => (
+                "EP",
+                d.get(2..5)
+                    .map(|t| {
+                        format!(
+                            "0x{:02X} {}",
+                            t[0],
+                            match t[1] & 3 {
+                                0 => "control",
+                                1 => "iso",
+                                2 => "bulk",
+                                _ => "interrupt",
+                            }
+                        )
+                    })
+                    .unwrap_or_default(),
+            ),
             0x0B => ("IAD", "interface association".into()),
-            0x21 => ("HID", d.get(7..9).map(|t| format!("report {} B", u16::from_le_bytes([t[0], t[1]]))).unwrap_or_default()),
+            0x21 => (
+                "HID",
+                d.get(7..9)
+                    .map(|t| format!("report {} B", u16::from_le_bytes([t[0], t[1]])))
+                    .unwrap_or_default(),
+            ),
             0x24 => ("CS", "class-specific interface".into()),
             0x25 => ("CS", "class-specific endpoint".into()),
             0x30 => ("SSC", "SuperSpeed companion".into()),
@@ -750,14 +1621,35 @@ fn descriptors(cx: &mut Cx, ui: &Ui, p: &Painter, a: Rect, r: &DeviceReport) -> 
     }
     rc.y += 20.0;
     if let Some(cfgp) = &u.config {
-        for i in cfgp.interfaces.iter().filter(|i| i.report_descriptor.is_some()) {
+        for i in cfgp
+            .interfaces
+            .iter()
+            .filter(|i| i.report_descriptor.is_some())
+        {
             let rd = i.report_descriptor.as_ref().unwrap();
-            sec(cx, p, &mut rc, &format!("HID REPORT IF {}", i.number), Some(&format!("{} bytes", rd.len())));
+            sec(
+                cx,
+                p,
+                &mut rc,
+                &format!("HID REPORT IF {}", i.number),
+                Some(&format!("{} bytes", rd.len())),
+            );
             for (n, chunk) in rd.chunks(16).take(24).enumerate() {
                 hexline(cx, p, &mut rc, &format!("{:03X}", n * 16), chunk, "");
             }
             if rd.len() > 16 * 24 {
-                wrap_text(cx, p, &mut rc, &format!("… {} more bytes (Copy report has all of them)", rd.len() - 16 * 24), ui_f(11.0), T3, 16.0);
+                wrap_text(
+                    cx,
+                    p,
+                    &mut rc,
+                    &format!(
+                        "… {} more bytes (Copy report has all of them)",
+                        rd.len() - 16 * 24
+                    ),
+                    ui_f(11.0),
+                    T3,
+                    16.0,
+                );
             }
             rc.y += 12.0;
         }
@@ -777,12 +1669,30 @@ fn hexbytes(b: &[u8], max: usize) -> String {
 fn hexline(cx: &mut Cx, p: &Painter, c: &mut Col, tag: &str, bytes: &[u8], note: &str) {
     for (i, chunk) in bytes.chunks(10).enumerate() {
         if i == 0 {
-            widgets::job_at(cx.ctx, p, pos2(c.x, c.y + 3.0), job(tag, lbf(10.0), T3, 0.08, Some(12.0)), 34.0);
+            widgets::job_at(
+                cx.ctx,
+                p,
+                pos2(c.x, c.y + 3.0),
+                job(tag, lbf(10.0), T3, 0.08, Some(12.0)),
+                34.0,
+            );
         }
         let s = hexbytes(chunk, 10);
-        p.text(pos2(c.x + 40.0, c.y + 9.0), Align2::LEFT_CENTER, s, monof(12.0), if i == 0 { T1 } else { T2 });
+        p.text(
+            pos2(c.x + 40.0, c.y + 9.0),
+            Align2::LEFT_CENTER,
+            s,
+            monof(12.0),
+            if i == 0 { T1 } else { T2 },
+        );
         if i == 0 && !note.is_empty() {
-            widgets::job_at(cx.ctx, p, pos2(c.x + 40.0 + 10.0 * 22.0 + 8.0, c.y + 1.0), job(note, ui_f(11.0), T3, 0.0, Some(16.0)), c.w - 270.0);
+            widgets::job_at(
+                cx.ctx,
+                p,
+                pos2(c.x + 40.0 + 10.0 * 22.0 + 8.0, c.y + 1.0),
+                job(note, ui_f(11.0), T3, 0.0, Some(16.0)),
+                c.w - 270.0,
+            );
         }
         c.y += 18.0;
     }
@@ -791,28 +1701,88 @@ fn hexline(cx: &mut Cx, p: &Painter, c: &mut Col, tag: &str, bytes: &[u8], note:
 // ------------------------------------------------------------------ other tabs
 
 fn interfaces(cx: &mut Cx, ui: &Ui, p: &Painter, a: Rect, r: &DeviceReport) -> f32 {
-    let mut c = Col { x: a.min.x + 24.0, y: a.min.y + 20.0, w: a.width() - 48.0 };
+    let mut c = Col {
+        x: a.min.x + 24.0,
+        y: a.min.y + 20.0,
+        w: a.width() - 48.0,
+    };
     sec(cx, p, &mut c, "DEVICE TREE", None);
     for n in &r.nodes {
         let x = c.x + n.depth as f32 * 20.0;
         let risky = n.surfaces.iter().any(|s| s.is_attack_surface());
-        cx.gfx.icon(cx.ctx, p, pos2(x, c.y + 6.0), if risky { "warn" } else { "chip" }, 1.0, if risky { AMBER } else { T3 }, 2);
-        widgets::clip(cx.ctx, p, pos2(x + 20.0, c.y + 2.0), &n.description, ui_strong(13.0), T1, c.w - (x - c.x) - 20.0);
+        cx.gfx.icon(
+            cx.ctx,
+            p,
+            pos2(x, c.y + 6.0),
+            if risky { "warn" } else { "chip" },
+            1.0,
+            if risky { AMBER } else { T3 },
+            2,
+        );
+        widgets::clip(
+            cx.ctx,
+            p,
+            pos2(x + 20.0, c.y + 2.0),
+            &n.description,
+            ui_strong(13.0),
+            T1,
+            c.w - (x - c.x) - 20.0,
+        );
         c.y += 20.0;
-        let mut sub = vec![n.class.clone().unwrap_or("-".into()), n.service.clone().map(|s| format!("svc {s}")).unwrap_or("no driver".into())];
+        let mut sub = vec![
+            n.class.clone().unwrap_or("-".into()),
+            n.service
+                .clone()
+                .map(|s| format!("svc {s}"))
+                .unwrap_or("no driver".into()),
+        ];
         if !n.surfaces.is_empty() {
-            sub.push(n.surfaces.iter().map(|s| s.label()).collect::<Vec<_>>().join(" + "));
+            sub.push(
+                n.surfaces
+                    .iter()
+                    .map(|s| s.label())
+                    .collect::<Vec<_>>()
+                    .join(" + "),
+            );
         }
-        widgets::clip(cx.ctx, p, pos2(x + 20.0, c.y), &sub.join(" · "), monof(11.0), T2, c.w - (x - c.x) - 20.0);
+        widgets::clip(
+            cx.ctx,
+            p,
+            pos2(x + 20.0, c.y),
+            &sub.join(" · "),
+            monof(11.0),
+            T2,
+            c.w - (x - c.x) - 20.0,
+        );
         c.y += 16.0;
-        let resp = ui.interact(Rect::from_min_size(pos2(x + 20.0, c.y), vec2(c.w - (x - c.x) - 20.0, 16.0)), ui.id().with(("node", &n.instance)), Sense::click());
-        widgets::clip(cx.ctx, p, pos2(x + 20.0, c.y), &n.instance, monof(11.0), if resp.hovered() { T1 } else { T3 }, c.w - (x - c.x) - 20.0);
+        let resp = ui.interact(
+            Rect::from_min_size(pos2(x + 20.0, c.y), vec2(c.w - (x - c.x) - 20.0, 16.0)),
+            ui.id().with(("node", &n.instance)),
+            Sense::click(),
+        );
+        widgets::clip(
+            cx.ctx,
+            p,
+            pos2(x + 20.0, c.y),
+            &n.instance,
+            monof(11.0),
+            if resp.hovered() { T1 } else { T3 },
+            c.w - (x - c.x) - 20.0,
+        );
         if resp.clicked() {
             widgets::copy(cx.ctx, n.instance.clone());
         }
         c.y += 16.0;
         for (cl, path) in &n.interface_paths {
-            widgets::clip(cx.ctx, p, pos2(x + 20.0, c.y), &format!("{:<8} {path}", cl.label()), monof(11.0), T3, c.w - (x - c.x) - 20.0);
+            widgets::clip(
+                cx.ctx,
+                p,
+                pos2(x + 20.0, c.y),
+                &format!("{:<8} {path}", cl.label()),
+                monof(11.0),
+                T3,
+                c.w - (x - c.x) - 20.0,
+            );
             c.y += 16.0;
         }
         c.y += 10.0;
@@ -822,25 +1792,88 @@ fn interfaces(cx: &mut Cx, ui: &Ui, p: &Painter, a: Rect, r: &DeviceReport) -> f
 
 fn driver(cx: &mut Cx, ui: &Ui, p: &Painter, a: Rect, r: &DeviceReport) -> f32 {
     let colw = ((a.width() - 72.0) / 2.0).max(300.0);
-    let mut cols = [Col { x: a.min.x + 24.0, y: a.min.y + 20.0, w: colw }, Col { x: a.min.x + 48.0 + colw, y: a.min.y + 20.0, w: colw }];
+    let mut cols = [
+        Col {
+            x: a.min.x + 24.0,
+            y: a.min.y + 20.0,
+            w: colw,
+        },
+        Col {
+            x: a.min.x + 48.0 + colw,
+            y: a.min.y + 20.0,
+            w: colw,
+        },
+    ];
     for (i, n) in r.nodes.iter().enumerate() {
-        let c = if cols[0].y <= cols[1].y { &mut cols[0] } else { &mut cols[1] };
+        let c = if cols[0].y <= cols[1].y {
+            &mut cols[0]
+        } else {
+            &mut cols[1]
+        };
         let _ = i;
-        sec(cx, p, c, "NODE", Some(&n.description.chars().take(36).collect::<String>()));
-        kv(cx, ui, p, c, "Service", n.service.as_deref().unwrap_or("none"));
-        kv(cx, ui, p, c, "Stack", &n.stack.iter().map(|s| s.trim_start_matches("\\Driver\\")).collect::<Vec<_>>().join(" › "));
-        let provider = [n.driver_provider.as_deref(), n.driver_version.as_deref()].into_iter().flatten().collect::<Vec<_>>().join(" ");
-        kv(cx, ui, p, c, "Provider", if provider.is_empty() { "-" } else { &provider });
-        kv(cx, ui, p, c, "Driver date", n.driver_date.as_deref().unwrap_or("-"));
+        sec(
+            cx,
+            p,
+            c,
+            "NODE",
+            Some(&n.description.chars().take(36).collect::<String>()),
+        );
+        kv(
+            cx,
+            ui,
+            p,
+            c,
+            "Service",
+            n.service.as_deref().unwrap_or("none"),
+        );
+        kv(
+            cx,
+            ui,
+            p,
+            c,
+            "Stack",
+            &n.stack
+                .iter()
+                .map(|s| s.trim_start_matches("\\Driver\\"))
+                .collect::<Vec<_>>()
+                .join(" › "),
+        );
+        let provider = [n.driver_provider.as_deref(), n.driver_version.as_deref()]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>()
+            .join(" ");
+        kv(
+            cx,
+            ui,
+            p,
+            c,
+            "Provider",
+            if provider.is_empty() { "-" } else { &provider },
+        );
+        kv(
+            cx,
+            ui,
+            p,
+            c,
+            "Driver date",
+            n.driver_date.as_deref().unwrap_or("-"),
+        );
         kv(cx, ui, p, c, "INF", n.driver_inf.as_deref().unwrap_or("-"));
         for f in ["Upper filters", "Lower filters"] {
             if let Some(pr) = n.props.iter().find(|x| x.name == f) {
                 kv(cx, ui, p, c, f, &pr.value.replace('\n', ", "));
             }
         }
-        let st = n.status.map(crate::device::props::devnode_status).unwrap_or("-".into());
+        let st = n
+            .status
+            .map(crate::device::props::devnode_status)
+            .unwrap_or("-".into());
         kv(cx, ui, p, c, "Status", &st);
-        let prob = n.problem.map(|p| format!("{p} · {}", crate::device::props::problem_name(p))).unwrap_or("-".into());
+        let prob = n
+            .problem
+            .map(|p| format!("{p} · {}", crate::device::props::problem_name(p)))
+            .unwrap_or("-".into());
         kv(cx, ui, p, c, "Problem", &prob);
         c.y += 20.0;
     }
@@ -848,7 +1881,11 @@ fn driver(cx: &mut Cx, ui: &Ui, p: &Painter, a: Rect, r: &DeviceReport) -> f32 {
 }
 
 fn storage_tab(cx: &mut Cx, ui: &Ui, p: &Painter, a: Rect, r: &DeviceReport) -> f32 {
-    let mut c = Col { x: a.min.x + 24.0, y: a.min.y + 20.0, w: (a.width() - 48.0).min(720.0) };
+    let mut c = Col {
+        x: a.min.x + 24.0,
+        y: a.min.y + 20.0,
+        w: (a.width() - 48.0).min(720.0),
+    };
     if r.disks.is_empty() {
         wrap_text(cx, p, &mut c, "No disk.", ui_f(13.0), T3, 18.0);
         return c.y - a.min.y;
@@ -860,20 +1897,70 @@ fn storage_tab(cx: &mut Cx, ui: &Ui, p: &Painter, a: Rect, r: &DeviceReport) -> 
         kv(cx, ui, p, &mut c, "Vendor", &q(&d.vendor));
         kv(cx, ui, p, &mut c, "Product", &q(&d.product));
         kv(cx, ui, p, &mut c, "Revision", &q(&d.revision));
-        kv(cx, ui, p, &mut c, "Serial", d.serial.as_deref().unwrap_or("-"));
-        kv(cx, ui, p, &mut c, "Bus", d.bus_type.map(crate::device::storage::bus_type_name).unwrap_or("-"));
+        kv(
+            cx,
+            ui,
+            p,
+            &mut c,
+            "Serial",
+            d.serial.as_deref().unwrap_or("-"),
+        );
+        kv(
+            cx,
+            ui,
+            p,
+            &mut c,
+            "Bus",
+            d.bus_type
+                .map(crate::device::storage::bus_type_name)
+                .unwrap_or("-"),
+        );
         let removable = match (d.removable, d.hotplug.map(|h| h.2)) {
             (Some(r), Some(true)) => format!("{} · hotplug", if r { "yes" } else { "no" }),
             (Some(r), _) => (if r { "yes" } else { "no" }).to_string(),
             _ => "-".into(),
         };
         kv(cx, ui, p, &mut c, "Removable", &removable);
-        kv(cx, ui, p, &mut c, "Disk", &d.disk_number.map(|n| format!("\\\\.\\PhysicalDrive{n}")).unwrap_or("-".into()));
-        kv(cx, ui, p, &mut c, "Capacity", &d.size.map(|s| format!("{} ({s} bytes)", crate::win::human_bytes(s))).unwrap_or("-".into()));
-        let layout = [d.partition_style.clone(), d.disk_id.clone()].into_iter().flatten().collect::<Vec<_>>().join(" · ");
-        kv(cx, ui, p, &mut c, "Layout", if layout.is_empty() { "-" } else { &layout });
+        kv(
+            cx,
+            ui,
+            p,
+            &mut c,
+            "Disk",
+            &d.disk_number
+                .map(|n| format!("\\\\.\\PhysicalDrive{n}"))
+                .unwrap_or("-".into()),
+        );
+        kv(
+            cx,
+            ui,
+            p,
+            &mut c,
+            "Capacity",
+            &d.size
+                .map(|s| format!("{} ({s} bytes)", crate::win::human_bytes(s)))
+                .unwrap_or("-".into()),
+        );
+        let layout = [d.partition_style.clone(), d.disk_id.clone()]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>()
+            .join(" · ");
+        kv(
+            cx,
+            ui,
+            p,
+            &mut c,
+            "Layout",
+            if layout.is_empty() { "-" } else { &layout },
+        );
         for pt in &d.partitions {
-            let mut v = format!("{} · {} · offset {}", crate::win::human_bytes(pt.length), pt.kind, pt.offset);
+            let mut v = format!(
+                "{} · {} · offset {}",
+                crate::win::human_bytes(pt.length),
+                pt.kind,
+                pt.offset
+            );
             if !pt.name.is_empty() {
                 v.push_str(&format!(" · {}", pt.name));
             }
@@ -882,17 +1969,47 @@ fn storage_tab(cx: &mut Cx, ui: &Ui, p: &Painter, a: Rect, r: &DeviceReport) -> 
         for v in &d.volumes {
             kv(cx, ui, p, &mut c, "Volume", &v.guid_path);
             kv(cx, ui, p, &mut c, "  mounted at", &v.mount_points.join(" "));
-            let mut fs = v.filesystem.clone().unwrap_or("not read (would mount it)".into());
+            let mut fs = v
+                .filesystem
+                .clone()
+                .unwrap_or("not read (would mount it)".into());
             if let Some(l) = &v.label {
                 fs.push_str(&format!(" · \"{l}\""));
             }
             kv(cx, ui, p, &mut c, "  filesystem", &fs);
-            kv(cx, ui, p, &mut c, "  volume serial", &v.serial.map(|s| format!("{:04X}-{:04X}", s >> 16, s & 0xFFFF)).unwrap_or("-".into()));
+            kv(
+                cx,
+                ui,
+                p,
+                &mut c,
+                "  volume serial",
+                &v.serial
+                    .map(|s| format!("{:04X}-{:04X}", s >> 16, s & 0xFFFF))
+                    .unwrap_or("-".into()),
+            );
             if let (Some(t), Some(f)) = (v.total, v.free) {
-                kv(cx, ui, p, &mut c, "  space", &format!("{} free of {}", crate::win::human_bytes(f), crate::win::human_bytes(t)));
+                kv(
+                    cx,
+                    ui,
+                    p,
+                    &mut c,
+                    "  space",
+                    &format!(
+                        "{} free of {}",
+                        crate::win::human_bytes(f),
+                        crate::win::human_bytes(t)
+                    ),
+                );
             }
             if let Some(fl) = v.flags {
-                kv(cx, ui, p, &mut c, "  flags", &crate::device::storage::volume_flag_names(fl).join(" · "));
+                kv(
+                    cx,
+                    ui,
+                    p,
+                    &mut c,
+                    "  flags",
+                    &crate::device::storage::volume_flag_names(fl).join(" · "),
+                );
             }
         }
         for e in &d.errors {
@@ -904,16 +2021,45 @@ fn storage_tab(cx: &mut Cx, ui: &Ui, p: &Painter, a: Rect, r: &DeviceReport) -> 
 }
 
 fn properties(cx: &mut Cx, ui: &Ui, p: &Painter, a: Rect, r: &DeviceReport) -> f32 {
-    let mut c = Col { x: a.min.x + 24.0, y: a.min.y + 20.0, w: a.width() - 48.0 };
+    let mut c = Col {
+        x: a.min.x + 24.0,
+        y: a.min.y + 20.0,
+        w: a.width() - 48.0,
+    };
     for n in r.nodes.iter().filter(|n| !n.props.is_empty()) {
-        sec(cx, p, &mut c, "PROPERTIES", Some(&format!("{} · {}", n.description.chars().take(40).collect::<String>(), n.props.len())));
+        sec(
+            cx,
+            p,
+            &mut c,
+            "PROPERTIES",
+            Some(&format!(
+                "{} · {}",
+                n.description.chars().take(40).collect::<String>(),
+                n.props.len()
+            )),
+        );
         // Label column as wide as the longest name, up to 40 % of the row; longer names are
         // cut with "…" and shown whole in the tooltip.
-        let longest = n.props.iter().map(|pr| widgets::text_w(cx.ctx, &pr.name, uif(12.0))).fold(0.0f32, f32::max);
+        let longest = n
+            .props
+            .iter()
+            .map(|pr| widgets::text_w(cx.ctx, &pr.name, uif(12.0)))
+            .fold(0.0f32, f32::max);
         let label_w = (longest + 16.0).clamp(132.0, (c.w * 0.4).max(132.0));
         for pr in &n.props {
             let v = pr.value.replace('\n', " | ");
-            let (resp, h) = widgets::kv(cx, ui, p, pos2(c.x, c.y), c.w, label_w, &pr.name, &v, if pr.known { T1 } else { T2 }, ("prop", &n.instance, &pr.name));
+            let (resp, h) = widgets::kv(
+                cx,
+                ui,
+                p,
+                pos2(c.x, c.y),
+                c.w,
+                label_w,
+                &pr.name,
+                &v,
+                if pr.known { T1 } else { T2 },
+                ("prop", &n.instance, &pr.name),
+            );
             if resp.clicked() {
                 widgets::copy(cx.ctx, pr.value.clone());
             }
@@ -934,7 +2080,13 @@ fn dump_sections(r: &DeviceReport) -> Vec<(String, Vec<(String, String)>)> {
         ("Vendor".into(), r.vendor_label.clone()),
         ("VID:PID".into(), r.vid_pid()),
         ("Instance ID".into(), r.instance.clone()),
-        ("Serial".into(), match &r.serial { Some(s) => format!("{s}{}", if r.serial_is_unique { " (unique)" } else { "" }), None => "none (Windows tracks it by port)".into() }),
+        (
+            "Serial".into(),
+            match &r.serial {
+                Some(s) => format!("{s}{}", if r.serial_is_unique { " (unique)" } else { "" }),
+                None => "none (Windows tracks it by port)".into(),
+            },
+        ),
         ("Claimed manufacturer".into(), opt(&r.claimed_manufacturer)),
         ("Claimed product".into(), opt(&r.claimed_product)),
         ("Location".into(), opt(&r.location)),
@@ -946,18 +2098,30 @@ fn dump_sections(r: &DeviceReport) -> Vec<(String, Vec<(String, String)>)> {
         dev.push(("Parser error".into(), e.clone()));
     }
     out.push(("DEVICE".into(), dev));
-    let mut v = vec![("Level".into(), r.risk.level.label().to_string()), ("Score".into(), r.risk.score.to_string()), ("Summary".into(), r.risk.summary.clone())];
+    let mut v = vec![
+        ("Level".into(), r.risk.level.label().to_string()),
+        ("Score".into(), r.risk.score.to_string()),
+        ("Summary".into(), r.risk.summary.clone()),
+    ];
     for x in &r.risk.reasons {
         v.push((format!("+{}", x.weight), x.text.clone()));
     }
-    v.push(("Attack-board list".into(), r.attack_match.map(|a| format!("matches {}", a.name)).unwrap_or_else(|| "no match".into())));
+    v.push((
+        "Attack-board list".into(),
+        r.attack_match
+            .map(|a| format!("matches {}", a.name))
+            .unwrap_or_else(|| "no match".into()),
+    ));
     out.push(("VERDICT".into(), v));
     if let Some(u) = &r.usb {
         let d = &u.device;
         let mut rows = vec![
             ("Speed".into(), u.speed.label()),
             ("bcdUSB".into(), ids::bcd(d.bcd_usb)),
-            ("bDeviceClass".into(), format!("{:02X} {}", d.class, ids::class_name(d.class))),
+            (
+                "bDeviceClass".into(),
+                format!("{:02X} {}", d.class, ids::class_name(d.class)),
+            ),
             ("bDeviceSubClass".into(), format!("{:02X}", d.subclass)),
             ("bDeviceProtocol".into(), format!("{:02X}", d.protocol)),
             ("bMaxPacketSize0".into(), format!("{} B", d.max_packet0)),
@@ -972,17 +2136,50 @@ fn dump_sections(r: &DeviceReport) -> Vec<(String, Vec<(String, String)>)> {
             rows.push((format!("String {i}"), format!("\"{s}\"")));
         }
         rows.push(("Device descriptor".into(), hexbytes(&u.device_raw, 64)));
-        rows.push(("Configuration descriptor".into(), hexbytes(&u.config_raw, 4096)));
+        rows.push((
+            "Configuration descriptor".into(),
+            hexbytes(&u.config_raw, 4096),
+        ));
         out.push(("USB DEVICE".into(), rows));
         if let Some(c) = &u.config {
             for i in &c.interfaces {
                 let mut rows = vec![
-                    ("Class".into(), format!("{:02X}/{:02X}/{:02X} {}", i.class, i.subclass, i.protocol, ids::interface_triple(i.class, i.subclass, i.protocol).unwrap_or(ids::class_name(i.class)))),
-                    ("iInterface".into(), i.name.clone().map(|n| format!("\"{n}\"")).unwrap_or_else(|| "-".into())),
+                    (
+                        "Class".into(),
+                        format!(
+                            "{:02X}/{:02X}/{:02X} {}",
+                            i.class,
+                            i.subclass,
+                            i.protocol,
+                            ids::interface_triple(i.class, i.subclass, i.protocol)
+                                .unwrap_or(ids::class_name(i.class))
+                        ),
+                    ),
+                    (
+                        "iInterface".into(),
+                        i.name
+                            .clone()
+                            .map(|n| format!("\"{n}\""))
+                            .unwrap_or_else(|| "-".into()),
+                    ),
                 ];
                 for e in &i.endpoints {
-                    let kind = match e.attributes & 3 { 0 => "control", 1 => "isochronous", 2 => "bulk", _ => "interrupt" };
-                    rows.push((format!("Endpoint 0x{:02X}", e.address), format!("{} {} · {} B · interval {}", if e.dir_in() { "IN" } else { "OUT" }, kind, e.max_packet, e.interval)));
+                    let kind = match e.attributes & 3 {
+                        0 => "control",
+                        1 => "isochronous",
+                        2 => "bulk",
+                        _ => "interrupt",
+                    };
+                    rows.push((
+                        format!("Endpoint 0x{:02X}", e.address),
+                        format!(
+                            "{} {} · {} B · interval {}",
+                            if e.dir_in() { "IN" } else { "OUT" },
+                            kind,
+                            e.max_packet,
+                            e.interval
+                        ),
+                    ));
                 }
                 if let Some(rd) = &i.report_descriptor {
                     rows.push(("HID report descriptor".into(), hexbytes(rd, 4096)));
@@ -993,7 +2190,14 @@ fn dump_sections(r: &DeviceReport) -> Vec<(String, Vec<(String, String)>)> {
                 out.push((format!("INTERFACE {} · ALT {}", i.number, i.alt), rows));
             }
             if !c.anomalies.is_empty() {
-                out.push(("DESCRIPTOR ANOMALIES".into(), c.anomalies.iter().enumerate().map(|(k, a)| (format!("#{}", k + 1), a.clone())).collect()));
+                out.push((
+                    "DESCRIPTOR ANOMALIES".into(),
+                    c.anomalies
+                        .iter()
+                        .enumerate()
+                        .map(|(k, a)| (format!("#{}", k + 1), a.clone()))
+                        .collect(),
+                ));
             }
         }
     }
@@ -1001,54 +2205,167 @@ fn dump_sections(r: &DeviceReport) -> Vec<(String, Vec<(String, String)>)> {
         out.push((
             format!("HID · {}", h.usage_name()),
             vec![
-                ("Usage".into(), format!("page {:04X} usage {:04X}", h.usage_page, h.usage)),
-                ("Report lengths".into(), format!("in {} · out {} · feature {}", h.input_len, h.output_len, h.feature_len)),
-                ("Buttons / values".into(), format!("in {}/{} · out {}/{} · feature {}/{}", h.input_buttons, h.input_values, h.output_buttons, h.output_values, h.feature_buttons, h.feature_values)),
+                (
+                    "Usage".into(),
+                    format!("page {:04X} usage {:04X}", h.usage_page, h.usage),
+                ),
+                (
+                    "Report lengths".into(),
+                    format!(
+                        "in {} · out {} · feature {}",
+                        h.input_len, h.output_len, h.feature_len
+                    ),
+                ),
+                (
+                    "Buttons / values".into(),
+                    format!(
+                        "in {}/{} · out {}/{} · feature {}/{}",
+                        h.input_buttons,
+                        h.input_values,
+                        h.output_buttons,
+                        h.output_values,
+                        h.feature_buttons,
+                        h.feature_values
+                    ),
+                ),
                 ("LED output".into(), h.has_led_output.to_string()),
-                ("Key usages".into(), h.key_usage_range.map(|(a, b)| format!("{a:02X}..{b:02X}")).unwrap_or_else(|| "-".into())),
-                ("HID strings".into(), format!("{} / {} / {}", opt(&h.manufacturer), opt(&h.product), opt(&h.serial))),
+                (
+                    "Key usages".into(),
+                    h.key_usage_range
+                        .map(|(a, b)| format!("{a:02X}..{b:02X}"))
+                        .unwrap_or_else(|| "-".into()),
+                ),
+                (
+                    "HID strings".into(),
+                    format!(
+                        "{} / {} / {}",
+                        opt(&h.manufacturer),
+                        opt(&h.product),
+                        opt(&h.serial)
+                    ),
+                ),
                 ("Path".into(), h.path.clone()),
             ],
         ));
     }
     for d in &r.disks {
         let mut rows = vec![
-            ("Identity".into(), [d.vendor.clone(), d.product.clone(), d.revision.clone()].into_iter().flatten().collect::<Vec<_>>().join(" · ")),
+            (
+                "Identity".into(),
+                [d.vendor.clone(), d.product.clone(), d.revision.clone()]
+                    .into_iter()
+                    .flatten()
+                    .collect::<Vec<_>>()
+                    .join(" · "),
+            ),
             ("Serial".into(), opt(&d.serial)),
-            ("Size".into(), d.size.map(crate::win::human_bytes).unwrap_or_else(|| "-".into())),
-            ("Removable".into(), d.removable.map(|b| b.to_string()).unwrap_or_else(|| "-".into())),
-            ("Disk number".into(), d.disk_number.map(|n| n.to_string()).unwrap_or_else(|| "-".into())),
+            (
+                "Size".into(),
+                d.size
+                    .map(crate::win::human_bytes)
+                    .unwrap_or_else(|| "-".into()),
+            ),
+            (
+                "Removable".into(),
+                d.removable
+                    .map(|b| b.to_string())
+                    .unwrap_or_else(|| "-".into()),
+            ),
+            (
+                "Disk number".into(),
+                d.disk_number
+                    .map(|n| n.to_string())
+                    .unwrap_or_else(|| "-".into()),
+            ),
             ("Path".into(), d.path.clone()),
         ];
         for vol in &d.volumes {
             rows.push((
-                format!("Volume {}", vol.mount_points.first().cloned().unwrap_or_default()),
-                format!("{} · \"{}\" · serial {} · {} free of {}", opt(&vol.filesystem), opt(&vol.label), vol.serial.map(|s| format!("{s:08X}")).unwrap_or_else(|| "-".into()), vol.free.map(crate::win::human_bytes).unwrap_or_else(|| "-".into()), vol.total.map(crate::win::human_bytes).unwrap_or_else(|| "-".into())),
+                format!(
+                    "Volume {}",
+                    vol.mount_points.first().cloned().unwrap_or_default()
+                ),
+                format!(
+                    "{} · \"{}\" · serial {} · {} free of {}",
+                    opt(&vol.filesystem),
+                    opt(&vol.label),
+                    vol.serial
+                        .map(|s| format!("{s:08X}"))
+                        .unwrap_or_else(|| "-".into()),
+                    vol.free
+                        .map(crate::win::human_bytes)
+                        .unwrap_or_else(|| "-".into()),
+                    vol.total
+                        .map(crate::win::human_bytes)
+                        .unwrap_or_else(|| "-".into())
+                ),
             ));
         }
         out.push(("DISK".into(), rows));
     }
     for n in &r.nets {
-        out.push(("NETWORK".into(), vec![("Name".into(), n.friendly.clone()), ("Description".into(), n.description.clone()), ("MAC".into(), n.mac.clone()), ("IPv4".into(), format!("{:?}", n.ipv4)), ("Gateways".into(), format!("{:?}", n.gateways))]));
+        out.push((
+            "NETWORK".into(),
+            vec![
+                ("Name".into(), n.friendly.clone()),
+                ("Description".into(), n.description.clone()),
+                ("MAC".into(), n.mac.clone()),
+                ("IPv4".into(), format!("{:?}", n.ipv4)),
+                ("Gateways".into(), format!("{:?}", n.gateways)),
+            ],
+        ));
     }
     if !r.ports.is_empty() {
-        out.push(("SERIAL PORTS".into(), r.ports.iter().map(|(i, p)| (p.clone(), i.clone())).collect()));
+        out.push((
+            "SERIAL PORTS".into(),
+            r.ports
+                .iter()
+                .map(|(i, p)| (p.clone(), i.clone()))
+                .collect(),
+        ));
     }
     for n in r.nodes.iter() {
-        let mut rows: Vec<(String, String)> = n.props.iter().map(|p| (p.name.clone(), p.value.replace('\n', " | "))).collect();
+        let mut rows: Vec<(String, String)> = n
+            .props
+            .iter()
+            .map(|p| (p.name.clone(), p.value.replace('\n', " | ")))
+            .collect();
         for (c, path) in &n.interface_paths {
             rows.push((format!("Interface {}", c.label()), path.clone()));
         }
-        out.push((format!("WINDOWS · {}", n.description.chars().take(48).collect::<String>()), rows));
+        out.push((
+            format!(
+                "WINDOWS · {}",
+                n.description.chars().take(48).collect::<String>()
+            ),
+            rows,
+        ));
     }
     out
 }
 
 /// The Dump tab: every section, filtered by the Ctrl+F box (name or value, any case).
-fn dump(cx: &mut Cx, ui: &mut Ui, p: &Painter, a: Rect, r: &DeviceReport, query: &mut String, focus: &mut bool) -> f32 {
-    let mut c = Col { x: a.min.x + 24.0, y: a.min.y + 16.0, w: a.width() - 48.0 };
+fn dump(
+    cx: &mut Cx,
+    ui: &mut Ui,
+    p: &Painter,
+    a: Rect,
+    r: &DeviceReport,
+    query: &mut String,
+    focus: &mut bool,
+) -> f32 {
+    let mut c = Col {
+        x: a.min.x + 24.0,
+        y: a.min.y + 16.0,
+        w: a.width() - 48.0,
+    };
     let boxr = Rect::from_min_size(pos2(c.x, c.y), vec2((c.w * 0.5).min(420.0), 28.0));
-    let resp = ui.put(boxr, egui::TextEdit::singleline(query).hint_text("Find in this device (Ctrl+F)").font(uif(13.0)));
+    let resp = ui.put(
+        boxr,
+        egui::TextEdit::singleline(query)
+            .hint_text("Find in this device (Ctrl+F)")
+            .font(uif(13.0)),
+    );
     if *focus {
         resp.request_focus();
         *focus = false;
@@ -1059,24 +2376,58 @@ fn dump(cx: &mut Cx, ui: &mut Ui, p: &Painter, a: Rect, r: &DeviceReport, query:
     let q = query.trim().to_lowercase();
     let sections = dump_sections(r);
     let hit = |s: &str| q.is_empty() || s.to_lowercase().contains(&q);
-    let matches: usize = if q.is_empty() { 0 } else { sections.iter().map(|(_, rows)| rows.iter().filter(|(k, v)| hit(k) || hit(v)).count()).sum() };
+    let matches: usize = if q.is_empty() {
+        0
+    } else {
+        sections
+            .iter()
+            .map(|(_, rows)| rows.iter().filter(|(k, v)| hit(k) || hit(v)).count())
+            .sum()
+    };
     if !q.is_empty() {
-        p.text(pos2(boxr.max.x + 12.0, boxr.center().y), Align2::LEFT_CENTER, format!("{matches} match{}", if matches == 1 { "" } else { "es" }), monof(11.0), if matches == 0 { VERM } else { T3 });
+        p.text(
+            pos2(boxr.max.x + 12.0, boxr.center().y),
+            Align2::LEFT_CENTER,
+            format!("{matches} match{}", if matches == 1 { "" } else { "es" }),
+            monof(11.0),
+            if matches == 0 { VERM } else { T3 },
+        );
     }
     c.y += 44.0;
     for (title, rows) in &sections {
         let title_hit = !q.is_empty() && hit(title);
-        let shown: Vec<&(String, String)> = rows.iter().filter(|(k, v)| title_hit || hit(k) || hit(v)).collect();
+        let shown: Vec<&(String, String)> = rows
+            .iter()
+            .filter(|(k, v)| title_hit || hit(k) || hit(v))
+            .collect();
         if shown.is_empty() {
             continue;
         }
         sec(cx, p, &mut c, title, None);
-        let longest = shown.iter().map(|(k, _)| widgets::text_w(cx.ctx, k, uif(12.0))).fold(0.0f32, f32::max);
+        let longest = shown
+            .iter()
+            .map(|(k, _)| widgets::text_w(cx.ctx, k, uif(12.0)))
+            .fold(0.0f32, f32::max);
         let label_w = (longest + 16.0).clamp(132.0, (c.w * 0.4).max(132.0));
         for (k, v) in shown {
-            let (resp, h) = widgets::kv(cx, ui, p, pos2(c.x, c.y), c.w, label_w, k, v, T1, ("dump", title, k));
+            let (resp, h) = widgets::kv(
+                cx,
+                ui,
+                p,
+                pos2(c.x, c.y),
+                c.w,
+                label_w,
+                k,
+                v,
+                T1,
+                ("dump", title, k),
+            );
             if !q.is_empty() && (hit(k) || hit(v)) {
-                p.rect_filled(Rect::from_min_size(pos2(c.x - 10.0, c.y), vec2(3.0, h)), 0.0, AMBER);
+                p.rect_filled(
+                    Rect::from_min_size(pos2(c.x - 10.0, c.y), vec2(3.0, h)),
+                    0.0,
+                    AMBER,
+                );
             }
             if resp.clicked() {
                 widgets::copy(cx.ctx, v.clone());
@@ -1086,7 +2437,13 @@ fn dump(cx: &mut Cx, ui: &mut Ui, p: &Painter, a: Rect, r: &DeviceReport, query:
         c.y += 20.0;
     }
     if !q.is_empty() && matches == 0 {
-        p.text(pos2(c.x, c.y), Align2::LEFT_TOP, "Nothing about this device matches.", uif(13.0), T3);
+        p.text(
+            pos2(c.x, c.y),
+            Align2::LEFT_TOP,
+            "Nothing about this device matches.",
+            uif(13.0),
+            T3,
+        );
         c.y += 24.0;
     }
     c.y - a.min.y
@@ -1101,23 +2458,58 @@ fn ui_f(s: f32) -> egui::FontId {
 pub fn report_text(r: &DeviceReport) -> String {
     use std::fmt::Write;
     let mut s = String::new();
-    let _ = writeln!(s, "notsobadUSB device report · {}", crate::win::local_timestamp());
+    let _ = writeln!(
+        s,
+        "notsobadUSB device report · {}",
+        crate::win::local_timestamp()
+    );
     let _ = writeln!(s, "{} · {} · {}", r.title, r.vendor_label, r.vid_pid());
     let _ = writeln!(s, "instance   {}", r.instance);
-    let _ = writeln!(s, "serial     {:?} (unique id: {})", r.serial, r.serial_is_unique);
-    let _ = writeln!(s, "verdict    {} (score {}) · {}", r.risk.level.label(), r.risk.score, r.risk.summary);
+    let _ = writeln!(
+        s,
+        "serial     {:?} (unique id: {})",
+        r.serial, r.serial_is_unique
+    );
+    let _ = writeln!(
+        s,
+        "verdict    {} (score {}) · {}",
+        r.risk.level.label(),
+        r.risk.score,
+        r.risk.summary
+    );
     for x in &r.risk.reasons {
         let _ = writeln!(s, "  +{:>3} {}", x.weight, x.text);
     }
     if let Some(u) = &r.usb {
         let d = &u.device;
-        let _ = writeln!(s, "usb        {} · bcdUSB {} · class {:02X}/{:02X}/{:02X} · bcdDevice {} · port {} addr {}", u.speed.label(), bcd(d.bcd_usb), d.class, d.subclass, d.protocol, bcd(d.bcd_device), u.port, u.address);
+        let _ = writeln!(
+            s,
+            "usb        {} · bcdUSB {} · class {:02X}/{:02X}/{:02X} · bcdDevice {} · port {} addr {}",
+            u.speed.label(),
+            bcd(d.bcd_usb),
+            d.class,
+            d.subclass,
+            d.protocol,
+            bcd(d.bcd_device),
+            u.port,
+            u.address
+        );
         let _ = writeln!(s, "strings    {:?}", u.strings);
         let _ = writeln!(s, "device     {}", hexbytes(&u.device_raw, 64));
         let _ = writeln!(s, "config     {}", hexbytes(&u.config_raw, 4096));
         if let Some(c) = &u.config {
             for i in &c.interfaces {
-                let _ = writeln!(s, "  if{} alt{} {:02X}/{:02X}/{:02X} {:?} eps {}", i.number, i.alt, i.class, i.subclass, i.protocol, i.name, i.endpoints.len());
+                let _ = writeln!(
+                    s,
+                    "  if{} alt{} {:02X}/{:02X}/{:02X} {:?} eps {}",
+                    i.number,
+                    i.alt,
+                    i.class,
+                    i.subclass,
+                    i.protocol,
+                    i.name,
+                    i.endpoints.len()
+                );
                 if let Some(rd) = &i.report_descriptor {
                     let _ = writeln!(s, "    hid report {}", hexbytes(rd, 4096));
                 }
@@ -1128,16 +2520,37 @@ pub fn report_text(r: &DeviceReport) -> String {
         }
     }
     for h in &r.hid {
-        let _ = writeln!(s, "hid        {} in{} out{} feat{} leds={} keys={:?}", h.usage_name(), h.input_len, h.output_len, h.feature_len, h.has_led_output, h.key_usage_range);
+        let _ = writeln!(
+            s,
+            "hid        {} in{} out{} feat{} leds={} keys={:?}",
+            h.usage_name(),
+            h.input_len,
+            h.output_len,
+            h.feature_len,
+            h.has_led_output,
+            h.key_usage_range
+        );
     }
     for d in &r.disks {
-        let _ = writeln!(s, "disk       {:?} {:?} {:?} serial {:?} size {:?} {:?}", d.vendor, d.product, d.revision, d.serial, d.size, d.partition_style);
+        let _ = writeln!(
+            s,
+            "disk       {:?} {:?} {:?} serial {:?} size {:?} {:?}",
+            d.vendor, d.product, d.revision, d.serial, d.size, d.partition_style
+        );
         for v in &d.volumes {
-            let _ = writeln!(s, "  volume   {:?} {:?} {:?} serial {:?}", v.mount_points, v.filesystem, v.label, v.serial);
+            let _ = writeln!(
+                s,
+                "  volume   {:?} {:?} {:?} serial {:?}",
+                v.mount_points, v.filesystem, v.label, v.serial
+            );
         }
     }
     for n in &r.nets {
-        let _ = writeln!(s, "net        {} {} mac {} ipv4 {:?} gw {:?}", n.friendly, n.description, n.mac, n.ipv4, n.gateways);
+        let _ = writeln!(
+            s,
+            "net        {} {} mac {} ipv4 {:?} gw {:?}",
+            n.friendly, n.description, n.mac, n.ipv4, n.gateways
+        );
     }
     for (i, p) in &r.ports {
         let _ = writeln!(s, "com        {p} ({i})");

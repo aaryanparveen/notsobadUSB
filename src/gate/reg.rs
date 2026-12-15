@@ -17,15 +17,30 @@ impl Drop for Key {
 pub fn open(path: &str, write: bool) -> Option<Key> {
     let p = wide(path);
     let mut hk: HKEY = std::ptr::null_mut();
-    let sam = if write { KEY_READ | KEY_WRITE } else { KEY_READ } | KEY_WOW64_64KEY;
-    (unsafe { RegOpenKeyExW(HKEY_LOCAL_MACHINE, p.as_ptr(), 0, sam, &mut hk) } == 0).then(|| Key(hk))
+    let sam = if write {
+        KEY_READ | KEY_WRITE
+    } else {
+        KEY_READ
+    } | KEY_WOW64_64KEY;
+    (unsafe { RegOpenKeyExW(HKEY_LOCAL_MACHINE, p.as_ptr(), 0, sam, &mut hk) } == 0)
+        .then(|| Key(hk))
 }
 
 pub fn create(path: &str) -> Result<Key, u32> {
     let p = wide(path);
     let mut hk: HKEY = std::ptr::null_mut();
     let r = unsafe {
-        RegCreateKeyExW(HKEY_LOCAL_MACHINE, p.as_ptr(), 0, std::ptr::null(), REG_OPTION_NON_VOLATILE, KEY_READ | KEY_WRITE | KEY_WOW64_64KEY, std::ptr::null(), &mut hk, std::ptr::null_mut())
+        RegCreateKeyExW(
+            HKEY_LOCAL_MACHINE,
+            p.as_ptr(),
+            0,
+            std::ptr::null(),
+            REG_OPTION_NON_VOLATILE,
+            KEY_READ | KEY_WRITE | KEY_WOW64_64KEY,
+            std::ptr::null(),
+            &mut hk,
+            std::ptr::null_mut(),
+        )
     };
     if r == 0 { Ok(Key(hk)) } else { Err(r) }
 }
@@ -49,7 +64,20 @@ impl Key {
     pub fn raw_values(&self) -> Vec<(String, u32, Vec<u8>)> {
         let (mut max_name, mut max_data, mut count) = (0u32, 0u32, 0u32);
         unsafe {
-            RegQueryInfoKeyW(self.0, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null(), std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut(), &mut count, &mut max_name, &mut max_data, std::ptr::null_mut(), std::ptr::null_mut())
+            RegQueryInfoKeyW(
+                self.0,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                &mut count,
+                &mut max_name,
+                &mut max_data,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+            )
         };
         let mut out = Vec::new();
         for i in 0..count {
@@ -58,7 +86,19 @@ impl Key {
             let mut nlen = name.len() as u32;
             let mut dlen = data.len() as u32;
             let mut ty = 0u32;
-            if unsafe { RegEnumValueW(self.0, i, name.as_mut_ptr(), &mut nlen, std::ptr::null(), &mut ty, data.as_mut_ptr(), &mut dlen) } != 0 {
+            if unsafe {
+                RegEnumValueW(
+                    self.0,
+                    i,
+                    name.as_mut_ptr(),
+                    &mut nlen,
+                    std::ptr::null(),
+                    &mut ty,
+                    data.as_mut_ptr(),
+                    &mut dlen,
+                )
+            } != 0
+            {
                 break;
             }
             data.truncate(dlen as usize);
@@ -72,7 +112,19 @@ impl Key {
         for i in 0..10_000u32 {
             let mut name = [0u16; 256];
             let mut nlen = name.len() as u32;
-            if unsafe { RegEnumKeyExW(self.0, i, name.as_mut_ptr(), &mut nlen, std::ptr::null(), std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut()) } != 0 {
+            if unsafe {
+                RegEnumKeyExW(
+                    self.0,
+                    i,
+                    name.as_mut_ptr(),
+                    &mut nlen,
+                    std::ptr::null(),
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                )
+            } != 0
+            {
                 break;
             }
             out.push(from_wide(&name[..nlen as usize]));
@@ -81,13 +133,31 @@ impl Key {
     }
     pub fn set_dword(&self, name: &str, v: u32) -> Result<(), u32> {
         let n = wide(name);
-        let r = unsafe { RegSetValueExW(self.0, n.as_ptr(), 0, REG_DWORD, &v as *const u32 as *const u8, 4) };
+        let r = unsafe {
+            RegSetValueExW(
+                self.0,
+                n.as_ptr(),
+                0,
+                REG_DWORD,
+                &v as *const u32 as *const u8,
+                4,
+            )
+        };
         if r == 0 { Ok(()) } else { Err(r) }
     }
     pub fn set_sz(&self, name: &str, v: &str) -> Result<(), u32> {
         let n = wide(name);
         let w = wide(v);
-        let r = unsafe { RegSetValueExW(self.0, n.as_ptr(), 0, REG_SZ, w.as_ptr() as *const u8, (w.len() * 2) as u32) };
+        let r = unsafe {
+            RegSetValueExW(
+                self.0,
+                n.as_ptr(),
+                0,
+                REG_SZ,
+                w.as_ptr() as *const u8,
+                (w.len() * 2) as u32,
+            )
+        };
         if r == 0 { Ok(()) } else { Err(r) }
     }
     pub fn set_multi(&self, name: &str, v: &[String]) -> Result<(), u32> {
@@ -98,7 +168,16 @@ impl Key {
             w.push(0);
         }
         w.push(0);
-        let r = unsafe { RegSetValueExW(self.0, n.as_ptr(), 0, REG_MULTI_SZ, w.as_ptr() as *const u8, (w.len() * 2) as u32) };
+        let r = unsafe {
+            RegSetValueExW(
+                self.0,
+                n.as_ptr(),
+                0,
+                REG_MULTI_SZ,
+                w.as_ptr() as *const u8,
+                (w.len() * 2) as u32,
+            )
+        };
         if r == 0 { Ok(()) } else { Err(r) }
     }
     pub fn delete_value(&self, name: &str) {
@@ -108,27 +187,60 @@ impl Key {
     pub fn dword(&self, name: &str) -> Option<u32> {
         let n = wide(name);
         let (mut v, mut cb, mut ty) = (0u32, 4u32, 0u32);
-        let r = unsafe { RegQueryValueExW(self.0, n.as_ptr(), std::ptr::null(), &mut ty, &mut v as *mut u32 as *mut u8, &mut cb) };
+        let r = unsafe {
+            RegQueryValueExW(
+                self.0,
+                n.as_ptr(),
+                std::ptr::null(),
+                &mut ty,
+                &mut v as *mut u32 as *mut u8,
+                &mut cb,
+            )
+        };
         (r == 0 && ty == REG_DWORD).then_some(v)
     }
     fn raw(&self, name: &str) -> Option<(u32, Vec<u16>)> {
         let n = wide(name);
         let (mut cb, mut ty) = (0u32, 0u32);
-        if unsafe { RegQueryValueExW(self.0, n.as_ptr(), std::ptr::null(), &mut ty, std::ptr::null_mut(), &mut cb) } != 0 {
+        if unsafe {
+            RegQueryValueExW(
+                self.0,
+                n.as_ptr(),
+                std::ptr::null(),
+                &mut ty,
+                std::ptr::null_mut(),
+                &mut cb,
+            )
+        } != 0
+        {
             return None;
         }
         let mut buf = vec![0u16; (cb as usize).div_ceil(2) + 1];
-        let r = unsafe { RegQueryValueExW(self.0, n.as_ptr(), std::ptr::null(), &mut ty, buf.as_mut_ptr() as *mut u8, &mut cb) };
+        let r = unsafe {
+            RegQueryValueExW(
+                self.0,
+                n.as_ptr(),
+                std::ptr::null(),
+                &mut ty,
+                buf.as_mut_ptr() as *mut u8,
+                &mut cb,
+            )
+        };
         (r == 0).then(|| {
             buf.truncate((cb as usize).div_ceil(2));
             (ty, buf)
         })
     }
     pub fn sz(&self, name: &str) -> Option<String> {
-        self.raw(name).filter(|(t, _)| *t == REG_SZ || *t == REG_EXPAND_SZ).map(|(_, b)| from_wide(&b))
+        self.raw(name)
+            .filter(|(t, _)| *t == REG_SZ || *t == REG_EXPAND_SZ)
+            .map(|(_, b)| from_wide(&b))
     }
     pub fn multi(&self, name: &str) -> Vec<String> {
-        self.raw(name).filter(|(t, _)| *t == REG_MULTI_SZ).map(|(_, b)| crate::win::multi_sz(&b)).unwrap_or_default()
+        self.raw(name)
+            .filter(|(t, _)| *t == REG_MULTI_SZ)
+            .map(|(_, b)| crate::win::multi_sz(&b))
+            .unwrap_or_default()
     }
     /// All (name, string data) value pairs; non-string values have empty data. Buffers are
     /// sized from RegQueryInfoKeyW and grown on ERROR_MORE_DATA: a long value must never end
@@ -136,7 +248,20 @@ impl Key {
     pub fn values(&self) -> Vec<(String, String)> {
         let (mut max_name, mut max_data, mut count) = (0u32, 0u32, 0u32);
         unsafe {
-            RegQueryInfoKeyW(self.0, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null(), std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut(), &mut count, &mut max_name, &mut max_data, std::ptr::null_mut(), std::ptr::null_mut())
+            RegQueryInfoKeyW(
+                self.0,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                &mut count,
+                &mut max_name,
+                &mut max_data,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+            )
         };
         let mut out = Vec::with_capacity(count as usize);
         let mut name = vec![0u16; max_name as usize + 2];
@@ -147,7 +272,18 @@ impl Key {
             let mut nlen = name.len() as u32;
             let mut dlen = data.len() as u32;
             let mut ty = 0u32;
-            let r = unsafe { RegEnumValueW(self.0, i, name.as_mut_ptr(), &mut nlen, std::ptr::null(), &mut ty, data.as_mut_ptr(), &mut dlen) };
+            let r = unsafe {
+                RegEnumValueW(
+                    self.0,
+                    i,
+                    name.as_mut_ptr(),
+                    &mut nlen,
+                    std::ptr::null(),
+                    &mut ty,
+                    data.as_mut_ptr(),
+                    &mut dlen,
+                )
+            };
             match r {
                 0 => {}
                 259 => break, // ERROR_NO_MORE_ITEMS
@@ -166,7 +302,10 @@ impl Key {
             retries = 0;
             let n = from_wide(&name[..nlen as usize]);
             if ty == REG_SZ || ty == REG_MULTI_SZ {
-                let u: Vec<u16> = data[..dlen as usize].chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
+                let u: Vec<u16> = data[..dlen as usize]
+                    .chunks_exact(2)
+                    .map(|c| u16::from_le_bytes([c[0], c[1]]))
+                    .collect();
                 out.push((n, from_wide(&u)));
             } else {
                 out.push((n, String::new()));
@@ -184,7 +323,15 @@ pub fn delete_tree(path: &str) -> bool {
     const DELETE: u32 = 0x0001_0000;
     let p = wide(path);
     let mut hk: HKEY = std::ptr::null_mut();
-    let r = unsafe { RegOpenKeyExW(HKEY_LOCAL_MACHINE, p.as_ptr(), 0, DELETE | KEY_READ | KEY_SET_VALUE | KEY_WOW64_64KEY, &mut hk) };
+    let r = unsafe {
+        RegOpenKeyExW(
+            HKEY_LOCAL_MACHINE,
+            p.as_ptr(),
+            0,
+            DELETE | KEY_READ | KEY_SET_VALUE | KEY_WOW64_64KEY,
+            &mut hk,
+        )
+    };
     if r == 2 {
         return true;
     }
@@ -214,7 +361,13 @@ pub fn write_list(path: &str, items: &[String]) -> Result<(), u32> {
     for (i, it) in items.iter().enumerate() {
         k.set_sz(&(i + 1).to_string(), it)?;
     }
-    let extra: Vec<String> = k.values().into_iter().filter_map(|(n, _)| n.parse::<usize>().ok()).filter(|&i| i > items.len()).map(|i| i.to_string()).collect();
+    let extra: Vec<String> = k
+        .values()
+        .into_iter()
+        .filter_map(|(n, _)| n.parse::<usize>().ok())
+        .filter(|&i| i > items.len())
+        .map(|i| i.to_string())
+        .collect();
     for n in extra {
         k.delete_value(&n);
     }
@@ -251,7 +404,10 @@ pub fn remove_from_list(path: &str, items: &[String]) -> Result<(), u32> {
         return Ok(());
     }
     let gone: std::collections::HashSet<String> = items.iter().map(|s| s.to_uppercase()).collect();
-    let keep: Vec<String> = read_list(path).into_iter().filter(|s| !gone.contains(&s.to_uppercase())).collect();
+    let keep: Vec<String> = read_list(path)
+        .into_iter()
+        .filter(|s| !gone.contains(&s.to_uppercase()))
+        .collect();
     write_list(path, &keep)
 }
 
@@ -265,10 +421,16 @@ pub fn snapshot(path: &str) -> Option<Vec<(String, String, u32, Vec<u8>)>> {
             out.push((rel.to_string(), n, t, d));
         }
         for sub in k.subkeys() {
-            let child = if rel.is_empty() { sub.clone() } else { format!(r"{rel}\{sub}") };
+            let child = if rel.is_empty() {
+                sub.clone()
+            } else {
+                format!(r"{rel}\{sub}")
+            };
             let mut hk: HKEY = std::ptr::null_mut();
             let w = wide(&sub);
-            if unsafe { RegOpenKeyExW(k.0, w.as_ptr(), 0, KEY_READ | KEY_WOW64_64KEY, &mut hk) } == 0 {
+            if unsafe { RegOpenKeyExW(k.0, w.as_ptr(), 0, KEY_READ | KEY_WOW64_64KEY, &mut hk) }
+                == 0
+            {
                 walk(&Key(hk), &child, out, depth + 1);
             }
         }
@@ -281,8 +443,14 @@ pub fn snapshot(path: &str) -> Option<Vec<(String, String, u32, Vec<u8>)>> {
 }
 
 pub fn read_list(path: &str) -> Vec<String> {
-    let Some(k) = open(path, false) else { return Vec::new() };
-    let mut v: Vec<(u32, String)> = k.values().into_iter().filter_map(|(n, d)| n.parse::<u32>().ok().map(|i| (i, d))).collect();
+    let Some(k) = open(path, false) else {
+        return Vec::new();
+    };
+    let mut v: Vec<(u32, String)> = k
+        .values()
+        .into_iter()
+        .filter_map(|(n, d)| n.parse::<u32>().ok().map(|i| (i, d)))
+        .collect();
     v.sort_by_key(|x| x.0);
     v.into_iter().map(|x| x.1).collect()
 }

@@ -48,7 +48,18 @@ pub struct Behaviour {
     pub burst_avg_ms: Option<u32>,
 }
 
-const GENERIC: [&str; 10] = ["vendorco", "productcode", "generic", "usb device", "usb disk", "mass storage", "composite device", "hid keyboard", "keyboard", "vendorc"];
+const GENERIC: [&str; 10] = [
+    "vendorco",
+    "productcode",
+    "generic",
+    "usb device",
+    "usb disk",
+    "mass storage",
+    "composite device",
+    "hid keyboard",
+    "keyboard",
+    "vendorc",
+];
 
 fn generic(s: &Option<String>) -> bool {
     match s {
@@ -65,12 +76,27 @@ fn claims_match(owner: &str, claim: &str) -> bool {
     let words = |s: &str| -> Vec<String> {
         s.to_lowercase()
             .split(|c: char| !c.is_alphanumeric())
-            .filter(|w| w.len() >= 3 && !matches!(*w, "inc" | "ltd" | "corp" | "co" | "the" | "technology" | "electronics" | "computer"))
+            .filter(|w| {
+                w.len() >= 3
+                    && !matches!(
+                        *w,
+                        "inc"
+                            | "ltd"
+                            | "corp"
+                            | "co"
+                            | "the"
+                            | "technology"
+                            | "electronics"
+                            | "computer"
+                    )
+            })
             .map(str::to_string)
             .collect()
     };
     let o = words(owner);
-    o.is_empty() || o.iter().any(|w| claim.to_lowercase().contains(w.as_str())) || owner.starts_with("Vendor ")
+    o.is_empty()
+        || o.iter().any(|w| claim.to_lowercase().contains(w.as_str()))
+        || owner.starts_with("Vendor ")
 }
 
 pub fn assess(r: &DeviceReport, b: &Behaviour) -> Risk {
@@ -80,19 +106,38 @@ pub fn assess(r: &DeviceReport, b: &Behaviour) -> Risk {
     // What it is. Normally from the interfaces Windows created; a device with no driver (held
     // by the gate) has none yet, so its own descriptors say what it would become.
     let declared = |pred: &dyn Fn(u8, u8, u8) -> bool| {
-        r.driverless && r.usb.as_ref().and_then(|u| u.config.as_ref()).is_some_and(|c| c.interfaces.iter().any(|i| i.alt == 0 && pred(i.class, i.subclass, i.protocol)))
+        r.driverless
+            && r.usb
+                .as_ref()
+                .and_then(|u| u.config.as_ref())
+                .is_some_and(|c| {
+                    c.interfaces
+                        .iter()
+                        .any(|i| i.alt == 0 && pred(i.class, i.subclass, i.protocol))
+                })
     };
     // Any HID function can type (boot protocol or not) unless its report descriptor was read
     // and shows no keyboard; the device chooses its subclass/protocol bytes.
     let hid_read = !r.hid.is_empty();
-    let kb = r.has(IfaceClass::Keyboard) || (declared(&|c, _, _| c == 0x03) && (!hid_read || r.hid.iter().any(|h| h.is_keyboard())));
+    let kb = r.has(IfaceClass::Keyboard)
+        || (declared(&|c, _, _| c == 0x03) && (!hid_read || r.hid.iter().any(|h| h.is_keyboard())));
     let mouse = r.has(IfaceClass::Mouse) || declared(&|c, _, p| c == 0x03 && p == 2);
     if declared(&|c, _, _| c == 0xFF) {
-        add(10, "Vendor-specific function: its purpose can't be read from the descriptors".into());
+        add(
+            10,
+            "Vendor-specific function: its purpose can't be read from the descriptors".into(),
+        );
     }
     let disk = r.has(IfaceClass::Disk) || declared(&|c, _, _| c == 0x08);
-    let net = r.has(IfaceClass::Network) || declared(&|c, s, p| (c == 0x02 && matches!(s, 0x06 | 0x0D)) || (c == 0x02 && s == 0x02 && p == 0xFF) || (c == 0xE0 && s == 0x01 && p == 0x03) || (c == 0xEF && s == 0x04));
-    let serial = r.has(IfaceClass::SerialPort) || declared(&|c, s, p| c == 0x02 && s == 0x02 && p != 0xFF);
+    let net = r.has(IfaceClass::Network)
+        || declared(&|c, s, p| {
+            (c == 0x02 && matches!(s, 0x06 | 0x0D))
+                || (c == 0x02 && s == 0x02 && p == 0xFF)
+                || (c == 0xE0 && s == 0x01 && p == 0x03)
+                || (c == 0xEF && s == 0x04)
+        });
+    let serial =
+        r.has(IfaceClass::SerialPort) || declared(&|c, s, p| c == 0x02 && s == 0x02 && p != 0xFF);
     let cd = r.has(IfaceClass::CdRom);
 
     // What it can do.
@@ -105,59 +150,111 @@ pub fn assess(r: &DeviceReport, b: &Behaviour) -> Risk {
         // Wording only: the score must not drop on attacker-controlled descriptors.
         add(20, "Mouse with programmable keys (or something imitating one): its keyboard interface can type".into());
     } else if kb {
-        add(20, "Presents a keyboard: it can type commands into any window".into());
+        add(
+            20,
+            "Presents a keyboard: it can type commands into any window".into(),
+        );
     }
     if kb && disk {
-        add(35, "Keyboard and mass storage in one device: the classic BadUSB combination".into());
+        add(
+            35,
+            "Keyboard and mass storage in one device: the classic BadUSB combination".into(),
+        );
     }
     if kb && serial {
-        add(20, "Keyboard plus a serial port: typical of a programmable microcontroller board".into());
+        add(
+            20,
+            "Keyboard plus a serial port: typical of a programmable microcontroller board".into(),
+        );
     }
     if kb && net {
-        add(25, "Keyboard plus a network adapter: can type and reroute traffic".into());
+        add(
+            25,
+            "Keyboard plus a network adapter: can type and reroute traffic".into(),
+        );
     }
     if net {
         add(30, "USB network adapter: can hand out DHCP routes/DNS and hijack traffic (PoisonTap, LAN Turtle)".into());
     }
     if serial && !kb {
-        add(10, "Serial port: a microcontroller, modem or debug interface".into());
+        add(
+            10,
+            "Serial port: a microcontroller, modem or debug interface".into(),
+        );
     }
     if cd {
-        add(15, "Emulated CD-ROM: an old trick to get autorun-style launchers onto the screen".into());
+        add(
+            15,
+            "Emulated CD-ROM: an old trick to get autorun-style launchers onto the screen".into(),
+        );
     }
     if mouse && !kb {
-        add(10, "Presents a mouse: can move the pointer and click (not blockable by the keyboard hook)".into());
+        add(
+            10,
+            "Presents a mouse: can move the pointer and click (not blockable by the keyboard hook)"
+                .into(),
+        );
     }
 
     // Who it claims to be.
     if let Some(a) = r.attack_match {
-        add(a.weight, format!("VID:PID {} matches {}", r.vid_pid(), a.name));
+        add(
+            a.weight,
+            format!("VID:PID {} matches {}", r.vid_pid(), a.name),
+        );
     }
     if let Some(u) = &r.usb {
         if let Some(c) = &u.config {
             if !c.anomalies.is_empty() {
-                add((10 * c.anomalies.len() as i32).min(30), format!("Malformed descriptors: {}", c.anomalies.join("; ")));
+                add(
+                    (10 * c.anomalies.len() as i32).min(30),
+                    format!("Malformed descriptors: {}", c.anomalies.join("; ")),
+                );
             }
         }
-        if kb && matches!(u.speed, super::usb::Speed::High | super::usb::Speed::Super | super::usb::Speed::SuperPlus) {
-            add(8, format!("Keyboard on a {} device: real keyboards are low/full speed; gadgets and dev boards are not", u.speed.short()));
+        if kb
+            && matches!(
+                u.speed,
+                super::usb::Speed::High | super::usb::Speed::Super | super::usb::Speed::SuperPlus
+            )
+        {
+            add(
+                8,
+                format!(
+                    "Keyboard on a {} device: real keyboards are low/full speed; gadgets and dev boards are not",
+                    u.speed.short()
+                ),
+            );
         }
         if kb && generic(&u.manufacturer) && generic(&u.product) {
-            add(10, "Keyboard with no or generic manufacturer/product strings".into());
+            add(
+                10,
+                "Keyboard with no or generic manufacturer/product strings".into(),
+            );
         }
         if disk && !kb && (generic(&u.manufacturer) || generic(&u.product)) {
-            add(5, "Generic controller strings (cheap or relabelled flash controller)".into());
+            add(
+                5,
+                "Generic controller strings (cheap or relabelled flash controller)".into(),
+            );
         }
         if disk && u.serial.is_none() {
             add(3, "No serial number: Windows cannot tell this stick apart from another of the same model".into());
         }
         if u.device.class == 0xEF && kb {
-            add(5, "Miscellaneous/IAD device class with a keyboard function".into());
+            add(
+                5,
+                "Miscellaneous/IAD device class with a keyboard function".into(),
+            );
         }
     }
     for h in r.hid.iter().filter(|h| h.is_keyboard()) {
         if !h.has_led_output {
-            add(15, "Keyboard has no LED output report (Caps/Num Lock): common in injection firmware".into());
+            add(
+                15,
+                "Keyboard has no LED output report (Caps/Num Lock): common in injection firmware"
+                    .into(),
+            );
             break;
         }
     }
@@ -167,24 +264,42 @@ pub fn assess(r: &DeviceReport, b: &Behaviour) -> Risk {
         add(15, "Keyboard not present when the shield was armed".into());
     }
     if b.keys_while_held > 0 {
-        add(40, format!("Sent {} key events while it was held", b.keys_while_held));
+        add(
+            40,
+            format!("Sent {} key events while it was held", b.keys_while_held),
+        );
     }
     if b.typing_burst {
-        let ms = b.burst_avg_ms.map(|m| format!(" ({m} ms between keys)")).unwrap_or_default();
+        let ms = b
+            .burst_avg_ms
+            .map(|m| format!(" ({m} ms between keys)"))
+            .unwrap_or_default();
         add(50, format!("Typed faster than a human can{ms}"));
     }
 
     // Identity claims that contradict the VID's registered owner.
-    if let (Some(owner), Some(claim)) = (r.vid.and_then(super::ids::vendor_name), r.claimed_manufacturer.as_deref()) {
+    if let (Some(owner), Some(claim)) = (
+        r.vid.and_then(super::ids::vendor_name),
+        r.claimed_manufacturer.as_deref(),
+    ) {
         if !claims_match(owner, claim) {
-            add(10, format!("Claims to be made by \"{claim}\" but its vendor ID belongs to {owner}"));
+            add(
+                10,
+                format!("Claims to be made by \"{claim}\" but its vendor ID belongs to {owner}"),
+            );
         }
     }
     if r.driverless && r.present {
-        add(0, "No driver loaded yet: what it would become is read from its descriptors".into());
+        add(
+            0,
+            "No driver loaded yet: what it would become is read from its descriptors".into(),
+        );
     }
     if r.error.is_some() {
-        add(60, "Its descriptor data crashed the parser: treated as hostile".into());
+        add(
+            60,
+            "Its descriptor data crashed the parser: treated as hostile".into(),
+        );
     }
 
     let score: i32 = reasons.iter().map(|r| r.weight).sum();
@@ -218,5 +333,10 @@ pub fn assess(r: &DeviceReport, b: &Behaviour) -> Risk {
     } else {
         "Review the reasons below before trusting it.".into()
     };
-    Risk { level, score, reasons, summary }
+    Risk {
+        level,
+        score,
+        reasons,
+        summary,
+    }
 }

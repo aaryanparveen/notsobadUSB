@@ -13,12 +13,17 @@ use std::sync::{Arc, OnceLock};
 use windows_sys::Win32::Foundation::{GetLastError, LPARAM, LRESULT, WPARAM};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::Performance::{QueryPerformanceCounter, QueryPerformanceFrequency};
-use windows_sys::Win32::System::Threading::{GetCurrentThread, GetCurrentThreadId, SetThreadPriority, THREAD_PRIORITY_TIME_CRITICAL};
-use windows_sys::Win32::UI::Input::KeyboardAndMouse::{INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, SendInput};
+use windows_sys::Win32::System::Threading::{
+    GetCurrentThread, GetCurrentThreadId, SetThreadPriority, THREAD_PRIORITY_TIME_CRITICAL,
+};
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+    INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, SendInput,
+};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CallNextHookEx, DispatchMessageW, GetMessageW, HC_ACTION, KBDLLHOOKSTRUCT, LLKHF_INJECTED, LLKHF_UP, LLMHF_INJECTED,
-    MSG, MSLLHOOKSTRUCT, PM_NOREMOVE, PeekMessageW, PostThreadMessageW, SetWindowsHookExW, TranslateMessage,
-    UnhookWindowsHookEx, WH_KEYBOARD_LL, WH_MOUSE_LL, WM_APP, WM_QUIT,
+    CallNextHookEx, DispatchMessageW, GetMessageW, HC_ACTION, KBDLLHOOKSTRUCT, LLKHF_INJECTED,
+    LLKHF_UP, LLMHF_INJECTED, MSG, MSLLHOOKSTRUCT, PM_NOREMOVE, PeekMessageW, PostThreadMessageW,
+    SetWindowsHookExW, TranslateMessage, UnhookWindowsHookEx, WH_KEYBOARD_LL, WH_MOUSE_LL, WM_APP,
+    WM_QUIT,
 };
 
 use super::{BlockReason, Event, KeyEvent, SELFTEST_MAGIC, SELFTEST_VK, Shared, TimingRule};
@@ -44,7 +49,10 @@ struct Recent {
 
 impl Recent {
     const fn new() -> Self {
-        Recent { keys: [None; 48], head: 0 }
+        Recent {
+            keys: [None; 48],
+            head: 0,
+        }
     }
     fn push(&mut self, k: KeyEvent) {
         self.keys[self.head] = Some(k);
@@ -53,7 +61,9 @@ impl Recent {
     /// The ring's contents, oldest first (not cleared).
     fn all(&self) -> Vec<KeyEvent> {
         let n = self.keys.len();
-        (0..n).filter_map(|i| self.keys[(self.head + i) % n]).collect()
+        (0..n)
+            .filter_map(|i| self.keys[(self.head + i) % n])
+            .collect()
     }
     /// Removes the given events from the ring (only what was reported).
     fn forget(&mut self, from_tick: u64) {
@@ -150,7 +160,22 @@ struct Detector {
 
 impl Detector {
     const fn new() -> Self {
-        Detector { downs: [0; RING], n_downs: 0, head: 0, dwells: [0; 8], n_dwells: 0, dhead: 0, down_at: [0; 256], code_buf: [0; 6], code_len: 0, last_digit_us: 0, digits_total: 0, last_want: 0, mod_down: [0; 3], delivered: [0; 4] }
+        Detector {
+            downs: [0; RING],
+            n_downs: 0,
+            head: 0,
+            dwells: [0; 8],
+            n_dwells: 0,
+            dhead: 0,
+            down_at: [0; 256],
+            code_buf: [0; 6],
+            code_len: 0,
+            last_digit_us: 0,
+            digits_total: 0,
+            last_want: 0,
+            mod_down: [0; 3],
+            delivered: [0; 4],
+        }
     }
     fn set_delivered(&mut self, vk: usize, on: bool) {
         let (w, b) = (vk / 64, vk % 64);
@@ -202,14 +227,18 @@ impl Detector {
         if let Some(mut g) = self.gaps(r1_gaps) {
             let v: Vec<u64> = (&mut g).collect();
             if v.iter().all(|&x| x <= r1_ms * 1000) {
-                return Some((TimingRule::Burst, (v.iter().sum::<u64>() / v.len() as u64 / 1000) as u32));
+                return Some((
+                    TimingRule::Burst,
+                    (v.iter().sum::<u64>() / v.len() as u64 / 1000) as u32,
+                ));
             }
         }
         if let Some(g) = self.gaps(15) {
             let v: Vec<u64> = g.collect();
             if v.iter().all(|&x| x <= 40_000) {
                 let mean = v.iter().sum::<u64>() as f64 / v.len() as f64;
-                let var = v.iter().map(|&x| (x as f64 - mean).powi(2)).sum::<f64>() / v.len() as f64;
+                let var =
+                    v.iter().map(|&x| (x as f64 - mean).powi(2)).sum::<f64>() / v.len() as f64;
                 if mean > 0.0 && var.sqrt() / mean < 0.3 {
                     return Some((TimingRule::Robotic, (mean / 1000.0) as u32));
                 }
@@ -288,13 +317,22 @@ unsafe extern "system" fn hook_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -
     // Lateness: Windows skips a hook that answers too slowly and lets the key through, so a
     // late hook is a leak. k.time is the event's own tick.
     if !injected {
-        let lag = (unsafe { windows_sys::Win32::System::SystemInformation::GetTickCount() }).wrapping_sub(k.time);
+        let lag = (unsafe { windows_sys::Win32::System::SystemInformation::GetTickCount() })
+            .wrapping_sub(k.time);
         if (150..60_000).contains(&lag) {
             shared.hook_late.fetch_add(1, Relaxed);
             shared.hook_late_max.fetch_max(lag, Relaxed);
         }
     }
-    let ev = KeyEvent { vk: k.vkCode as u16, scan: k.scanCode as u16, flags: k.flags, up, injected, time: k.time, tick: tick_ms() };
+    let ev = KeyEvent {
+        vk: k.vkCode as u16,
+        scan: k.scanCode as u16,
+        flags: k.flags,
+        up,
+        injected,
+        time: k.time,
+        tick: tick_ms(),
+    };
 
     if shared.blocking() {
         // A key whose press was delivered before the hold began must be released, or it sticks
@@ -391,18 +429,31 @@ unsafe extern "system" fn hook_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -
     if !injected && !up && shared.cfg.typing_guard.load(Relaxed) && !is_modifier(vk) {
         let chord_us = DET.with(|d| {
             let d = d.borrow();
-            d.mod_down.iter().filter(|&&m| m != 0).map(|&m| t.saturating_sub(m)).min()
+            d.mod_down
+                .iter()
+                .filter(|&&m| m != 0)
+                .map(|&m| t.saturating_sub(m))
+                .min()
         });
         if let Some(gap) = chord_us {
             if gap <= CHORD_US {
                 let settle = shared.cfg.settle_ms.load(Relaxed) as u64;
                 if let Some(started) = shared.block_for(settle, BlockReason::TypingBurst) {
                     let until = shared.block_until.load(Acquire);
-                    send(Event::Burst { rule: TimingRule::Chord, ms: (gap / 1000) as u32 });
+                    send(Event::Burst {
+                        rule: TimingRule::Chord,
+                        ms: (gap / 1000) as u32,
+                    });
                     send(if started {
-                        Event::BlockStart { reason: BlockReason::TypingBurst, until }
+                        Event::BlockStart {
+                            reason: BlockReason::TypingBurst,
+                            until,
+                        }
                     } else {
-                        Event::BlockExtended { reason: BlockReason::TypingBurst, until }
+                        Event::BlockExtended {
+                            reason: BlockReason::TypingBurst,
+                            until,
+                        }
                     });
                 }
                 let tid = HOOK_TID.load(Relaxed);
@@ -426,7 +477,9 @@ unsafe extern "system" fn hook_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -
             if up {
                 d.key_up(vk, t);
                 // Dwell rule evaluates on key-up.
-                return d.check(r1_gaps, r1_ms).filter(|(r, _)| *r == TimingRule::Dwell);
+                return d
+                    .check(r1_gaps, r1_ms)
+                    .filter(|(r, _)| *r == TimingRule::Dwell);
             }
             if !d.key_down(vk, t) {
                 return None;
@@ -446,9 +499,15 @@ unsafe extern "system" fn hook_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -
                 let until = shared.block_until.load(Acquire);
                 send(Event::Burst { rule, ms });
                 send(if started {
-                    Event::BlockStart { reason: BlockReason::TypingBurst, until }
+                    Event::BlockStart {
+                        reason: BlockReason::TypingBurst,
+                        until,
+                    }
                 } else {
-                    Event::BlockExtended { reason: BlockReason::TypingBurst, until }
+                    Event::BlockExtended {
+                        reason: BlockReason::TypingBurst,
+                        until,
+                    }
                 });
                 if shared.cfg.lock_on_burst.load(Relaxed) {
                     send(Event::LockWorkstation { why: rule.label() });
@@ -463,10 +522,15 @@ unsafe extern "system" fn hook_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -
         RECENT.with(|r| r.borrow_mut().push(ev));
         // Evidence: a Win or Ctrl+Alt shortcut reaching Windows within a minute of a USB
         // arrival. Reported outside the callback (no allocation or locks here).
-        if !up && !is_modifier(vk) && tick_ms().saturating_sub(shared.last_usb_arrival.load(Relaxed)) < 60_000 {
+        if !up
+            && !is_modifier(vk)
+            && tick_ms().saturating_sub(shared.last_usb_arrival.load(Relaxed)) < 60_000
+        {
             let mods = DET.with(|d| {
                 let d = d.borrow();
-                (d.mod_down[0] != 0) as isize | ((d.mod_down[1] != 0) as isize) << 1 | ((d.mod_down[2] != 0) as isize) << 2
+                (d.mod_down[0] != 0) as isize
+                    | ((d.mod_down[1] != 0) as isize) << 1
+                    | ((d.mod_down[2] != 0) as isize) << 2
             });
             if mods & 1 != 0 || mods & 6 == 6 {
                 let tid = HOOK_TID.load(Relaxed);
@@ -480,7 +544,13 @@ unsafe extern "system" fn hook_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -
         let mut d = d.borrow_mut();
         d.set_delivered(vk, !up);
         if let Some(i) = mod_index(vk) {
-            d.mod_down[i] = if up || injected { 0 } else if d.mod_down[i] == 0 { t } else { d.mod_down[i] };
+            d.mod_down[i] = if up || injected {
+                0
+            } else if d.mod_down[i] == 0 {
+                t
+            } else {
+                d.mod_down[i]
+            };
         }
     });
     unsafe { CallNextHookEx(hook, code, wparam, lparam) }
@@ -510,8 +580,19 @@ unsafe extern "system" fn mouse_proc(code: i32, wparam: WPARAM, lparam: LPARAM) 
 }
 
 fn install_new() -> Result<*mut core::ffi::c_void, u32> {
-    let h = unsafe { SetWindowsHookExW(WH_KEYBOARD_LL, Some(hook_proc), GetModuleHandleW(std::ptr::null()), 0) };
-    if h.is_null() { Err(unsafe { GetLastError() }) } else { Ok(h) }
+    let h = unsafe {
+        SetWindowsHookExW(
+            WH_KEYBOARD_LL,
+            Some(hook_proc),
+            GetModuleHandleW(std::ptr::null()),
+            0,
+        )
+    };
+    if h.is_null() {
+        Err(unsafe { GetLastError() })
+    } else {
+        Ok(h)
+    }
 }
 
 fn install_mouse() {
@@ -519,7 +600,14 @@ fn install_mouse() {
     if !Shared::mouse_hook_needed() {
         return;
     }
-    let h = unsafe { SetWindowsHookExW(WH_MOUSE_LL, Some(mouse_proc), GetModuleHandleW(std::ptr::null()), 0) };
+    let h = unsafe {
+        SetWindowsHookExW(
+            WH_MOUSE_LL,
+            Some(mouse_proc),
+            GetModuleHandleW(std::ptr::null()),
+            0,
+        )
+    };
     if !h.is_null() {
         let old = MHOOK.swap(h, AcqRel);
         if !old.is_null() {
@@ -591,7 +679,8 @@ pub fn spawn_thread() -> Option<u32> {
                     // hidden by pauses). Otherwise only the machine-speed run, which keeps the
                     // user's own earlier typing off the screen. The ring is cleared either way.
                     let now = tick_ms();
-                    let since = super::watch::earliest_keyboard_arrival_within(60_000).map(|t| t.max(now.saturating_sub(10_000)));
+                    let since = super::watch::earliest_keyboard_arrival_within(60_000)
+                        .map(|t| t.max(now.saturating_sub(10_000)));
                     let slipped = RECENT.with(|r| match since {
                         Some(t) => r.borrow_mut().take_after(t),
                         None => r.borrow_mut().take_burst(),
@@ -604,9 +693,15 @@ pub fn spawn_thread() -> Option<u32> {
                 if msg.hwnd.is_null() && msg.message == WM_SHORTCUT_PASSED {
                     let mods = msg.lParam;
                     let mut combo = String::new();
-                    if mods & 1 != 0 { combo.push_str("Win+"); }
-                    if mods & 2 != 0 { combo.push_str("Ctrl+"); }
-                    if mods & 4 != 0 { combo.push_str("Alt+"); }
+                    if mods & 1 != 0 {
+                        combo.push_str("Win+");
+                    }
+                    if mods & 2 != 0 {
+                        combo.push_str("Ctrl+");
+                    }
+                    if mods & 4 != 0 {
+                        combo.push_str("Alt+");
+                    }
                     combo.push_str(&super::keymap::vk_name(msg.wParam as u16));
                     send(Event::ShortcutPassed { combo });
                     continue;
@@ -634,7 +729,9 @@ pub fn spawn_thread() -> Option<u32> {
             HOOK_TID.store(0, Release);
         })
         .ok()?;
-    ready_rx.recv_timeout(std::time::Duration::from_secs(2)).ok()
+    ready_rx
+        .recv_timeout(std::time::Duration::from_secs(2))
+        .ok()
 }
 
 pub fn stop_thread(tid: u32) {
@@ -662,20 +759,52 @@ pub fn request_slipped(since_tick: u64) {
 fn release_masked(vk: u16) {
     let mk = |v: u16, flags| INPUT {
         r#type: INPUT_KEYBOARD,
-        Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: v, wScan: 0, dwFlags: flags, time: 0, dwExtraInfo: MASK_MAGIC } },
+        Anonymous: INPUT_0 {
+            ki: KEYBDINPUT {
+                wVk: v,
+                wScan: 0,
+                dwFlags: flags,
+                time: 0,
+                dwExtraInfo: MASK_MAGIC,
+            },
+        },
     };
-    let inputs = [mk(VK_MASK, 0), mk(VK_MASK, KEYEVENTF_KEYUP), mk(vk, KEYEVENTF_KEYUP)];
-    unsafe { SendInput(inputs.len() as u32, inputs.as_ptr(), std::mem::size_of::<INPUT>() as i32) };
+    let inputs = [
+        mk(VK_MASK, 0),
+        mk(VK_MASK, KEYEVENTF_KEYUP),
+        mk(vk, KEYEVENTF_KEYUP),
+    ];
+    unsafe {
+        SendInput(
+            inputs.len() as u32,
+            inputs.as_ptr(),
+            std::mem::size_of::<INPUT>() as i32,
+        )
+    };
 }
 
 /// Injects the tagged F24 press/release. The hook swallows it and sets `selftest_seen`.
 pub fn inject_selftest() -> u32 {
     let mk = |flags| INPUT {
         r#type: INPUT_KEYBOARD,
-        Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: SELFTEST_VK, wScan: 0, dwFlags: flags, time: 0, dwExtraInfo: SELFTEST_MAGIC } },
+        Anonymous: INPUT_0 {
+            ki: KEYBDINPUT {
+                wVk: SELFTEST_VK,
+                wScan: 0,
+                dwFlags: flags,
+                time: 0,
+                dwExtraInfo: SELFTEST_MAGIC,
+            },
+        },
     };
     let inputs = [mk(0), mk(KEYEVENTF_KEYUP)];
-    unsafe { SendInput(inputs.len() as u32, inputs.as_ptr(), std::mem::size_of::<INPUT>() as i32) }
+    unsafe {
+        SendInput(
+            inputs.len() as u32,
+            inputs.as_ptr(),
+            std::mem::size_of::<INPUT>() as i32,
+        )
+    }
 }
 
 #[cfg(test)]
@@ -704,7 +833,9 @@ mod tests {
     #[test]
     fn human_typing_passes() {
         let mut d = Detector::new();
-        let human = [180, 95, 140, 60, 210, 120, 33, 150, 90, 260, 110, 45, 175, 130, 85, 200, 70, 140];
+        let human = [
+            180, 95, 140, 60, 210, 120, 33, 150, 90, 260, 110, 45, 175, 130, 85, 200, 70, 140,
+        ];
         assert_eq!(feed(&mut d, &human), None);
     }
 
@@ -721,6 +852,9 @@ mod tests {
     fn robotic_cadence_triggers() {
         let mut d = Detector::new();
         let jittered: Vec<u64> = (0..20).map(|i| 30 + (i % 3)).collect();
-        assert_eq!(feed(&mut d, &jittered).map(|h| h.0), Some(TimingRule::Robotic));
+        assert_eq!(
+            feed(&mut d, &jittered).map(|h| h.0),
+            Some(TimingRule::Robotic)
+        );
     }
 }

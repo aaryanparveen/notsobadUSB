@@ -17,7 +17,9 @@ pub mod widgets;
 
 use std::sync::mpsc::Receiver;
 
-use eframe::egui::{self, Align2, Color32, Context, Rect, ResizeDirection, Sense, ViewportCommand, pos2, vec2};
+use eframe::egui::{
+    self, Align2, Color32, Context, Rect, ResizeDirection, Sense, ViewportCommand, pos2, vec2,
+};
 
 use crate::engine::{BlockReason, Engine, Event, Stamped};
 use crate::settings::Settings;
@@ -83,7 +85,9 @@ impl Shield {
             release_locked: e.release_locked(),
             reason: s.current_reason(),
             remaining_ms: s.remaining_ms(),
-            held_ms: s.deadline(BlockReason::NewKeyboard).saturating_sub(crate::win::tick_ms()),
+            held_ms: s
+                .deadline(BlockReason::NewKeyboard)
+                .saturating_sub(crate::win::tick_ms()),
             settle_ms: s.cfg.settle_ms.load(Relaxed) as u64,
             lock_ms: s.cfg.lock_ms.load(Relaxed) as u64,
             code: s.unlock_code.load(Relaxed),
@@ -129,7 +133,12 @@ pub const DOCK_H: f32 = 192.0;
 pub const DOCK_H_COLLAPSED: f32 = 40.0;
 
 impl App {
-    pub fn new(cc: &eframe::CreationContext<'_>, engine: Engine, rx: Receiver<Stamped>, settings: Settings) -> App {
+    pub fn new(
+        cc: &eframe::CreationContext<'_>,
+        engine: Engine,
+        rx: Receiver<Stamped>,
+        settings: Settings,
+    ) -> App {
         install_fonts(&cc.egui_ctx);
         install_style(&cc.egui_ctx);
         {
@@ -174,11 +183,21 @@ impl App {
     pub fn dev(cc: &eframe::CreationContext<'_>, dev: shot::Dev) -> App {
         install_fonts(&cc.egui_ctx);
         install_style(&cc.egui_ctx);
-        let mut settings = Settings { close_to_tray: false, sounds: false, alert_window: false, start_with_windows: false, ..Settings::default() };
+        let mut settings = Settings {
+            close_to_tray: false,
+            sounds: false,
+            alert_window: false,
+            start_with_windows: false,
+            ..Settings::default()
+        };
         if dev.demo {
             settings.trusted.extend(demo::trusted());
         }
-        let (model, sh) = if dev.demo { demo::build(cc.egui_ctx.clone(), dev.view) } else { (Model::new(cc.egui_ctx.clone()), Shield::OFF) };
+        let (model, sh) = if dev.demo {
+            demo::build(cc.egui_ctx.clone(), dev.view)
+        } else {
+            (Model::new(cc.egui_ctx.clone()), Shield::OFF)
+        };
         let (_tx, rx) = std::sync::mpsc::channel();
         App {
             engine: None,
@@ -219,12 +238,18 @@ impl App {
     /// Right-click "Trust": exempt the whole device from the shield for good, and if it is
     /// waiting at the quarantine gate, approve it there for good as well.
     pub fn trust_device(&mut self, id: &str) {
-        let Some(engine) = self.engine.clone() else { return };
+        let Some(engine) = self.engine.clone() else {
+            return;
+        };
         // Only a device that is plugged in right now: trust is bound to what is there.
         if !self.model.device(id).is_some_and(|d| d.present) {
             return;
         }
-        let rep = self.model.device(id).filter(|d| d.present).and_then(|d| d.report.clone());
+        let rep = self
+            .model
+            .device(id)
+            .filter(|d| d.present)
+            .and_then(|d| d.report.clone());
         let unique = rep.as_ref().is_some_and(|r| r.serial_is_unique);
         // Shield trust for the whole device (saved by `drain` via Event::KeyboardsTrusted only
         // with a unique serial), and a switched-off device is switched back on.
@@ -252,10 +277,21 @@ impl App {
         if self.capture_proc.is_some() {
             return;
         }
-        let Some(engine) = self.engine.clone() else { return };
-        let say = |kind: &str, msg: &str| engine.send(Event::Capture { root: id.to_string(), kind: kind.into(), text: msg.into() });
+        let Some(engine) = self.engine.clone() else {
+            return;
+        };
+        let say = |kind: &str, msg: &str| {
+            engine.send(Event::Capture {
+                root: id.to_string(),
+                kind: kind.into(),
+                text: msg.into(),
+            })
+        };
         if !crate::gate::is_elevated() {
-            say("ERROR", "Capture needs the app to run as administrator (Settings).");
+            say(
+                "ERROR",
+                "Capture needs the app to run as administrator (Settings).",
+            );
             return;
         }
         if !crate::gate::safe_instance_id(id) || fingerprint.len() != 16 {
@@ -265,7 +301,14 @@ impl App {
         let (exe, mut args) = match crate::gate::elevate::installed_matches() {
             Some(p) => (p, vec!["--gate".to_string(), "capture".into()]),
             None => match std::env::current_exe() {
-                Ok(p) => (p, vec!["--gate".to_string(), "install-then".into(), "capture".into()]),
+                Ok(p) => (
+                    p,
+                    vec![
+                        "--gate".to_string(),
+                        "install-then".into(),
+                        "capture".into(),
+                    ],
+                ),
                 Err(e) => return say("ERROR", &e.to_string()),
             },
         };
@@ -281,19 +324,32 @@ impl App {
             .spawn();
         match spawned {
             Ok(mut child) => {
-                say("STATUS", "starting: switching it off and putting WinUSB on it…");
+                say(
+                    "STATUS",
+                    "starting: switching it off and putting WinUSB on it…",
+                );
                 let stdout = child.stdout.take();
                 let (e2, root) = (engine.clone(), id.to_string());
                 std::thread::spawn(move || {
                     if let Some(out) = stdout {
                         for line in std::io::BufReader::new(out).lines().map_while(Result::ok) {
-                            let Some((k, t)) = line.split_once('\t') else { continue };
+                            let Some((k, t)) = line.split_once('\t') else {
+                                continue;
+                            };
                             if matches!(k, "STATUS" | "KEY" | "MOUSE" | "RAW" | "DONE" | "ERROR") {
-                                e2.send(Event::Capture { root: root.clone(), kind: k.into(), text: t.into() });
+                                e2.send(Event::Capture {
+                                    root: root.clone(),
+                                    kind: k.into(),
+                                    text: t.into(),
+                                });
                             }
                         }
                     }
-                    e2.send(Event::Capture { root, kind: "END".into(), text: String::new() });
+                    e2.send(Event::Capture {
+                        root,
+                        kind: "END".into(),
+                        text: String::new(),
+                    });
                 });
                 self.capture_proc = Some((id.to_string(), child));
             }
@@ -335,7 +391,9 @@ impl App {
     /// Runs a gate command in the elevated helper (UAC prompt) on a background thread; the
     /// result comes back as an event. Nothing here loosens anything by itself.
     pub fn gate_run(&mut self, action: &str, args: String) {
-        let Some(engine) = self.engine.clone() else { return };
+        let Some(engine) = self.engine.clone() else {
+            return;
+        };
         if self.model.gate_busy {
             return;
         }
@@ -343,28 +401,51 @@ impl App {
         let action = action.to_string();
         std::thread::spawn(move || {
             use crate::gate::elevate::*;
-            let (ok, message) = match elevation_for(&action, &args).and_then(|(exe, args)| run_elevated(&exe, &args)) {
-                Ok(EXIT_OK) => (true, match action.as_str() {
-                    "enable" => "on, self-test passed".to_string(),
-                    "disable" => "off, policy restored".to_string(),
-                    _ => "approved".to_string(),
-                }),
+            let (ok, message) = match elevation_for(&action, &args)
+                .and_then(|(exe, args)| run_elevated(&exe, &args))
+            {
+                Ok(EXIT_OK) => (
+                    true,
+                    match action.as_str() {
+                        "enable" => "on, self-test passed".to_string(),
+                        "disable" => "off, policy restored".to_string(),
+                        _ => "approved".to_string(),
+                    },
+                ),
                 Ok(EXIT_DECLINED) => (false, "declined".to_string()),
                 Ok(EXIT_REVERTED) => (false, "reverted, not confirmed in 30 s".to_string()),
                 Ok(c) => (false, format!("failed (code {c})")),
                 Err(e) => (false, e),
             };
-            engine.send(Event::GateResult { action, ok, message });
+            engine.send(Event::GateResult {
+                action,
+                ok,
+                message,
+            });
         });
     }
 
-    pub fn gate_approve(&mut self, id: &str, mode: crate::gate::Mode, always: bool, fingerprint: &str) {
+    pub fn gate_approve(
+        &mut self,
+        id: &str,
+        mode: crate::gate::Mode,
+        always: bool,
+        fingerprint: &str,
+    ) {
         let Some(engine) = &self.engine else { return };
         if !crate::gate::safe_instance_id(id) || fingerprint.len() != 16 {
-            engine.send(Event::GateResult { action: "approve".into(), ok: false, message: "this device's ID has characters the gate refuses to pass on".into() });
+            engine.send(Event::GateResult {
+                action: "approve".into(),
+                ok: false,
+                message: "this device's ID has characters the gate refuses to pass on".into(),
+            });
             return;
         }
-        let args = format!("--gate approve \"{id}\" {} {} {fingerprint}", mode.arg(), if always { "always" } else { "once" });
+        let args = format!(
+            "--gate approve \"{id}\" {} {} {fingerprint}",
+            mode.arg(),
+            if always { "always" } else { "once" }
+        );
         if !self.model.gate_busy {
             self.model.gate_inflight = Some(id.to_string());
             self.model.gate_outcome = None;
@@ -372,7 +453,11 @@ impl App {
             // not hold it again (no lockout); its typing-speed rules still watch it. Only for
             // modes that allow HID and devices that have it; set before the driver loads
             // (the gate gives it none until the helper allows it), undone if it fails.
-            let hid = self.model.device(id).and_then(|d| d.report.as_ref()).is_some_and(|r| crate::gate::has_hid(r));
+            let hid = self
+                .model
+                .device(id)
+                .and_then(|d| d.report.as_ref())
+                .is_some_and(|r| crate::gate::has_hid(r));
             if hid && mode != crate::gate::Mode::StorageReadOnly {
                 engine.shared.allow_root(id);
             }
@@ -399,7 +484,9 @@ impl App {
             match &s.ev {
                 Event::Tray(cmd) => self.tray_cmd(ctx, *cmd),
                 Event::ShowWindow => tray::show_main(),
-                Event::GateResult { action, ok: false, .. } if action == "approve" => {
+                Event::GateResult {
+                    action, ok: false, ..
+                } if action == "approve" => {
                     if let (Some(e), Some(id)) = (&self.engine, &self.model.gate_inflight) {
                         e.shared.disallow_root(id);
                     }
@@ -410,7 +497,8 @@ impl App {
                     }
                     // Its teardown re-detects the device; don't start another capture of it
                     // straight away (it would look like a fresh plug-in).
-                    self.capture_ended.insert(root.to_uppercase(), crate::win::tick_ms());
+                    self.capture_ended
+                        .insert(root.to_uppercase(), crate::win::tick_ms());
                 }
                 Event::KeyboardsTrusted(ids) => {
                     for id in ids {
@@ -425,7 +513,9 @@ impl App {
     }
 
     fn tray_cmd(&mut self, ctx: &Context, cmd: u32) {
-        let Some(engine) = self.engine.clone() else { return };
+        let Some(engine) = self.engine.clone() else {
+            return;
+        };
         match cmd {
             tray::CMD_OPEN => {
                 ctx.send_viewport_cmd(ViewportCommand::Visible(true));
@@ -471,7 +561,11 @@ impl App {
             p.rect_filled(rect, 0.0, VERM_FIELD);
         }
         // Drag + double-click maximize on the empty area.
-        let drag = ui.interact(Rect::from_min_max(rect.min, pos2(rect.max.x - 230.0, rect.max.y - 2.0)), ui.id().with("tb"), Sense::click_and_drag());
+        let drag = ui.interact(
+            Rect::from_min_max(rect.min, pos2(rect.max.x - 230.0, rect.max.y - 2.0)),
+            ui.id().with("tb"),
+            Sense::click_and_drag(),
+        );
         if drag.drag_started() {
             ctx.send_viewport_cmd(ViewportCommand::StartDrag);
         }
@@ -482,11 +576,35 @@ impl App {
         // The logo: the mark (its face follows the shield) and the Nib wordmark, "USB" in the
         // state colour.
         let (rows, id) = art::mark_for(tone);
-        self.gfx.art(ctx, &p, rect.min + vec2(12.0, 4.0), rows, id, 2.0, tone.ink(), tone.shade(), false);
-        self.gfx.nib(ctx, &p, rect.min + vec2(54.0, 13.0), "notsobadUSB", 2.0, T1, Some((8, tone.ink())));
+        self.gfx.art(
+            ctx,
+            &p,
+            rect.min + vec2(12.0, 4.0),
+            rows,
+            id,
+            2.0,
+            tone.ink(),
+            tone.shade(),
+            false,
+        );
+        self.gfx.nib(
+            ctx,
+            &p,
+            rect.min + vec2(54.0, 13.0),
+            "notsobadUSB",
+            2.0,
+            T1,
+            Some((8, tone.ink())),
+        );
         // Caption buttons: log folder, settings, min, max, close.
         let x = rect.max.x;
-        let btns: [(&str, f32, u8); 5] = [("folder", x - 218.0, 0), ("sliders", x - 178.0, 1), ("min", x - 138.0, 2), ("max", x - 92.0, 3), ("close", x - 46.0, 4)];
+        let btns: [(&str, f32, u8); 5] = [
+            ("folder", x - 218.0, 0),
+            ("sliders", x - 178.0, 1),
+            ("min", x - 138.0, 2),
+            ("max", x - 92.0, 3),
+            ("close", x - 46.0, 4),
+        ];
         for (icon, bx, i) in btns {
             let w = if i < 2 { 40.0 } else { 46.0 };
             let r = Rect::from_min_size(pos2(bx, rect.min.y), vec2(w, 38.0));
@@ -500,8 +618,22 @@ impl App {
                 p.rect_filled(r, 0.0, if i == 4 { VERM } else { RAISED });
             }
             let on = i == 1 && self.show_settings;
-            let c = if resp.hovered() && i == 4 { ON_INK } else if resp.hovered() || on { T1 } else { T2 };
-            self.gfx.icon(ctx, &p, pos2(r.center().x - 6.0, r.center().y - 6.0), icon, 1.0, c, 2);
+            let c = if resp.hovered() && i == 4 {
+                ON_INK
+            } else if resp.hovered() || on {
+                T1
+            } else {
+                T2
+            };
+            self.gfx.icon(
+                ctx,
+                &p,
+                pos2(r.center().x - 6.0, r.center().y - 6.0),
+                icon,
+                1.0,
+                c,
+                2,
+            );
             if resp.clicked() {
                 match i {
                     0 => open_folder(&crate::win::data_dir().join("logs")),
@@ -517,7 +649,15 @@ impl App {
         }
         // 2-px dithered state rule under the bar.
         let k = if tone == Tone::Locked { 4 } else { 2 };
-        self.gfx.field(ctx, &p, Rect::from_min_size(pos2(rect.min.x, rect.max.y - 2.0), vec2(rect.width(), 2.0)), Pattern::Bayer { m: 2, k }, tone.ink(), None, 1.0);
+        self.gfx.field(
+            ctx,
+            &p,
+            Rect::from_min_size(pos2(rect.min.x, rect.max.y - 2.0), vec2(rect.width(), 2.0)),
+            Pattern::Bayer { m: 2, k },
+            tone.ink(),
+            None,
+            1.0,
+        );
     }
 
     fn resize_edges(&self, ctx: &Context, ui: &egui::Ui, full: Rect) {
@@ -526,11 +666,31 @@ impl App {
         }
         let t = 5.0;
         let edges = [
-            (Rect::from_min_max(full.min, pos2(full.max.x, full.min.y + t)), ResizeDirection::North, egui::CursorIcon::ResizeVertical),
-            (Rect::from_min_max(pos2(full.min.x, full.max.y - t), full.max), ResizeDirection::South, egui::CursorIcon::ResizeVertical),
-            (Rect::from_min_max(full.min, pos2(full.min.x + t, full.max.y)), ResizeDirection::West, egui::CursorIcon::ResizeHorizontal),
-            (Rect::from_min_max(pos2(full.max.x - t, full.min.y), full.max), ResizeDirection::East, egui::CursorIcon::ResizeHorizontal),
-            (Rect::from_min_max(pos2(full.max.x - 12.0, full.max.y - 12.0), full.max), ResizeDirection::SouthEast, egui::CursorIcon::ResizeNwSe),
+            (
+                Rect::from_min_max(full.min, pos2(full.max.x, full.min.y + t)),
+                ResizeDirection::North,
+                egui::CursorIcon::ResizeVertical,
+            ),
+            (
+                Rect::from_min_max(pos2(full.min.x, full.max.y - t), full.max),
+                ResizeDirection::South,
+                egui::CursorIcon::ResizeVertical,
+            ),
+            (
+                Rect::from_min_max(full.min, pos2(full.min.x + t, full.max.y)),
+                ResizeDirection::West,
+                egui::CursorIcon::ResizeHorizontal,
+            ),
+            (
+                Rect::from_min_max(pos2(full.max.x - t, full.min.y), full.max),
+                ResizeDirection::East,
+                egui::CursorIcon::ResizeHorizontal,
+            ),
+            (
+                Rect::from_min_max(pos2(full.max.x - 12.0, full.max.y - 12.0), full.max),
+                ResizeDirection::SouthEast,
+                egui::CursorIcon::ResizeNwSe,
+            ),
         ];
         for (i, (r, dir, cur)) in edges.into_iter().enumerate() {
             let resp = ui.interact(r, ui.id().with(("edge", i)), Sense::drag());
@@ -556,13 +716,19 @@ pub fn open_folder(path: &std::path::Path) {
 impl eframe::App for App {
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
         let c = GROUND;
-        [c.r() as f32 / 255.0, c.g() as f32 / 255.0, c.b() as f32 / 255.0, 1.0]
+        [
+            c.r() as f32 / 255.0,
+            c.g() as f32 / 255.0,
+            c.b() as f32 / 255.0,
+            1.0,
+        ]
     }
 
     fn raw_input_hook(&mut self, _ctx: &Context, raw: &mut egui::RawInput) {
         // A screenshot must not show where the user's pointer happens to be.
         if self.dev.as_ref().is_some_and(|d| d.out.is_some()) {
-            raw.events.retain(|e| matches!(e, egui::Event::Screenshot { .. }));
+            raw.events
+                .retain(|e| matches!(e, egui::Event::Screenshot { .. }));
             raw.events.push(egui::Event::PointerGone);
         }
     }
@@ -608,13 +774,24 @@ impl eframe::App for App {
         // its card. The held device has no driver, so it cannot type into the window.
         if self.model.gate.enabled {
             let waiting = self.model.devices.iter().find(|d| {
-                d.present && !self.model.gate_announced.contains(&d.id) && d.report.as_ref().map(|r| r.driverless).unwrap_or(false)
+                d.present
+                    && !self.model.gate_announced.contains(&d.id)
+                    && d.report.as_ref().map(|r| r.driverless).unwrap_or(false)
             });
             // With a keyboard or mouse in it, start capturing straight away (setting, on by
             // default): it shows what the device tries to type while it stays quarantined.
             let now = crate::win::tick_ms();
-            let recently = waiting.is_some_and(|d| self.capture_ended.get(&d.id).is_some_and(|t| now.saturating_sub(*t) < 20_000));
-            let auto = waiting.and_then(|d| d.report.clone()).filter(|r| self.settings.auto_capture && crate::gate::has_hid(r) && crate::gate::is_elevated() && !recently);
+            let recently = waiting.is_some_and(|d| {
+                self.capture_ended
+                    .get(&d.id)
+                    .is_some_and(|t| now.saturating_sub(*t) < 20_000)
+            });
+            let auto = waiting.and_then(|d| d.report.clone()).filter(|r| {
+                self.settings.auto_capture
+                    && crate::gate::has_hid(r)
+                    && crate::gate::is_elevated()
+                    && !recently
+            });
             if let Some(id) = waiting.map(|d| d.id.clone()) {
                 self.model.gate_announced.insert(id.clone());
                 self.model.selected = Some(id.clone());
@@ -632,7 +809,13 @@ impl eframe::App for App {
         }
         // Unplugged devices can be announced (and captured) again when they come back.
         {
-            let present: std::collections::BTreeSet<String> = self.model.devices.iter().filter(|d| d.present).map(|d| d.id.clone()).collect();
+            let present: std::collections::BTreeSet<String> = self
+                .model
+                .devices
+                .iter()
+                .filter(|d| d.present)
+                .map(|d| d.id.clone())
+                .collect();
             self.model.gate_announced.retain(|id| present.contains(id));
         }
 
@@ -647,28 +830,58 @@ impl eframe::App for App {
             }
         }
 
-        egui::CentralPanel::default().frame(egui::Frame::NONE.fill(GROUND)).show(ctx, |ui| {
-            let full = ui.max_rect();
-            let title = Rect::from_min_size(full.min, vec2(full.width(), TITLE_H));
-            let rail_r = Rect::from_min_max(pos2(full.min.x, full.min.y + TITLE_H), pos2(full.min.x + RAIL_W, full.max.y));
-            let dock_h = if self.dock_collapsed { DOCK_H_COLLAPSED } else { DOCK_H };
-            let dock_r = Rect::from_min_max(pos2(full.min.x + RAIL_W, full.max.y - dock_h), full.max);
-            let insp_r = Rect::from_min_max(pos2(full.min.x + RAIL_W, full.min.y + TITLE_H), pos2(full.max.x, full.max.y - dock_h));
+        egui::CentralPanel::default()
+            .frame(egui::Frame::NONE.fill(GROUND))
+            .show(ctx, |ui| {
+                let full = ui.max_rect();
+                let title = Rect::from_min_size(full.min, vec2(full.width(), TITLE_H));
+                let rail_r = Rect::from_min_max(
+                    pos2(full.min.x, full.min.y + TITLE_H),
+                    pos2(full.min.x + RAIL_W, full.max.y),
+                );
+                let dock_h = if self.dock_collapsed {
+                    DOCK_H_COLLAPSED
+                } else {
+                    DOCK_H
+                };
+                let dock_r =
+                    Rect::from_min_max(pos2(full.min.x + RAIL_W, full.max.y - dock_h), full.max);
+                let insp_r = Rect::from_min_max(
+                    pos2(full.min.x + RAIL_W, full.min.y + TITLE_H),
+                    pos2(full.max.x, full.max.y - dock_h),
+                );
 
-            self.title_bar(ctx, ui, title);
-            rail::show(self, ctx, ui, rail_r);
-            ui.painter().vline(rail_r.max.x - 0.5, rail_r.y_range(), egui::Stroke::new(1.0, RULE));
-            inspector::show(self, ctx, ui, insp_r);
-            dock::show(self, ctx, ui, dock_r);
-            dock::toast(self, ctx, ui, insp_r);
-            if self.show_settings {
-                settings_view::show(self, ctx, ui, Rect::from_min_max(pos2(full.max.x - 440.0, full.min.y + TITLE_H), full.max));
-            }
-            if takeover {
-                dock::takeover(self, ctx, ui, Rect::from_min_max(pos2(full.min.x, full.min.y + TITLE_H), full.max));
-            }
-            self.resize_edges(ctx, ui, full);
-        });
+                self.title_bar(ctx, ui, title);
+                rail::show(self, ctx, ui, rail_r);
+                ui.painter().vline(
+                    rail_r.max.x - 0.5,
+                    rail_r.y_range(),
+                    egui::Stroke::new(1.0, RULE),
+                );
+                inspector::show(self, ctx, ui, insp_r);
+                dock::show(self, ctx, ui, dock_r);
+                dock::toast(self, ctx, ui, insp_r);
+                if self.show_settings {
+                    settings_view::show(
+                        self,
+                        ctx,
+                        ui,
+                        Rect::from_min_max(
+                            pos2(full.max.x - 440.0, full.min.y + TITLE_H),
+                            full.max,
+                        ),
+                    );
+                }
+                if takeover {
+                    dock::takeover(
+                        self,
+                        ctx,
+                        ui,
+                        Rect::from_min_max(pos2(full.min.x, full.min.y + TITLE_H), full.max),
+                    );
+                }
+                self.resize_edges(ctx, ui, full);
+            });
 
         if let Some(d) = self.dev.as_mut() {
             d.step(ctx, self.model.needs_pump());

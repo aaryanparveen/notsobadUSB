@@ -10,13 +10,15 @@ use std::sync::mpsc::Sender;
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::Shell::{
-    NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY, NOTIFYICONDATAW, Shell_NotifyIconW,
+    NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY, NOTIFYICONDATAW,
+    Shell_NotifyIconW,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    AppendMenuW, CreateIcon, CreatePopupMenu, DestroyIcon, DestroyMenu, GetCursorPos, GetSystemMetrics, HICON,
-    IsIconic, MF_SEPARATOR, MF_STRING, PostMessageW, RegisterWindowMessageW, SM_CXSMICON, SW_RESTORE, SW_SHOW,
-    SetForegroundWindow, ShowWindow, TPM_BOTTOMALIGN, TPM_RIGHTBUTTON, TrackPopupMenu, WM_APP, WM_COMMAND,
-    WM_LBUTTONDBLCLK, WM_LBUTTONUP, WM_NULL, WM_RBUTTONUP,
+    AppendMenuW, CreateIcon, CreatePopupMenu, DestroyIcon, DestroyMenu, GetCursorPos,
+    GetSystemMetrics, HICON, IsIconic, MF_SEPARATOR, MF_STRING, PostMessageW,
+    RegisterWindowMessageW, SM_CXSMICON, SW_RESTORE, SW_SHOW, SetForegroundWindow, ShowWindow,
+    TPM_BOTTOMALIGN, TPM_RIGHTBUTTON, TrackPopupMenu, WM_APP, WM_COMMAND, WM_LBUTTONDBLCLK,
+    WM_LBUTTONUP, WM_NULL, WM_RBUTTONUP,
 };
 
 use crate::engine::Event;
@@ -60,7 +62,14 @@ pub fn show_main() {
         return;
     }
     unsafe {
-        ShowWindow(h, if IsIconic(h) != 0 { SW_RESTORE } else { SW_SHOW });
+        ShowWindow(
+            h,
+            if IsIconic(h) != 0 {
+                SW_RESTORE
+            } else {
+                SW_SHOW
+            },
+        );
         SetForegroundWindow(h);
     }
 }
@@ -88,7 +97,15 @@ fn make_icon(s: TrayState) -> HICON {
     }
     let and_mask = vec![0u8; size * size / 8];
     unsafe {
-        CreateIcon(GetModuleHandleW(std::ptr::null()), size as i32, size as i32, 1, 32, and_mask.as_ptr(), bgra.as_ptr())
+        CreateIcon(
+            GetModuleHandleW(std::ptr::null()),
+            size as i32,
+            size as i32,
+            1,
+            32,
+            and_mask.as_ptr(),
+            bgra.as_ptr(),
+        )
     }
 }
 
@@ -129,10 +146,17 @@ pub fn install(hwnd: HWND) {
     // When the app runs elevated, UIPI drops messages from the (non-elevated) taskbar: allow
     // exactly the tray callback and TaskbarCreated, nothing else.
     {
-        use windows_sys::Win32::UI::WindowsAndMessaging::{ChangeWindowMessageFilterEx, MSGFLT_ALLOW};
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            ChangeWindowMessageFilterEx, MSGFLT_ALLOW,
+        };
         unsafe {
             ChangeWindowMessageFilterEx(hwnd, WM_TRAY, MSGFLT_ALLOW, std::ptr::null_mut());
-            ChangeWindowMessageFilterEx(hwnd, TASKBAR_CREATED.load(Relaxed), MSGFLT_ALLOW, std::ptr::null_mut());
+            ChangeWindowMessageFilterEx(
+                hwnd,
+                TASKBAR_CREATED.load(Relaxed),
+                MSGFLT_ALLOW,
+                std::ptr::null_mut(),
+            );
         }
     }
     let s = state_from(STATE.load(Relaxed));
@@ -186,7 +210,14 @@ fn menu(hwnd: HWND) {
         let locked = state == TrayState::Danger as u32;
         let all: [(u32, &str); 4] = [
             (CMD_OPEN, "Open notsobadUSB"),
-            (CMD_TOGGLE_ARM, if armed { "Turn shield off" } else { "Turn shield on" }),
+            (
+                CMD_TOGGLE_ARM,
+                if armed {
+                    "Turn shield off"
+                } else {
+                    "Turn shield on"
+                },
+            ),
             (CMD_LOCK, "Lock keyboard 60 s"),
             (CMD_SELFTEST, "Run self-test"),
         ];
@@ -204,7 +235,15 @@ fn menu(hwnd: HWND) {
         let mut pt = POINT { x: 0, y: 0 };
         GetCursorPos(&mut pt);
         SetForegroundWindow(hwnd);
-        TrackPopupMenu(m, TPM_RIGHTBUTTON | TPM_BOTTOMALIGN, pt.x, pt.y, 0, hwnd, std::ptr::null());
+        TrackPopupMenu(
+            m,
+            TPM_RIGHTBUTTON | TPM_BOTTOMALIGN,
+            pt.x,
+            pt.y,
+            0,
+            hwnd,
+            std::ptr::null(),
+        );
         PostMessageW(hwnd, WM_NULL, 0, 0);
         DestroyMenu(m);
     }

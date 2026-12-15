@@ -5,9 +5,12 @@
 
 use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, HWND, WAIT_OBJECT_0};
 use windows_sys::Win32::System::Threading::{GetExitCodeProcess, INFINITE, WaitForSingleObject};
-use windows_sys::Win32::UI::Shell::{SEE_MASK_NOASYNC, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW, ShellExecuteExW};
+use windows_sys::Win32::UI::Shell::{
+    SEE_MASK_NOASYNC, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW, ShellExecuteExW,
+};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    FindWindowW, IDYES, MB_DEFBUTTON2, MB_ICONQUESTION, MB_ICONWARNING, MB_SETFOREGROUND, MB_TOPMOST, MB_YESNO, MessageBoxW, SW_HIDE, SendMessageW, WM_COMMAND,
+    FindWindowW, IDYES, MB_DEFBUTTON2, MB_ICONQUESTION, MB_ICONWARNING, MB_SETFOREGROUND,
+    MB_TOPMOST, MB_YESNO, MessageBoxW, SW_HIDE, SendMessageW, WM_COMMAND,
 };
 
 use super::{Mode, policy};
@@ -28,7 +31,9 @@ pub fn log_line(s: &str) {
         return;
     }
     // Never creates the folder: the log exists only while the helper is installed.
-    let Some(dir) = super::service::existing_install_dir() else { return };
+    let Some(dir) = super::service::existing_install_dir() else {
+        return;
+    };
     const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
     let path = dir.join("gate.log");
     if let Ok(md) = std::fs::symlink_metadata(&path) {
@@ -36,7 +41,12 @@ pub fn log_line(s: &str) {
             return;
         }
     }
-    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).custom_flags(FILE_FLAG_OPEN_REPARSE_POINT).open(&path) {
+    if let Ok(mut f) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(&path)
+    {
         let _ = writeln!(f, "{} {}", crate::win::local_timestamp(), s);
     }
 }
@@ -78,8 +88,14 @@ pub fn elevation_for(action: &str, args: &str) -> Result<(std::path::PathBuf, St
 /// Starts this exe again elevated with the same arguments (the app's "Run as administrator").
 /// Returns false if the prompt was declined or failed.
 pub fn relaunch_elevated(args: &[String]) -> bool {
-    let Ok(exe) = std::env::current_exe() else { return false };
-    let params: Vec<String> = args.iter().filter(|a| a.starts_with("--") && a.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')).cloned().collect();
+    let Ok(exe) = std::env::current_exe() else {
+        return false;
+    };
+    let params: Vec<String> = args
+        .iter()
+        .filter(|a| a.starts_with("--") && a.chars().all(|c| c.is_ascii_alphanumeric() || c == '-'))
+        .cloned()
+        .collect();
     let file = wide(&exe.display().to_string());
     let p = wide(&params.join(" "));
     let verb = wide("runas");
@@ -96,7 +112,11 @@ pub fn relaunch_elevated(args: &[String]) -> bool {
 pub fn run_elevated(exe: &std::path::Path, args: &str) -> Result<u32, String> {
     // The helper's confirmation dialogs must be able to come to the front (Windows keeps a
     // background process from stealing focus; the app is in front and lets it).
-    unsafe { windows_sys::Win32::UI::WindowsAndMessaging::AllowSetForegroundWindow(u32::MAX /* ASFW_ANY */) };
+    unsafe {
+        windows_sys::Win32::UI::WindowsAndMessaging::AllowSetForegroundWindow(
+            u32::MAX, /* ASFW_ANY */
+        )
+    };
     // Already admin (Run as administrator): start the helper directly, no prompt.
     if super::is_elevated() {
         use std::os::windows::process::CommandExt;
@@ -118,7 +138,11 @@ pub fn run_elevated(exe: &std::path::Path, args: &str) -> Result<u32, String> {
     sei.nShow = SW_HIDE;
     if unsafe { ShellExecuteExW(&mut sei) } == 0 {
         let e = unsafe { GetLastError() };
-        return Err(if e == 1223 { "You declined the administrator prompt.".into() } else { format!("could not start the elevated helper (error {e})") });
+        return Err(if e == 1223 {
+            "You declined the administrator prompt.".into()
+        } else {
+            format!("could not start the elevated helper (error {e})")
+        });
     }
     if sei.hProcess.is_null() {
         return Err("no process handle".into());
@@ -136,8 +160,19 @@ pub fn run_elevated(exe: &std::path::Path, args: &str) -> Result<u32, String> {
 fn ask(caption: &str, text: &str, warn: bool) -> bool {
     let c = wide(caption);
     let t = wide(text);
-    let icon = if warn { MB_ICONWARNING } else { MB_ICONQUESTION };
-    unsafe { MessageBoxW(std::ptr::null_mut(), t.as_ptr(), c.as_ptr(), MB_YESNO | icon | MB_TOPMOST | MB_SETFOREGROUND | if warn { MB_DEFBUTTON2 } else { 0 }) == IDYES }
+    let icon = if warn {
+        MB_ICONWARNING
+    } else {
+        MB_ICONQUESTION
+    };
+    unsafe {
+        MessageBoxW(
+            std::ptr::null_mut(),
+            t.as_ptr(),
+            c.as_ptr(),
+            MB_YESNO | icon | MB_TOPMOST | MB_SETFOREGROUND | if warn { MB_DEFBUTTON2 } else { 0 },
+        ) == IDYES
+    }
 }
 
 /// Yes/No dialog that answers "No" by itself after `secs` (keep-or-revert).
@@ -155,7 +190,9 @@ fn ask_with_timeout(caption: &str, text: &str, secs: u64) -> bool {
             let c = wide(caption);
             let h: HWND = unsafe { FindWindowW(wide("#32770").as_ptr(), c.as_ptr()) };
             if !h.is_null() {
-                unsafe { SendMessageW(h, WM_COMMAND, 7 /* IDNO */, 0) };
+                unsafe {
+                    SendMessageW(h, WM_COMMAND, 7 /* IDNO */, 0)
+                };
             }
             let _ = rx.recv_timeout(std::time::Duration::from_secs(5));
             false
@@ -176,7 +213,21 @@ fn show(caption: &str, s: &str, error: bool) {
     if unsafe { GetConsoleWindow() }.is_null() {
         let c = wide(caption);
         let t = wide(s);
-        unsafe { MessageBoxW(std::ptr::null_mut(), t.as_ptr(), c.as_ptr(), MB_OK | MB_TOPMOST | MB_SETFOREGROUND | if error { MB_ICONERROR } else { MB_ICONINFORMATION }) };
+        unsafe {
+            MessageBoxW(
+                std::ptr::null_mut(),
+                t.as_ptr(),
+                c.as_ptr(),
+                MB_OK
+                    | MB_TOPMOST
+                    | MB_SETFOREGROUND
+                    | if error {
+                        MB_ICONERROR
+                    } else {
+                        MB_ICONINFORMATION
+                    },
+            )
+        };
     }
 }
 
@@ -189,7 +240,9 @@ fn fail(s: &str) -> u32 {
 /// Takes the gate lock for a change; refuses while another change runs.
 fn take_lock() -> Result<super::Lock, u32> {
     match super::lock(120_000) {
-        super::Lock::Busy => Err(fail("another gate change is still running; try again in a minute")),
+        super::Lock::Busy => Err(fail(
+            "another gate change is still running; try again in a minute",
+        )),
         l => Ok(l),
     }
 }
@@ -214,7 +267,13 @@ fn cleanup_if_off(log: policy::Log) -> Result<(), String> {
 /// True when this process runs from the admin-only install folder.
 fn running_installed() -> bool {
     let inst = super::service::install_dir().join("notsobadusb.exe");
-    std::env::current_exe().map(|e| e.eq(&inst) || e.to_string_lossy().eq_ignore_ascii_case(&inst.to_string_lossy())).unwrap_or(false)
+    std::env::current_exe()
+        .map(|e| {
+            e.eq(&inst)
+                || e.to_string_lossy()
+                    .eq_ignore_ascii_case(&inst.to_string_lossy())
+        })
+        .unwrap_or(false)
 }
 
 /// The binary the GUI should elevate: the installed copy if it is the same build as the
@@ -245,10 +304,15 @@ pub fn cli(args: &[String]) -> u32 {
                 s.once,
                 s.service.label(),
                 s.self_test.clone().unwrap_or_else(|| "never run".into()),
-                s.integrity.as_ref().map(|i| format!(" · INTEGRITY: {i}")).unwrap_or_default()
+                s.integrity
+                    .as_ref()
+                    .map(|i| format!(" · INTEGRITY: {i}"))
+                    .unwrap_or_default()
             );
             if s.orphaned {
-                println!("note: the gate's own policy is still in force but its records are gone; turning the gate on or off clears it");
+                println!(
+                    "note: the gate's own policy is still in force but its records are gone; turning the gate on or off clears it"
+                );
             } else if s.foreign_policy {
                 println!("note: a device-install policy that notsobadUSB did not write is present");
             }
@@ -256,18 +320,42 @@ pub fn cli(args: &[String]) -> u32 {
         }
         "plan" => {
             let p = policy::plan(has(args, "--hid-friendly"));
-            println!("dry run ({} mode):", if p.hid_friendly { "keyboard-friendly" } else { "strict" });
-            println!("  allowlist {} devices that have drivers now (exact instance IDs)", p.allow.len());
-            println!("  forget {} remembered USB devices so they are checked again when plugged in", p.phantoms.len());
-            for ph in p.phantoms.iter().filter(|x| x.to_uppercase().starts_with("USB\\") && !x.contains("&MI_")).take(40) {
+            println!(
+                "dry run ({} mode):",
+                if p.hid_friendly {
+                    "keyboard-friendly"
+                } else {
+                    "strict"
+                }
+            );
+            println!(
+                "  allowlist {} devices that have drivers now (exact instance IDs)",
+                p.allow.len()
+            );
+            println!(
+                "  forget {} remembered USB devices so they are checked again when plugged in",
+                p.phantoms.len()
+            );
+            for ph in p
+                .phantoms
+                .iter()
+                .filter(|x| x.to_uppercase().starts_with("USB\\") && !x.contains("&MI_"))
+                .take(40)
+            {
                 println!("    {ph}");
             }
             println!("  deny device IDs: {}", p.deny_ids.join(", "));
             println!("  deny setup classes: {}", p.deny_classes.join(", "));
-            println!("  allow classes (monitors, printers): {}", p.allow_classes.join(", "));
+            println!(
+                "  allow classes (monitors, printers): {}",
+                p.allow_classes.join(", ")
+            );
             println!("  AllowDenyLayered=1, DenyRemovableDevices=1, never retroactive");
             if !p.foreign.is_empty() {
-                println!("  CONSENT NEEDED, existing weakening policy: {}", p.foreign.join("; "));
+                println!(
+                    "  CONSENT NEEDED, existing weakening policy: {}",
+                    p.foreign.join("; ")
+                );
             }
             EXIT_OK
         }
@@ -279,7 +367,10 @@ pub fn cli(args: &[String]) -> u32 {
         // command from THAT copy (inherits this elevation: one prompt), and if the gate ends
         // up off (failed, declined, reverted) remove the helper again.
         "install-then" => {
-            if !matches!(args.get(1).map(String::as_str), Some("enable" | "approve" | "capture-test" | "capture")) {
+            if !matches!(
+                args.get(1).map(String::as_str),
+                Some("enable" | "approve" | "capture-test" | "capture")
+            ) {
                 return fail("install-then only runs enable, approve, capture-test or capture");
             }
             // Start the service now only if the gate is already on (approve); after an
@@ -290,7 +381,11 @@ pub fn cli(args: &[String]) -> u32 {
                 return fail(&format!("install failed: {e}"));
             }
             let inst = super::service::install_dir().join("notsobadusb.exe");
-            let code = match std::process::Command::new(&inst).arg("--gate").args(&args[1..]).status() {
+            let code = match std::process::Command::new(&inst)
+                .arg("--gate")
+                .args(&args[1..])
+                .status()
+            {
                 Ok(st) => st.code().unwrap_or(EXIT_ERROR as i32) as u32,
                 Err(e) => {
                     console(&format!("could not run the installed helper: {e}"));
@@ -302,7 +397,11 @@ pub fn cli(args: &[String]) -> u32 {
                 let on = policy::phase() == policy::Phase::On;
                 if on {
                     if let Err(e) = super::service::start() {
-                        show("notsobadUSB gate", &format!("the gate is on, but its service did not start: {e}"), true);
+                        show(
+                            "notsobadUSB gate",
+                            &format!("the gate is on, but its service did not start: {e}"),
+                            true,
+                        );
                     }
                 }
                 on
@@ -324,7 +423,9 @@ pub fn cli(args: &[String]) -> u32 {
                 // ahead (recover() inside makes the restore idempotent) and say so.
                 let _g = super::lock(120_000);
                 if _g.busy() {
-                    log_line("WARNING: another gate change held the lock for 2 minutes; turning off anyway");
+                    log_line(
+                        "WARNING: another gate change held the lock for 2 minutes; turning off anyway",
+                    );
                 }
                 if let Err(e) = policy::disable(&mut log) {
                     return fail(&e);
@@ -352,15 +453,26 @@ pub fn cli(args: &[String]) -> u32 {
             }
         }
         // Everything below loosens or sets security state: only from the installed copy.
-        _ if !running_installed() => fail("refused: enable and approve run only from the installed copy in Program Files"),
+        _ if !running_installed() => {
+            fail("refused: enable and approve run only from the installed copy in Program Files")
+        }
         "enable" => {
             let _g = match take_lock() {
                 Ok(l) => l,
                 Err(code) => return code,
             };
             log_line("enable requested");
-            let keep: Vec<String> = args.windows(2).filter(|w| w[0] == "--keep").map(|w| w[1].clone()).filter(|k| super::safe_instance_id(k)).collect();
-            let o = policy::EnableOptions { hid_friendly: has(args, "--hid-friendly"), consent_foreign: has(args, "--consent-foreign"), keep_phantoms: keep };
+            let keep: Vec<String> = args
+                .windows(2)
+                .filter(|w| w[0] == "--keep")
+                .map(|w| w[1].clone())
+                .filter(|k| super::safe_instance_id(k))
+                .collect();
+            let o = policy::EnableOptions {
+                hid_friendly: has(args, "--hid-friendly"),
+                consent_foreign: has(args, "--consent-foreign"),
+                keep_phantoms: keep,
+            };
             let r = policy::enable(&o, &mut log);
             // Never hold the lock across a dialog: the service must stay able to revoke.
             drop(_g);
@@ -392,7 +504,9 @@ pub fn cli(args: &[String]) -> u32 {
         // The device stays switched off throughout; everything is undone at the end.
         "capture-test" => {
             let Some(id) = args.get(1).filter(|i| super::safe_instance_id(i)) else {
-                return fail("usage: --gate capture-test <USB instance id of a device the gate is holding>");
+                return fail(
+                    "usage: --gate capture-test <USB instance id of a device the gate is holding>",
+                );
             };
             let _g = match take_lock() {
                 Ok(l) => l,
@@ -410,7 +524,10 @@ pub fn cli(args: &[String]) -> u32 {
         // Live capture: binds WinUSB to a device the gate holds and streams what it sends to
         // stdout (the app reads it). The app closing our stdin stops it; teardown always runs.
         "capture" => {
-            let (Some(id), Some(fp)) = (args.get(1).filter(|i| super::safe_instance_id(i)), args.get(2)) else {
+            let (Some(id), Some(fp)) = (
+                args.get(1).filter(|i| super::safe_instance_id(i)),
+                args.get(2),
+            ) else {
                 return fail("usage: --gate capture <instance id> <fingerprint>");
             };
             if fp.len() != 16 || !fp.bytes().all(|b| b.is_ascii_hexdigit()) || args.len() > 3 {
@@ -421,7 +538,11 @@ pub fn cli(args: &[String]) -> u32 {
                 let stop = stop.clone();
                 std::thread::spawn(move || {
                     let mut sink = String::new();
-                    while std::io::stdin().read_line(&mut sink).map(|n| n > 0).unwrap_or(false) {
+                    while std::io::stdin()
+                        .read_line(&mut sink)
+                        .map(|n| n > 0)
+                        .unwrap_or(false)
+                    {
                         sink.clear();
                     }
                     stop.store(true, std::sync::atomic::Ordering::Release);
@@ -433,7 +554,10 @@ pub fn cli(args: &[String]) -> u32 {
             match super::capture::session(id, fp, &out, &stop, &mut quiet) {
                 Ok(m) => {
                     out.line("DONE", &m);
-                    log_line(&format!("capture ended: {}", m.split(';').next().unwrap_or("")));
+                    log_line(&format!(
+                        "capture ended: {}",
+                        m.split(';').next().unwrap_or("")
+                    ));
                     EXIT_OK
                 }
                 Err(e) => {
@@ -446,18 +570,27 @@ pub fn cli(args: &[String]) -> u32 {
         "approve" => {
             // The revoking service must run while the gate is on (it may be missing after a
             // crash); start it before taking the lock, since it takes the lock at start.
-            if policy::phase() == policy::Phase::On && super::service::status() != super::service::SvcState::Running {
+            if policy::phase() == policy::Phase::On
+                && super::service::status() != super::service::SvcState::Running
+            {
                 if let Err(e) = super::service::install(true) {
                     console(&format!("could not start the service: {e}"));
                 }
                 std::thread::sleep(std::time::Duration::from_millis(500));
             }
-            let (Some(id), Some(mode)) = (args.get(1), args.get(2).and_then(|m| Mode::parse(m))) else {
-                console("usage: --gate approve <USB instance id> <full|storage|hid> <once|always> <fingerprint>");
+            let (Some(id), Some(mode)) = (args.get(1), args.get(2).and_then(|m| Mode::parse(m)))
+            else {
+                console(
+                    "usage: --gate approve <USB instance id> <full|storage|hid> <once|always> <fingerprint>",
+                );
                 return EXIT_ERROR;
             };
             let want_fp = args.get(4).cloned().unwrap_or_default();
-            if !super::safe_instance_id(id) || args.len() > 5 || !want_fp.bytes().all(|b| b.is_ascii_hexdigit()) || want_fp.len() != 16 {
+            if !super::safe_instance_id(id)
+                || args.len() > 5
+                || !want_fp.bytes().all(|b| b.is_ascii_hexdigit())
+                || want_fp.len() != 16
+            {
                 console("refused: malformed instance ID, fingerprint or extra arguments");
                 return EXIT_ERROR;
             }
@@ -470,7 +603,9 @@ pub fn cli(args: &[String]) -> u32 {
             let r = crate::device::inspect(id, &crate::device::risk::Behaviour::default());
             let fp = super::fingerprint(&r);
             if fp != want_fp {
-                console(&format!("refused: the device changed since it was shown (fingerprint {fp} != {want_fp})"));
+                console(&format!(
+                    "refused: the device changed since it was shown (fingerprint {fp} != {want_fp})"
+                ));
                 return EXIT_ERROR;
             }
             let mut always = args.get(3).map(|s| s == "always").unwrap_or(false);
@@ -494,8 +629,16 @@ pub fn cli(args: &[String]) -> u32 {
                 super::untrusted_label(r.claimed_manufacturer.as_deref()),
                 r.risk.level.label(),
                 r.risk.summary,
-                if mode == Mode::Full && super::has_hid(&r) { format!("{} (INCLUDING its keyboard/mouse functions)", mode.label()) } else { mode.label().to_string() },
-                if always { "always (remembered by serial number)" } else { "this time only (revoked when unplugged)" },
+                if mode == Mode::Full && super::has_hid(&r) {
+                    format!("{} (INCLUDING its keyboard/mouse functions)", mode.label())
+                } else {
+                    mode.label().to_string()
+                },
+                if always {
+                    "always (remembered by serial number)"
+                } else {
+                    "this time only (revoked when unplugged)"
+                },
                 note
             );
             if !ask("notsobadUSB: approve USB device", &text, true) {
@@ -525,4 +668,3 @@ pub fn cli(args: &[String]) -> u32 {
         }
     }
 }
-
