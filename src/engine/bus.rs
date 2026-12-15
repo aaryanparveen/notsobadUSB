@@ -114,6 +114,7 @@ fn to_json(ev: &Event, record_keys: bool) -> Option<String> {
         Event::Slipped(keys) => format!("\"event\":\"KEYS_SLIPPED\",\"count\":{}", keys.iter().filter(|k| !k.up).count()),
         Event::SwitchedOff { root, class } => format!("\"event\":\"SWITCHED_OFF\",\"root\":{},\"class\":{}", json_str(root), class_json(*class)),
         Event::SwitchedOffEnded { root, allowed } => format!("\"event\":\"SWITCHED_OFF_ENDED\",\"root\":{},\"allowed\":{allowed}", json_str(root)),
+        Event::Capture { .. } => return None,
         Event::ShortcutPassed { combo } => format!("\"event\":\"SHORTCUT_PASSED\",\"combo\":{}", json_str(combo)),
         Event::HookLate { count, max_ms } => format!("\"event\":\"HOOK_LATE\",\"count\":{count},\"max_ms\":{max_ms}"),
         Event::GateResult { action, ok, message } => format!("\"event\":\"GATE\",\"action\":{},\"ok\":{ok},\"message\":{}", json_str(action), json_str(message)),

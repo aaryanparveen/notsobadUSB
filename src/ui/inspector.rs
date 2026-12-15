@@ -213,6 +213,24 @@ pub fn show(app: &mut App, ctx: &Context, ui: &mut Ui, r: Rect) {
                 }
                 x = br.max.x + 8.0;
             }
+            // Capture: watch what it tries to do under WinUSB, with no real driver ever loaded.
+            if hid {
+                let label = "Capture";
+                let w = widgets::button_w(ctx, label, false, true);
+                let br = Rect::from_min_size(pos2(x, by), vec2(w, 28.0));
+                let mut cx = Cx { ctx, gfx: &mut app.gfx };
+                let busy_cap = app.capture_proc.is_some();
+                if widgets::button(&mut cx, ui, &p, br, label, None, Btn::Secondary, "gate-capture")
+                    .on_hover_text("Puts Microsoft's WinUSB driver on it in place of its own and shows what it types. Nothing it sends reaches Windows. Stop puts it back.")
+                    .clicked()
+                    && !busy
+                    && !busy_cap
+                {
+                    let fp = crate::gate::fingerprint(rep);
+                    app.capture_start(&rep.instance.clone(), &fp);
+                }
+                x = br.max.x + 8.0;
+            }
             // A status only while busy or after a result.
             let status: Option<(String, Color32)> = if busy && app.model.gate_inflight.as_deref() == Some(dev_id.as_str()) {
                 Some(("Answer the admin prompt…".into(), T2))
@@ -239,6 +257,54 @@ pub fn show(app: &mut App, ctx: &Context, ui: &mut Ui, r: Rect) {
             }
             content_top += CARD_H;
         }
+    }
+
+    // ---- live capture of this device
+    let cap = app.model.selected.as_deref().and_then(|id| app.model.device(id)).and_then(|d| d.capture.clone());
+    if let Some(c) = cap {
+        const CAP_H: f32 = 168.0;
+        let bar = Rect::from_min_size(pos2(r.min.x, content_top), vec2(r.width(), CAP_H));
+        let accent = if c.failed { VERM } else if c.live { AMBER } else { MINT };
+        p.rect_filled(bar, 0.0, PANEL);
+        p.rect_filled(Rect::from_min_size(bar.min, vec2(3.0, bar.height())), 0.0, accent);
+        let head = p.text(pos2(bar.min.x + 24.0, bar.min.y + 20.0), Align2::LEFT_CENTER, if c.live { "Capturing" } else { "Capture" }, ui_strong(14.0), T1);
+        p.text(pos2(head.max.x + 12.0, bar.min.y + 20.0), Align2::LEFT_CENTER, format!("{} keys", c.keys), monof(11.0), T3);
+        widgets::clip(ctx, &p, pos2(head.max.x + 90.0, bar.min.y + 13.0), &c.status, uif(12.0), if c.failed { VERM } else { T2 }, (bar.max.x - head.max.x - 220.0).max(60.0));
+        let (label, kind) = if c.live { ("Stop", Btn::Primary) } else { ("Clear", Btn::Ghost) };
+        let w = widgets::button_w(ctx, label, false, true);
+        let br = Rect::from_min_size(pos2(bar.max.x - 16.0 - w, bar.min.y + 6.0), vec2(w, 28.0));
+        let mut cx = Cx { ctx, gfx: &mut app.gfx };
+        if widgets::button(&mut cx, ui, &p, br, label, None, kind, "cap-btn").clicked() {
+            if c.live {
+                app.capture_stop();
+            } else if let Some(id) = app.model.selected.clone() {
+                if let Some(d) = app.model.device_mut(&id) {
+                    d.capture = None;
+                }
+            }
+        }
+        // What it typed: the last lines, monospace, special keys in brackets.
+        let shown: String = {
+            let lines: Vec<&str> = c.typed.lines().collect();
+            let tail = lines.len().saturating_sub(5);
+            let t = lines[tail..].join("\n");
+            if t.is_empty() { if c.live { "nothing typed yet".into() } else { "nothing typed".into() } } else { t }
+        };
+        let tb = Rect::from_min_size(pos2(bar.min.x + 24.0, bar.min.y + 40.0), vec2(bar.width() - 48.0, CAP_H - 52.0));
+        p.rect_filled(tb, 0.0, GROUND);
+        let mut j = job(&shown, monof(13.0), if c.typed.is_empty() { T3 } else { T1 }, 0.0, Some(18.0));
+        j.wrap.max_width = tb.width() - 20.0;
+        let g = ctx.fonts(|f| f.layout_job(j));
+        p.with_clip_rect(tb).galley(tb.min + vec2(10.0, 8.0), g, T1);
+        if !c.typed.is_empty() {
+            let cr = Rect::from_min_size(pos2(tb.max.x - 30.0, tb.min.y + 6.0), vec2(24.0, 24.0));
+            let resp = widgets::hit(ui, cr, "cap-copy").on_hover_text("Copy what it typed");
+            app.gfx.icon(ctx, &p, cr.min + vec2(6.0, 6.0), "copy", 1.0, if resp.hovered() { T1 } else { T3 }, 2);
+            if resp.clicked() {
+                widgets::copy(ctx, c.typed.clone());
+            }
+        }
+        content_top += CAP_H;
     }
 
     // ---- content

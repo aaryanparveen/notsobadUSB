@@ -271,8 +271,8 @@ pub fn cli(args: &[String]) -> u32 {
         // command from THAT copy (inherits this elevation: one prompt), and if the gate ends
         // up off (failed, declined, reverted) remove the helper again.
         "install-then" => {
-            if !matches!(args.get(1).map(String::as_str), Some("enable" | "approve" | "capture-test")) {
-                return fail("install-then only runs enable, approve or capture-test");
+            if !matches!(args.get(1).map(String::as_str), Some("enable" | "approve" | "capture-test" | "capture")) {
+                return fail("install-then only runs enable, approve, capture-test or capture");
             }
             // Start the service now only if the gate is already on (approve); after an
             // enable it is started once the gate is on (below).
@@ -397,6 +397,42 @@ pub fn cli(args: &[String]) -> u32 {
                     EXIT_OK
                 }
                 Err(e) => fail(&format!("CAPTURE TEST FAILED\n{e}")),
+            }
+        }
+        // Live capture: binds WinUSB to a device the gate holds and streams what it sends to
+        // stdout (the app reads it). The app closing our stdin stops it; teardown always runs.
+        "capture" => {
+            let (Some(id), Some(fp)) = (args.get(1).filter(|i| super::safe_instance_id(i)), args.get(2)) else {
+                return fail("usage: --gate capture <instance id> <fingerprint>");
+            };
+            if fp.len() != 16 || !fp.bytes().all(|b| b.is_ascii_hexdigit()) || args.len() > 3 {
+                return fail("refused: malformed fingerprint or extra arguments");
+            }
+            let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+            {
+                let stop = stop.clone();
+                std::thread::spawn(move || {
+                    let mut sink = String::new();
+                    while std::io::stdin().read_line(&mut sink).map(|n| n > 0).unwrap_or(false) {
+                        sink.clear();
+                    }
+                    stop.store(true, std::sync::atomic::Ordering::Release);
+                });
+            }
+            let out = super::capture::Out(std::io::stdout());
+            let mut quiet = |s: &str| log_line(s); // the gate log never gets captured content
+            log_line(&format!("capture requested for {id}"));
+            match super::capture::session(id, fp, &out, &stop, &mut quiet) {
+                Ok(m) => {
+                    out.line("DONE", &m);
+                    log_line(&format!("capture ended: {}", m.split(';').next().unwrap_or("")));
+                    EXIT_OK
+                }
+                Err(e) => {
+                    out.line("ERROR", &e);
+                    log_line(&format!("capture failed: {e}"));
+                    EXIT_ERROR
+                }
             }
         }
         "approve" => {

@@ -104,6 +104,157 @@ pub fn recover(log: Log) {
     reg::delete_tree(RECORD);
 }
 
+/// E3a, E1, E2, E3b: switch the held device off, bind WinUSB to it with the instance
+/// allow-listed for about a second, and verify it is WinUSB and still off. Never enables it.
+fn bind(instance: &str, dn: u32, rec: &reg::Key, report: &mut Vec<String>, log: Log) -> Result<(), String> {
+    // E3a: switch it off persistently before anything else.
+    if unsafe { CM_Disable_DevNode(dn, CM_DISABLE_PERSIST | 0x4 /* UI_NOT_OK */) } != 0 {
+        return Err("E3a FAIL: could not switch the held device off".into());
+    }
+    if problem(instance) != Some(CM_PROB_DISABLED) {
+        return Err(format!("E3a FAIL: device not reported as disabled (problem {:?})", problem(instance)));
+    }
+    report.push("E3a pass: held device switched off (problem 22)".into());
+
+    let mut d = open(instance)?;
+    // E1a: setup class -> USBDevice.
+    let cls = wide(USBDEVICE_CLASS);
+    let (b, n) = bytes(&cls);
+    if unsafe { SetupDiSetDeviceRegistryPropertyW(d.set, &mut d.dev, SPDRP_CLASSGUID, b.as_ptr(), n) } == 0 {
+        return Err(format!("E1a FAIL: class switch refused ({})", last()));
+    }
+    report.push("E1a pass: setup class switched to USBDevice".into());
+
+    // Interface GUID + our marker, and admin/SYSTEM-only access.
+    let hk = unsafe { SetupDiCreateDevRegKeyW(d.set, &d.dev, DICS_FLAG_GLOBAL, 0, DIREG_DEV, std::ptr::null(), std::ptr::null()) };
+    if hk.is_null() || hk as isize == INVALID_HANDLE_VALUE {
+        return Err(format!("could not open Device Parameters ({})", last()));
+    }
+    let guids = multi(&[CAPTURE_IF]);
+    let (gb, gn) = bytes(&guids);
+    let one = 1u32.to_le_bytes();
+    unsafe {
+        RegSetValueExW(hk, wide("DeviceInterfaceGUIDs").as_ptr(), 0, REG_MULTI_SZ, gb.as_ptr(), gn);
+        RegSetValueExW(hk, wide("NotsobadusbCapture").as_ptr(), 0, REG_DWORD, one.as_ptr(), 4);
+        RegCloseKey(hk);
+    }
+    let sd = wide(SDDL);
+    let (sb, sn) = bytes(&sd);
+    if unsafe { SetupDiSetDeviceRegistryPropertyW(d.set, &mut d.dev, SPDRP_SECURITY_SDS, sb.as_ptr(), sn) } == 0 {
+        report.push(format!("note: device security not set ({})", last()));
+    }
+
+    // E1b: winusb.inf's generic WINUSB node offered for this device.
+    let mut ip: SP_DEVINSTALL_PARAMS_W = unsafe { std::mem::zeroed() };
+    ip.cbSize = std::mem::size_of::<SP_DEVINSTALL_PARAMS_W>() as u32;
+    if unsafe { SetupDiGetDeviceInstallParamsW(d.set, &d.dev, &mut ip) } == 0 {
+        return Err(format!("install params ({})", last()));
+    }
+    ip.Flags |= DI_ENUMSINGLEINF | DI_QUIETINSTALL;
+    ip.FlagsEx |= DI_FLAGSEX_ALLOWEXCLUDEDDRVS;
+    let inf = super::system32().parent().map(|w| w.join("INF").join("winusb.inf")).unwrap_or_default();
+    let infw = wide(&inf.to_string_lossy());
+    ip.DriverPath = [0; 260];
+    ip.DriverPath[..infw.len().min(259)].copy_from_slice(&infw[..infw.len().min(259)]);
+    if unsafe { SetupDiSetDeviceInstallParamsW(d.set, &d.dev, &ip) } == 0 {
+        return Err(format!("install params ({})", last()));
+    }
+    if unsafe { SetupDiBuildDriverInfoList(d.set, &mut d.dev, SPDIT_CLASSDRIVER) } == 0 {
+        return Err(format!("E1b FAIL: driver list ({})", last()));
+    }
+    let mut chosen: Option<SP_DRVINFO_DATA_V2_W> = None;
+    let mut seen: Vec<String> = Vec::new();
+    let mut buf = vec![0u64; 1024]; // 8 KiB, 8-byte aligned
+    for i in 0..64 {
+        let mut drv: SP_DRVINFO_DATA_V2_W = unsafe { std::mem::zeroed() };
+        drv.cbSize = std::mem::size_of::<SP_DRVINFO_DATA_V2_W>() as u32;
+        if unsafe { SetupDiEnumDriverInfoW(d.set, &d.dev, SPDIT_CLASSDRIVER, i, &mut drv) } == 0 {
+            break;
+        }
+        let det = buf.as_mut_ptr() as *mut SP_DRVINFO_DETAIL_DATA_W;
+        unsafe { (*det).cbSize = std::mem::size_of::<SP_DRVINFO_DETAIL_DATA_W>() as u32 };
+        let mut need = 0u32;
+        if unsafe { SetupDiGetDriverInfoDetailW(d.set, &d.dev, &drv, det, (buf.len() * 8) as u32, &mut need) } == 0 {
+            continue;
+        }
+        let (section, hwid, provider) = unsafe { (wstr(&(*det).SectionName), wstr(std::slice::from_raw_parts((*det).HardwareID.as_ptr(), 200)), wstr(&drv.ProviderName)) };
+        seen.push(format!("{section} [{hwid}] {provider}"));
+        if section.eq_ignore_ascii_case("WINUSB") && hwid.eq_ignore_ascii_case(r"USB\MS_COMP_WINUSB") && provider.eq_ignore_ascii_case("Microsoft") && chosen.is_none() {
+            chosen = Some(drv);
+        }
+    }
+    let Some(drv) = chosen else {
+        return Err(format!("E1b FAIL: winusb.inf offered no generic WINUSB node; saw: {}", seen.join("; ")));
+    };
+    report.push(format!("E1b pass: WINUSB node offered ({} node(s) total)", seen.len()));
+
+    // E2: install with the instance allowed for about a second, no sync.
+    rec.set_sz("Phase", "Allowed").map_err(|e| format!("record: error {e}"))?;
+    rec.flush();
+    add_allows(&[instance.to_string()])?;
+    let t0 = crate::win::tick_ms();
+    let mut reboot = 0;
+    let ok = unsafe { DiInstallDevice(std::ptr::null_mut(), d.set, &d.dev, &drv, DIIDFLAG_NOFINISHINSTALLUI, &mut reboot) } != 0;
+    let err = last();
+    let _ = remove_allows(&[instance.to_string()]);
+    let _ = rec.set_sz("Phase", "Bound");
+    rec.flush();
+    log(&format!("allow entry existed for {} ms", crate::win::tick_ms() - t0));
+    if !ok {
+        return Err(format!("E2 FAIL: DiInstallDevice error 0x{err:08X}{}", if err == 0xE000_0248 { " (blocked by policy: the install did not see the allow without a sync)" } else { "" }));
+    }
+    let service = cfg::locate(instance, true).and_then(|n| cfg::prop_str(n, &DEVPKEY_Device_Service)).unwrap_or_default();
+    let section = cfg::locate(instance, true).and_then(|n| cfg::prop_str(n, &DEVPKEY_Device_DriverInfSection)).unwrap_or_default();
+    if !service.eq_ignore_ascii_case("WinUSB") {
+        return Err(format!("E2 FAIL: installed service is '{service}' (section '{section}'), not WinUSB"));
+    }
+    report.push(format!("E2 pass: WinUSB installed without a policy sync (reboot needed: {})", reboot != 0));
+
+    // E3b: it must still be off.
+    if problem(instance) != Some(CM_PROB_DISABLED) {
+        return Err(format!("E3b FAIL: after the install the device is not disabled (problem {:?})", problem(instance)));
+    }
+    report.push("E3b pass: still switched off after the install (it never ran)".into());
+    Ok(())
+}
+
+/// E6: undo everything, whatever happened before. Uninstalling deletes Device Parameters,
+/// the security setting and the class switch; re-detection must end blocked by the gate.
+fn teardown(instance: &str, parent: u32) -> String {
+// E6: teardown, whatever happened above. Uninstalling deletes Device Parameters, the
+// security setting and the class switch; re-detection must end blocked by the gate.
+let _ = remove_allows(&[instance.to_string()]);
+if let Ok(d) = open(instance) {
+    let mut reboot = 0;
+    if unsafe { DiUninstallDevice(std::ptr::null_mut(), d.set, &d.dev, 0, &mut reboot) } == 0 {
+        if let Some(n) = cfg::locate(instance, true) {
+            unsafe { CM_Uninstall_DevNode(n, 0) };
+        }
+    }
+}
+if parent != 0 {
+    unsafe { CM_Reenumerate_DevNode(parent, 0) };
+}
+let mut teardown = "E6: device not seen again within 8 s (unplugged?)".to_string();
+let t0 = crate::win::tick_ms();
+while crate::win::tick_ms() - t0 < 8_000 {
+    if let Some(n) = cfg::locate(instance, false) {
+        std::thread::sleep(std::time::Duration::from_millis(1500));
+        let drv = cfg::prop_str(n, &DEVPKEY_Device_DriverInfPath);
+        teardown = match drv {
+            None => format!("E6 pass: re-detected with no driver{}", if super::selftest::blocked_in_setupapi(instance) { " (blocked by policy)" } else { "" }),
+            Some(inf) => {
+                unsafe { CM_Disable_DevNode(n, 0x4) };
+                format!("E6 FAIL: re-detected WITH driver {inf}; switched it off")
+            }
+        };
+        break;
+    }
+    std::thread::sleep(std::time::Duration::from_millis(250));
+}
+    teardown
+}
+
 /// Runs E1-E3 and E6 on a device the gate is holding. Never enables it.
 pub fn test(instance: &str, log: Log) -> Result<String, String> {
     if phase() != Phase::On {
@@ -127,149 +278,9 @@ pub fn test(instance: &str, log: Log) -> Result<String, String> {
     rec.set_sz("Phase", "Arming").map_err(|e| format!("record: error {e}"))?;
     rec.flush();
 
-    let result = (|| -> Result<(), String> {
-        // E3a: switch it off persistently before anything else.
-        if unsafe { CM_Disable_DevNode(dn, CM_DISABLE_PERSIST | 0x4 /* UI_NOT_OK */) } != 0 {
-            return Err("E3a FAIL: could not switch the held device off".into());
-        }
-        if problem(instance) != Some(CM_PROB_DISABLED) {
-            return Err(format!("E3a FAIL: device not reported as disabled (problem {:?})", problem(instance)));
-        }
-        report.push("E3a pass: held device switched off (problem 22)".into());
+    let result = bind(instance, dn, &rec, &mut report, log);
 
-        let mut d = open(instance)?;
-        // E1a: setup class -> USBDevice.
-        let cls = wide(USBDEVICE_CLASS);
-        let (b, n) = bytes(&cls);
-        if unsafe { SetupDiSetDeviceRegistryPropertyW(d.set, &mut d.dev, SPDRP_CLASSGUID, b.as_ptr(), n) } == 0 {
-            return Err(format!("E1a FAIL: class switch refused ({})", last()));
-        }
-        report.push("E1a pass: setup class switched to USBDevice".into());
-
-        // Interface GUID + our marker, and admin/SYSTEM-only access.
-        let hk = unsafe { SetupDiCreateDevRegKeyW(d.set, &d.dev, DICS_FLAG_GLOBAL, 0, DIREG_DEV, std::ptr::null(), std::ptr::null()) };
-        if hk.is_null() || hk as isize == INVALID_HANDLE_VALUE {
-            return Err(format!("could not open Device Parameters ({})", last()));
-        }
-        let guids = multi(&[CAPTURE_IF]);
-        let (gb, gn) = bytes(&guids);
-        let one = 1u32.to_le_bytes();
-        unsafe {
-            RegSetValueExW(hk, wide("DeviceInterfaceGUIDs").as_ptr(), 0, REG_MULTI_SZ, gb.as_ptr(), gn);
-            RegSetValueExW(hk, wide("NotsobadusbCapture").as_ptr(), 0, REG_DWORD, one.as_ptr(), 4);
-            RegCloseKey(hk);
-        }
-        let sd = wide(SDDL);
-        let (sb, sn) = bytes(&sd);
-        if unsafe { SetupDiSetDeviceRegistryPropertyW(d.set, &mut d.dev, SPDRP_SECURITY_SDS, sb.as_ptr(), sn) } == 0 {
-            report.push(format!("note: device security not set ({})", last()));
-        }
-
-        // E1b: winusb.inf's generic WINUSB node offered for this device.
-        let mut ip: SP_DEVINSTALL_PARAMS_W = unsafe { std::mem::zeroed() };
-        ip.cbSize = std::mem::size_of::<SP_DEVINSTALL_PARAMS_W>() as u32;
-        if unsafe { SetupDiGetDeviceInstallParamsW(d.set, &d.dev, &mut ip) } == 0 {
-            return Err(format!("install params ({})", last()));
-        }
-        ip.Flags |= DI_ENUMSINGLEINF | DI_QUIETINSTALL;
-        ip.FlagsEx |= DI_FLAGSEX_ALLOWEXCLUDEDDRVS;
-        let inf = super::system32().parent().map(|w| w.join("INF").join("winusb.inf")).unwrap_or_default();
-        let infw = wide(&inf.to_string_lossy());
-        ip.DriverPath = [0; 260];
-        ip.DriverPath[..infw.len().min(259)].copy_from_slice(&infw[..infw.len().min(259)]);
-        if unsafe { SetupDiSetDeviceInstallParamsW(d.set, &d.dev, &ip) } == 0 {
-            return Err(format!("install params ({})", last()));
-        }
-        if unsafe { SetupDiBuildDriverInfoList(d.set, &mut d.dev, SPDIT_CLASSDRIVER) } == 0 {
-            return Err(format!("E1b FAIL: driver list ({})", last()));
-        }
-        let mut chosen: Option<SP_DRVINFO_DATA_V2_W> = None;
-        let mut seen: Vec<String> = Vec::new();
-        let mut buf = vec![0u64; 1024]; // 8 KiB, 8-byte aligned
-        for i in 0..64 {
-            let mut drv: SP_DRVINFO_DATA_V2_W = unsafe { std::mem::zeroed() };
-            drv.cbSize = std::mem::size_of::<SP_DRVINFO_DATA_V2_W>() as u32;
-            if unsafe { SetupDiEnumDriverInfoW(d.set, &d.dev, SPDIT_CLASSDRIVER, i, &mut drv) } == 0 {
-                break;
-            }
-            let det = buf.as_mut_ptr() as *mut SP_DRVINFO_DETAIL_DATA_W;
-            unsafe { (*det).cbSize = std::mem::size_of::<SP_DRVINFO_DETAIL_DATA_W>() as u32 };
-            let mut need = 0u32;
-            if unsafe { SetupDiGetDriverInfoDetailW(d.set, &d.dev, &drv, det, (buf.len() * 8) as u32, &mut need) } == 0 {
-                continue;
-            }
-            let (section, hwid, provider) = unsafe { (wstr(&(*det).SectionName), wstr(std::slice::from_raw_parts((*det).HardwareID.as_ptr(), 200)), wstr(&drv.ProviderName)) };
-            seen.push(format!("{section} [{hwid}] {provider}"));
-            if section.eq_ignore_ascii_case("WINUSB") && hwid.eq_ignore_ascii_case(r"USB\MS_COMP_WINUSB") && provider.eq_ignore_ascii_case("Microsoft") && chosen.is_none() {
-                chosen = Some(drv);
-            }
-        }
-        let Some(drv) = chosen else {
-            return Err(format!("E1b FAIL: winusb.inf offered no generic WINUSB node; saw: {}", seen.join("; ")));
-        };
-        report.push(format!("E1b pass: WINUSB node offered ({} node(s) total)", seen.len()));
-
-        // E2: install with the instance allowed for about a second, no sync.
-        rec.set_sz("Phase", "Allowed").map_err(|e| format!("record: error {e}"))?;
-        rec.flush();
-        add_allows(&[instance.to_string()])?;
-        let t0 = crate::win::tick_ms();
-        let mut reboot = 0;
-        let ok = unsafe { DiInstallDevice(std::ptr::null_mut(), d.set, &d.dev, &drv, DIIDFLAG_NOFINISHINSTALLUI, &mut reboot) } != 0;
-        let err = last();
-        let _ = remove_allows(&[instance.to_string()]);
-        let _ = rec.set_sz("Phase", "Bound");
-        rec.flush();
-        log(&format!("allow entry existed for {} ms", crate::win::tick_ms() - t0));
-        if !ok {
-            return Err(format!("E2 FAIL: DiInstallDevice error 0x{err:08X}{}", if err == 0xE000_0248 { " (blocked by policy: the install did not see the allow without a sync)" } else { "" }));
-        }
-        let service = cfg::locate(instance, true).and_then(|n| cfg::prop_str(n, &DEVPKEY_Device_Service)).unwrap_or_default();
-        let section = cfg::locate(instance, true).and_then(|n| cfg::prop_str(n, &DEVPKEY_Device_DriverInfSection)).unwrap_or_default();
-        if !service.eq_ignore_ascii_case("WinUSB") {
-            return Err(format!("E2 FAIL: installed service is '{service}' (section '{section}'), not WinUSB"));
-        }
-        report.push(format!("E2 pass: WinUSB installed without a policy sync (reboot needed: {})", reboot != 0));
-
-        // E3b: it must still be off.
-        if problem(instance) != Some(CM_PROB_DISABLED) {
-            return Err(format!("E3b FAIL: after the install the device is not disabled (problem {:?})", problem(instance)));
-        }
-        report.push("E3b pass: still switched off after the install (it never ran)".into());
-        Ok(())
-    })();
-
-    // E6: teardown, whatever happened above. Uninstalling deletes Device Parameters, the
-    // security setting and the class switch; re-detection must end blocked by the gate.
-    let _ = remove_allows(&[instance.to_string()]);
-    if let Ok(d) = open(instance) {
-        let mut reboot = 0;
-        if unsafe { DiUninstallDevice(std::ptr::null_mut(), d.set, &d.dev, 0, &mut reboot) } == 0 {
-            if let Some(n) = cfg::locate(instance, true) {
-                unsafe { CM_Uninstall_DevNode(n, 0) };
-            }
-        }
-    }
-    if parent != 0 {
-        unsafe { CM_Reenumerate_DevNode(parent, 0) };
-    }
-    let mut teardown = "E6: device not seen again within 8 s (unplugged?)".to_string();
-    let t0 = crate::win::tick_ms();
-    while crate::win::tick_ms() - t0 < 8_000 {
-        if let Some(n) = cfg::locate(instance, false) {
-            std::thread::sleep(std::time::Duration::from_millis(1500));
-            let drv = cfg::prop_str(n, &DEVPKEY_Device_DriverInfPath);
-            teardown = match drv {
-                None => format!("E6 pass: re-detected with no driver{}", if super::selftest::blocked_in_setupapi(instance) { " (blocked by policy)" } else { "" }),
-                Some(inf) => {
-                    unsafe { CM_Disable_DevNode(n, 0x4) };
-                    format!("E6 FAIL: re-detected WITH driver {inf}; switched it off")
-                }
-            };
-            break;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(250));
-    }
+    let teardown = teardown(instance, parent);
     report.push(teardown);
     reg::delete_tree(RECORD);
     let _ = GATE_KEY;
@@ -280,4 +291,285 @@ pub fn test(instance: &str, log: Log) -> Result<String, String> {
         Ok(()) => Ok(report.join("\n")),
         Err(e) => Err(format!("{e}\n{}", report.join("\n"))),
     }
+}
+
+// ------------------------------------------------------------------ live capture session
+
+/// Streams one line per event to the app (stdout of the helper): `STATUS\t…`, `KEY\t…`,
+/// `MOUSE\t…`, `RAW\t…`, then `DONE\t…` or `ERROR\t…`. Typed content goes nowhere else (not
+/// the gate log).
+pub struct Out(pub std::io::Stdout);
+
+impl Out {
+    pub fn line(&self, kind: &str, text: &str) {
+        use std::io::Write;
+        let clean: String = text.chars().map(|c| if c == '\t' || c == '\n' || c == '\r' { ' ' } else { c }).collect();
+        let mut l = self.0.lock();
+        let _ = writeln!(l, "{kind}\t{clean}");
+        let _ = l.flush();
+    }
+}
+
+struct Winusb {
+    file: crate::win::Handle,
+    main: windows_sys::Win32::Devices::Usb::WINUSB_INTERFACE_HANDLE,
+    assoc: Vec<windows_sys::Win32::Devices::Usb::WINUSB_INTERFACE_HANDLE>,
+}
+
+impl Drop for Winusb {
+    fn drop(&mut self) {
+        use windows_sys::Win32::Devices::Usb::WinUsb_Free;
+        for h in self.assoc.drain(..) {
+            unsafe { WinUsb_Free(h) };
+        }
+        unsafe { WinUsb_Free(self.main) };
+        let _ = &self.file; // closed by its own Drop, after the WinUSB handles
+    }
+}
+
+/// One HID interface to read: its WinUSB handle, interrupt IN pipe and report layout.
+struct HidIf {
+    handle: usize,
+    number: u8,
+    pipe: u8,
+    max: u16,
+    layout: super::hidcap::Layout,
+}
+
+fn guid_from(s: &str) -> windows_sys::core::GUID {
+    let h: String = s.chars().filter(|c| c.is_ascii_hexdigit()).collect();
+    let p = |a: usize, b: usize| u128::from_str_radix(&h[a..b], 16).unwrap_or(0);
+    windows_sys::core::GUID::from_u128(p(0, 32))
+}
+
+/// Opens the bound device through WinUSB and finds its HID interfaces.
+fn open_winusb(instance: &str, out: &Out) -> Result<(Winusb, Vec<HidIf>), String> {
+    use windows_sys::Win32::Devices::Usb::*;
+    use windows_sys::Win32::Storage::FileSystem::{CreateFileW, FILE_ATTRIBUTE_NORMAL, FILE_FLAG_OVERLAPPED, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING};
+    let guid = guid_from(CAPTURE_IF);
+    let t0 = crate::win::tick_ms();
+    let path = loop {
+        let paths = cfg::interfaces_of(&guid, instance);
+        if paths.len() == 1 {
+            break paths[0].clone();
+        }
+        if paths.len() > 1 {
+            return Err("more than one capture interface appeared".into());
+        }
+        if crate::win::tick_ms() - t0 > 8_000 {
+            return Err("the WinUSB interface never appeared".into());
+        }
+        std::thread::sleep(std::time::Duration::from_millis(200));
+    };
+    let w = wide(&path);
+    let h = unsafe { CreateFileW(w.as_ptr(), 0x8000_0000 | 0x4000_0000, FILE_SHARE_READ | FILE_SHARE_WRITE, std::ptr::null(), OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OVERLAPPED, std::ptr::null_mut()) };
+    if h.is_null() || h == windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE {
+        return Err(format!("could not open the device through WinUSB ({})", last()));
+    }
+    let file = crate::win::Handle(h);
+    let mut main: WINUSB_INTERFACE_HANDLE = std::ptr::null_mut();
+    if unsafe { WinUsb_Initialize(file.0, &mut main) } == 0 {
+        return Err(format!("WinUsb_Initialize failed ({})", last()));
+    }
+    let mut dev = Winusb { file, main, assoc: Vec::new() };
+    // A suspended device stops talking (a Flipper drops its connection): keep it awake.
+    let off = 0u8;
+    unsafe { WinUsb_SetPowerPolicy(dev.main, 0x81 /* AUTO_SUSPEND */, 1, &off as *const u8 as *const _) };
+    let mut handles = vec![dev.main];
+    for i in 0..32u8 {
+        let mut a: WINUSB_INTERFACE_HANDLE = std::ptr::null_mut();
+        if unsafe { WinUsb_GetAssociatedInterface(dev.main, i, &mut a) } == 0 {
+            break;
+        }
+        dev.assoc.push(a);
+        handles.push(a);
+    }
+    let mut hids = Vec::new();
+    for h in handles {
+        let mut d: USB_INTERFACE_DESCRIPTOR = unsafe { std::mem::zeroed() };
+        if unsafe { WinUsb_QueryInterfaceSettings(h, 0, &mut d) } == 0 {
+            continue;
+        }
+        out.line("STATUS", &format!("interface {}: class {:02X}/{:02X}/{:02X}, {} endpoint(s)", d.bInterfaceNumber, d.bInterfaceClass, d.bInterfaceSubClass, d.bInterfaceProtocol, d.bNumEndpoints));
+        if d.bInterfaceClass != 0x03 {
+            continue; // other classes are identified only (class speakers come later)
+        }
+        let mut pipe = None;
+        for p in 0..d.bNumEndpoints.min(16) {
+            let mut pi: WINUSB_PIPE_INFORMATION = unsafe { std::mem::zeroed() };
+            if unsafe { WinUsb_QueryPipe(h, 0, p, &mut pi) } != 0 && pi.PipeType == UsbdPipeTypeInterrupt && pi.PipeId & 0x80 != 0 {
+                pipe = Some((pi.PipeId, pi.MaximumPacketSize));
+                break;
+            }
+        }
+        let Some((pipe, max)) = pipe else { continue };
+        // The report descriptor (GET_DESCRIPTOR, HID report, to this interface): needed to
+        // tell the keyboard's report ID from the mouse's. Read only; nothing is ever written.
+        let mut buf = vec![0u8; 1024];
+        let mut got = 0u32;
+        let setup = WINUSB_SETUP_PACKET { RequestType: 0x81, Request: 0x06, Value: 0x2200, Index: d.bInterfaceNumber as u16, Length: buf.len() as u16 };
+        let ok = unsafe { WinUsb_ControlTransfer(h, setup, buf.as_mut_ptr(), buf.len() as u32, &mut got, std::ptr::null()) } != 0;
+        let layout = if ok { super::hidcap::layout(&buf[..got as usize]) } else { super::hidcap::Layout { has_keyboard: d.bInterfaceProtocol == 1, has_mouse: d.bInterfaceProtocol == 2, ..Default::default() } };
+        let timeout = 500u32;
+        unsafe {
+            WinUsb_SetPipePolicy(h, pipe, PIPE_TRANSFER_TIMEOUT, 4, &timeout as *const u32 as *const _);
+            let one = 1u8;
+            WinUsb_SetPipePolicy(h, pipe, AUTO_CLEAR_STALL, 1, &one as *const u8 as *const _);
+        }
+        hids.push(HidIf { handle: h as usize, number: d.bInterfaceNumber, pipe, max, layout });
+    }
+    Ok((dev, hids))
+}
+
+/// Captures a device the gate is holding: binds WinUSB while it is switched off, verifies,
+/// switches it on, and streams what it sends until `stop` is set (the app closed our stdin),
+/// it is unplugged, or 30 minutes pass. Always ends with the full teardown.
+pub fn session(instance: &str, fingerprint: &str, out: &Out, stop: &std::sync::atomic::AtomicBool, log: Log) -> Result<String, String> {
+    use std::sync::atomic::Ordering;
+    use windows_sys::Win32::Devices::Usb::{WinUsb_AbortPipe, WinUsb_ReadPipe};
+    if phase() != Phase::On {
+        return Err("the gate must be on".into());
+    }
+    super::policy::validate_root(instance)?;
+    let dn = cfg::locate(instance, false).ok_or("the device is not plugged in")?;
+    if cfg::is_hub(dn, instance) {
+        return Err("refused: a hub".into());
+    }
+    if cfg::prop_str(dn, &DEVPKEY_Device_DriverInfPath).is_some() {
+        return Err("refused: the device already has a driver (the gate is not holding it)".into());
+    }
+    // The device on the port must be the one the user was shown.
+    let r = crate::device::inspect(instance, &crate::device::risk::Behaviour::default());
+    if super::fingerprint(&r) != fingerprint {
+        return Err("refused: the device changed since it was shown".into());
+    }
+    let mut parent = 0u32;
+    unsafe { CM_Get_Parent(&mut parent, dn, 0) };
+    let rec = reg::create(RECORD).map_err(|e| format!("record: error {e}"))?;
+    rec.set_sz("Instance", instance).map_err(|e| format!("record: error {e}"))?;
+    rec.set_sz("Phase", "Arming").map_err(|e| format!("record: error {e}"))?;
+    rec.flush();
+
+    let mut report = Vec::new();
+    let guard = super::lock(120_000);
+    if guard.busy() {
+        reg::delete_tree(RECORD);
+        return Err("another gate change is running; try again in a minute".into());
+    }
+    let result = (move || -> Result<String, String> {
+        let guard = guard;
+        bind(instance, dn, &rec, &mut report, log)?;
+        for l in &report {
+            out.line("STATUS", l);
+        }
+        // The fail-safe holds: WinUSB is installed and the device has never run. Switch on.
+        let _ = rec.set_sz("Phase", "Live");
+        rec.flush();
+        if unsafe { CM_Enable_DevNode(dn, 0) } != 0 {
+            return Err("could not switch the device on under WinUSB".into());
+        }
+        // Bound and verified: no gate change may wait on a capture that runs for minutes.
+        drop(guard);
+        let (dev, hids) = open_winusb(instance, out)?;
+        if hids.is_empty() {
+            return Err("no HID interface to read (only keyboards and mice are captured so far)".into());
+        }
+        out.line("STATUS", "capturing: whatever it sends is shown here and reaches nothing else");
+        let (tx, rx) = std::sync::mpsc::channel::<(usize, Vec<u8>)>();
+        let mut threads = Vec::new();
+        for (idx, hif) in hids.iter().enumerate() {
+            let tx = tx.clone();
+            let (h, pipe, max) = (hif.handle, hif.pipe, hif.max.clamp(8, 1024) as usize);
+            let stop_ptr = stop as *const std::sync::atomic::AtomicBool as usize;
+            threads.push(std::thread::spawn(move || {
+                let stop = unsafe { &*(stop_ptr as *const std::sync::atomic::AtomicBool) };
+                let mut buf = vec![0u8; max];
+                let mut errors = 0;
+                while !stop.load(Ordering::Acquire) {
+                    let mut got = 0u32;
+                    let ok = unsafe { WinUsb_ReadPipe(h as _, pipe, buf.as_mut_ptr(), buf.len() as u32, &mut got, std::ptr::null()) } != 0;
+                    if ok {
+                        errors = 0;
+                        if got > 0 && tx.send((idx, buf[..got as usize].to_vec())).is_err() {
+                            break;
+                        }
+                    } else if last() == 121 {
+                        continue; // ERROR_SEM_TIMEOUT: nothing sent in 500 ms
+                    } else {
+                        errors += 1;
+                        if errors > 20 {
+                            break; // unplugged or gone
+                        }
+                        std::thread::sleep(std::time::Duration::from_millis(50));
+                    }
+                }
+            }));
+        }
+        drop(tx);
+        let mut decoders: Vec<super::hidcap::KeyDecoder> = hids.iter().map(|_| Default::default()).collect();
+        let (mut moves, mut mx, mut my, mut last_mouse, mut clicks) = (0u32, 0i32, 0i32, 0u64, 0u32);
+        let (mut keys, mut reports) = (0u32, 0u64);
+        let started = crate::win::tick_ms();
+        let end_reason = loop {
+            if stop.load(Ordering::Acquire) {
+                break "stopped";
+            }
+            if crate::win::tick_ms() - started > 30 * 60_000 {
+                break "30 minutes passed";
+            }
+            match rx.recv_timeout(std::time::Duration::from_millis(250)) {
+                Ok((idx, data)) => {
+                    reports += 1;
+                    if reports > 200_000 {
+                        break "it sent too much (flood), stopped reading";
+                    }
+                    let l = hids[idx].layout;
+                    let (id, payload) = if l.uses_ids { (data.first().copied(), &data[1.min(data.len())..]) } else { (None, &data[..]) };
+                    let is_kb = if l.uses_ids { id.is_some() && id == l.keyboard_id } else { l.has_keyboard && !l.has_mouse };
+                    let is_mouse = if l.uses_ids { id.is_some() && id == l.mouse_id } else { l.has_mouse && !l.has_keyboard };
+                    if is_kb {
+                        for t in decoders[idx].feed(payload) {
+                            keys += 1;
+                            out.line("KEY", &t);
+                        }
+                    } else if is_mouse {
+                        if let Some((b, dx, dy)) = super::hidcap::mouse(payload) {
+                            moves += 1;
+                            mx += dx as i32;
+                            my += dy as i32;
+                            if b != 0 {
+                                clicks += 1;
+                            }
+                        }
+                    } else {
+                        let hex: String = data.iter().take(16).map(|b| format!("{b:02X}")).collect::<Vec<_>>().join(" ");
+                        out.line("RAW", &format!("interface {} sent {hex}", hids[idx].number));
+                    }
+                }
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break "the device went away",
+            }
+            let now = crate::win::tick_ms();
+            if moves > 0 && now - last_mouse > 500 {
+                out.line("MOUSE", &format!("moved {mx},{my}{}", if clicks > 0 { format!(", {clicks} click report(s)") } else { String::new() }));
+                (moves, mx, my, clicks, last_mouse) = (0, 0, 0, 0, now);
+            }
+        };
+        stop.store(true, Ordering::Release);
+        for hif in &hids {
+            unsafe { WinUsb_AbortPipe(hif.handle as _, hif.pipe) };
+        }
+        for t in threads {
+            let _ = t.join();
+        }
+        drop(dev);
+        Ok(format!("{end_reason}; {keys} key(s) captured"))
+    })();
+
+    out.line("STATUS", "putting it back: uninstalling WinUSB, the gate blocks it again");
+    let _g = super::lock(120_000);
+    let t = teardown(instance, parent);
+    out.line("STATUS", &t);
+    reg::delete_tree(RECORD);
+    result.map(|m| format!("{m}. {t}"))
 }

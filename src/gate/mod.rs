@@ -13,6 +13,7 @@
 //! elevated (UAC) process can loosen anything.
 
 pub mod capture;
+pub mod hidcap;
 pub mod elevate;
 pub mod policy;
 pub mod reg;

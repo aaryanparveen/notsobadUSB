@@ -108,6 +108,8 @@ pub struct App {
     pub prop_filter: String,
     /// The bottom dock (timeline, last hold) folded to its header; kept for the session.
     pub dock_collapsed: bool,
+    /// The running capture helper (device ID, process), if any. Only one at a time.
+    pub capture_proc: Option<(String, std::process::Child)>,
     /// The shield as read at the start of this frame.
     pub sh: Shield,
     /// Dev mode (sample data and/or screenshot capture).
@@ -152,6 +154,7 @@ impl App {
             last_alarm: 0,
             prop_filter: String::new(),
             dock_collapsed: false,
+            capture_proc: None,
             sh,
             dev: None,
         }
@@ -182,6 +185,7 @@ impl App {
             last_alarm: 0,
             prop_filter: String::new(),
             dock_collapsed: dev.fold,
+            capture_proc: None,
             sh,
             dev: Some(dev),
         }
@@ -224,6 +228,71 @@ impl App {
         if let Some(rep) = rep.filter(|r| r.driverless && self.model.gate.enabled) {
             let fp = crate::gate::fingerprint(&rep);
             self.gate_approve(id, crate::gate::Mode::Full, rep.serial_is_unique, &fp);
+        }
+    }
+
+    /// Starts a live capture of a device the gate is holding: the installed helper binds
+    /// WinUSB in place of its real driver and streams what it sends back over a pipe. Needs the
+    /// app to run elevated (the helper is started without a prompt).
+    pub fn capture_start(&mut self, id: &str, fingerprint: &str) {
+        use std::io::BufRead;
+        use std::os::windows::process::CommandExt;
+        if self.capture_proc.is_some() {
+            return;
+        }
+        let Some(engine) = self.engine.clone() else { return };
+        let say = |kind: &str, msg: &str| engine.send(Event::Capture { root: id.to_string(), kind: kind.into(), text: msg.into() });
+        if !crate::gate::is_elevated() {
+            say("ERROR", "Capture needs the app to run as administrator (Settings).");
+            return;
+        }
+        if !crate::gate::safe_instance_id(id) || fingerprint.len() != 16 {
+            say("ERROR", "refused: malformed device ID");
+            return;
+        }
+        let (exe, mut args) = match crate::gate::elevate::installed_matches() {
+            Some(p) => (p, vec!["--gate".to_string(), "capture".into()]),
+            None => match std::env::current_exe() {
+                Ok(p) => (p, vec!["--gate".to_string(), "install-then".into(), "capture".into()]),
+                Err(e) => return say("ERROR", &e.to_string()),
+            },
+        };
+        args.push(id.to_string());
+        args.push(fingerprint.to_string());
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let spawned = std::process::Command::new(exe)
+            .args(&args)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null())
+            .creation_flags(CREATE_NO_WINDOW)
+            .spawn();
+        match spawned {
+            Ok(mut child) => {
+                say("STATUS", "starting: switching it off and putting WinUSB on it…");
+                let stdout = child.stdout.take();
+                let (e2, root) = (engine.clone(), id.to_string());
+                std::thread::spawn(move || {
+                    if let Some(out) = stdout {
+                        for line in std::io::BufReader::new(out).lines().map_while(Result::ok) {
+                            let Some((k, t)) = line.split_once('\t') else { continue };
+                            if matches!(k, "STATUS" | "KEY" | "MOUSE" | "RAW" | "DONE" | "ERROR") {
+                                e2.send(Event::Capture { root: root.clone(), kind: k.into(), text: t.into() });
+                            }
+                        }
+                    }
+                    e2.send(Event::Capture { root, kind: "END".into(), text: String::new() });
+                });
+                self.capture_proc = Some((id.to_string(), child));
+            }
+            Err(e) => say("ERROR", &format!("could not start the helper: {e}")),
+        }
+    }
+
+    /// Asks the capture to stop; the helper tears down (the device is blocked again) and exits.
+    pub fn capture_stop(&mut self) {
+        if let Some((_, c)) = &mut self.capture_proc {
+            drop(c.stdin.take());
         }
     }
 
@@ -321,6 +390,11 @@ impl App {
                 Event::GateResult { action, ok: false, .. } if action == "approve" => {
                     if let (Some(e), Some(id)) = (&self.engine, &self.model.gate_inflight) {
                         e.shared.disallow_root(id);
+                    }
+                }
+                Event::Capture { kind, .. } if kind == "END" => {
+                    if let Some((_, mut c)) = self.capture_proc.take() {
+                        let _ = c.wait();
                     }
                 }
                 Event::KeyboardsTrusted(ids) => {
@@ -584,6 +658,17 @@ impl eframe::App for App {
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        // A running capture must tear down (uninstall WinUSB, back to blocked): ask it to stop
+        // and give it time, never kill it mid-way.
+        if let Some((_, mut c)) = self.capture_proc.take() {
+            drop(c.stdin.take());
+            for _ in 0..150 {
+                if c.try_wait().ok().flatten().is_some() {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
+        }
         let Some(engine) = &self.engine else { return };
         engine.shutdown();
         self.save_settings();

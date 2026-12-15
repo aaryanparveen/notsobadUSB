@@ -186,6 +186,9 @@ pub enum Event {
     /// A Win / Ctrl+Alt shortcut reached Windows within a minute of a USB arrival (evidence
     /// for "the Run box opened": which shortcut, never what was typed after it).
     ShortcutPassed { combo: String },
+    /// A line from a live capture of a gated device (kind: STATUS, KEY, MOUSE, RAW, DONE,
+    /// ERROR, END). Shown in the app only; never written to the journal.
+    Capture { root: String, kind: String, text: String },
     /// The keyboard hook saw keys late (Windows lets a key through unhooked once a hook takes
     /// too long): how many since the last report and the worst lag.
     HookLate { count: u32, max_ms: u32 },

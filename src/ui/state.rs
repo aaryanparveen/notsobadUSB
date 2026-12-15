@@ -38,6 +38,21 @@ pub struct DeviceEntry {
     pub gone_at: Option<String>,
     /// The keyboard shield switched the device off (it cannot type or click).
     pub switched_off: bool,
+    /// A live capture of this device (WinUSB in place of its real driver).
+    pub capture: Option<CaptureView>,
+}
+
+/// What a capture has seen so far. Kept in memory only.
+#[derive(Clone, Default)]
+pub struct CaptureView {
+    pub live: bool,
+    pub status: String,
+    /// What it typed: characters as typed, special keys and shortcuts as `[WIN+R]`.
+    pub typed: String,
+    pub keys: u32,
+    /// Other activity (mouse, raw reports, steps), newest last, capped.
+    pub notes: Vec<String>,
+    pub failed: bool,
 }
 
 /// IfaceClass as an orderable key.
@@ -67,6 +82,7 @@ impl DeviceEntry {
             letters: String::new(),
             gone_at: None,
             switched_off: false,
+            capture: None,
         }
     }
     pub fn title(&self) -> String {
@@ -302,7 +318,7 @@ impl Model {
     pub fn device(&self, id: &str) -> Option<&DeviceEntry> {
         self.devices.iter().find(|d| d.id.eq_ignore_ascii_case(id))
     }
-    fn device_mut(&mut self, id: &str) -> Option<&mut DeviceEntry> {
+    pub fn device_mut(&mut self, id: &str) -> Option<&mut DeviceEntry> {
         self.devices.iter_mut().find(|d| d.id.eq_ignore_ascii_case(id))
     }
     pub fn selected_device(&self) -> Option<&DeviceEntry> {
@@ -585,6 +601,46 @@ impl Model {
                     d.dirty_since = Some(tick_ms());
                 }
                 self.push_row(&s, if *allowed { RowIcon::Check } else { RowIcon::ArrowOut }, if *allowed { "Device allowed" } else { "Switched-off device unplugged" }, vid_pid_of(root), if *allowed { 3 } else { 0 });
+            }
+            Event::Capture { root, kind, text } => {
+                if let Some(d) = self.device_mut(root) {
+                    let c = d.capture.get_or_insert_with(CaptureView::default);
+                    match kind.as_str() {
+                        "KEY" => {
+                            c.keys += 1;
+                            if c.typed.chars().count() < 20_000 {
+                                if text.chars().count() == 1 {
+                                    c.typed.push_str(text);
+                                } else {
+                                    c.typed.push_str(&format!("[{text}]"));
+                                    if text == "ENTER" {
+                                        c.typed.push('\n');
+                                    }
+                                }
+                            }
+                        }
+                        "STATUS" => {
+                            c.live = true;
+                            c.status = text.clone();
+                            c.notes.push(text.clone());
+                        }
+                        "MOUSE" | "RAW" => c.notes.push(text.clone()),
+                        "DONE" | "ERROR" => {
+                            c.live = false;
+                            c.failed = kind == "ERROR";
+                            c.status = text.clone();
+                            c.notes.push(text.clone());
+                        }
+                        _ => c.live = false, // END: the helper exited
+                    }
+                    if c.notes.len() > 300 {
+                        c.notes.drain(..100);
+                    }
+                }
+                if kind == "DONE" || kind == "ERROR" {
+                    let (icon, tone) = if kind == "DONE" { (RowIcon::Check, 3) } else { (RowIcon::Warn, 1) };
+                    self.push_row(&s, icon, "Capture ended", text.clone(), tone);
+                }
             }
             Event::ShortcutPassed { combo } => {
                 self.push_row(&s, RowIcon::Warn, format!("{combo} reached Windows"), "soon after a USB device arrived", 1);
