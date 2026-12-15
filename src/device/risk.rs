@@ -188,6 +188,7 @@ fn default_serial(s: &str) -> bool {
 pub fn hid_keyboard(rd: &[u8]) -> bool {
     let mut page: u32 = 0;
     let mut last_usage: Option<(u32, u32)> = None;
+    let mut stack: Vec<u32> = Vec::new();
     let mut i = 0usize;
     while i < rd.len() {
         let b = rd[i];
@@ -213,6 +214,9 @@ pub fn hid_keyboard(rd: &[u8]) -> bool {
         };
         match b & 0xFC {
             0x04 => page = v,
+            // Push and Pop save and restore the global state (the usage page among it).
+            0xA4 => stack.push(page),
+            0xB4 => page = stack.pop().unwrap_or(page),
             0x08 if pg == 0x07 => return true,
             0x08 => last_usage = Some((pg, us)),
             0x18 | 0x28 if pg == 0x07 => return true,
@@ -1200,6 +1204,10 @@ mod tests {
         assert!(hid_keyboard(&[0x05, 0x01, 0x09, 0x06, 0xA1, 0x01, 0xC0]));
         // A mouse: Usage (Mouse).
         assert!(!hid_keyboard(&[0x05, 0x01, 0x09, 0x02, 0xA1, 0x01, 0xC0]));
+        // Push, a vendor page, Pop back to Keyboard/Keypad keys.
+        assert!(hid_keyboard(&[
+            0x05, 0x07, 0xA4, 0x06, 0x00, 0xFF, 0xB4, 0x19, 0x00, 0xC0
+        ]));
         // A 4-byte usage on the Keyboard page inside a vendor page.
         assert!(hid_keyboard(&[
             0x06, 0x00, 0xFF, 0x0B, 0x04, 0x00, 0x07, 0x00, 0xC0
