@@ -123,6 +123,8 @@ pub struct Disk<'a> {
     out: &'a Out,
     stop: &'a AtomicBool,
     pub read_bytes: u64,
+    /// Reads that failed: every one is something the listing could not see.
+    pub read_errors: u32,
 }
 
 impl<'a> Disk<'a> {
@@ -152,6 +154,7 @@ impl<'a> Disk<'a> {
             out,
             stop,
             read_bytes: 0,
+            read_errors: 0,
         }
     }
 
@@ -388,10 +391,15 @@ impl super::diskfs::Blocks for Disk<'_> {
             } else {
                 Cmd::Read16 { lba: at, blocks: n }
             };
-            let d = self
-                .command(cmd)
-                .map_err(|e| format!("READ at {at}: {e}"))?;
+            let d = match self.command(cmd) {
+                Ok(d) => d,
+                Err(e) => {
+                    self.read_errors += 1;
+                    return Err(format!("READ at {at}: {e}"));
+                }
+            };
             if d.len() != n as usize * bs as usize {
+                self.read_errors += 1;
                 return Err(format!("READ at {at}: short read ({} bytes)", d.len()));
             }
             self.read_bytes += d.len() as u64;
@@ -565,6 +573,12 @@ pub fn scan(m: Msc, out: &Out, stop: &AtomicBool) {
                 &[format!("unit {lun}: the file system could not be parsed")],
             );
             why.get_or_insert_with(|| "the parser stopped on malformed data".into());
+        }
+        if d.read_errors > 0 {
+            why.get_or_insert_with(|| format!("{} read(s) failed", d.read_errors));
+        }
+        if stop.load(Ordering::Acquire) {
+            why.get_or_insert_with(|| "stopped before the listing finished".into());
         }
         if entries >= limits.max_entries {
             why.get_or_insert_with(|| format!("stopped at the {}-entry limit", limits.max_entries));
