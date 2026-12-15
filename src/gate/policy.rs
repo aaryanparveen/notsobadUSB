@@ -278,23 +278,24 @@ const SYNC_TASK: &str = r"\Microsoft\Windows\Plug and Play\Device Install Group 
 
 /// Runs the PnP policy-sync task and waits for it to finish (bounded). `full` also runs
 /// gpupdate, which is slow; used at enable/disable, not for approvals.
-pub fn sync(full: bool, log: Log) {
+/// Makes the PnP service pick up the policy now: runs Windows' own "Device Install Group
+/// Policy" task and waits for it to finish. (A full `gpupdate /force` is not needed for the
+/// device-install restrictions and cost ~8 s per change; the self-test proves the task alone
+/// applies them.)
+pub fn sync(log: Log) {
     let started = run_hidden("schtasks.exe", &["/run", "/tn", SYNC_TASK]).is_some();
     log(&format!("policy sync task: {}", if started { "started" } else { "FAILED to start" }));
     let t0 = crate::win::tick_ms();
-    std::thread::sleep(std::time::Duration::from_millis(400));
+    std::thread::sleep(std::time::Duration::from_millis(150));
     while crate::win::tick_ms() - t0 < 30_000 {
         let running = run_hidden("schtasks.exe", &["/query", "/tn", SYNC_TASK, "/fo", "csv", "/nh"]).map(|o| o.contains("\"Running\"")).unwrap_or(false);
         if !running {
             break;
         }
-        std::thread::sleep(std::time::Duration::from_millis(300));
-    }
-    if full {
-        let ok = run_hidden("gpupdate.exe", &["/target:computer", "/force"]).is_some();
-        log(&format!("gpupdate: {}", if ok { "ok" } else { "failed (continuing)" }));
+        std::thread::sleep(std::time::Duration::from_millis(100));
     }
 }
+
 
 // ------------------------------------------------------------------ write / restore
 
@@ -345,7 +346,7 @@ pub fn restore_verified(log: Log) -> Result<(), String> {
         }
         log("restored the device-install policy that existed before (verified)");
     }
-    sync(true, log);
+    sync(log);
     reg::delete_tree(ONCE_KEY);
     reg::delete_tree(BACKUP_KEY);
     reg::delete_tree(GATE_KEY); // last: absence = Off
@@ -417,7 +418,7 @@ pub fn enable(o: &EnableOptions, log: Log) -> Result<String, String> {
             }
         }
         log(&format!("forgot {forgot} remembered USB devices (they are checked again next time they are plugged in)"));
-        sync(true, log);
+        sync(log);
         super::selftest::run(log)
     })();
     match result {
@@ -569,7 +570,7 @@ pub fn approve(instance: &str, mode: Mode, persist: bool, log: Log) -> Result<Ve
             log(&format!("{e}; rolling the approval back"));
             let _ = remove_allows(&added);
             uninstall_nodes(&added);
-            sync(false, log);
+            sync(log);
             return Err(format!("{e}, so nothing was allowed"));
         }
         log("every disk on the device verified read-only");
@@ -627,7 +628,7 @@ fn approve_inner(instance: &str, mode: Mode, log: Log) -> Result<Approved, Strin
             }
             log(&format!("round {round}: allowed {id}"));
         }
-        sync(false, log);
+        sync(log);
         for (dn, _) in &todo {
             unsafe { CM_Reenumerate_DevNode(*dn, CM_REENUMERATE_SYNCHRONOUS | CM_REENUMERATE_RETRY_INSTALLATION) };
         }
@@ -663,7 +664,7 @@ fn approve_inner(instance: &str, mode: Mode, log: Log) -> Result<Approved, Strin
             log(&format!("{e}; rolling the approval back"));
             let _ = remove_allows(&added);
             uninstall_nodes(&added);
-            sync(false, log);
+            sync(log);
             return Err(format!("{e}, so nothing was allowed"));
         }
     }
@@ -688,7 +689,7 @@ pub fn revoke_once(root: &str, log: Log) {
     }
     k.delete_value(root);
     k.flush();
-    sync(false, log);
+    sync(log);
 }
 
 fn uninstall_nodes(ids: &[String]) {

@@ -199,7 +199,7 @@ pub fn run_probes(full: bool, log: Log) -> Result<String, String> {
         allow: if full { vec![swd_instance(&layered_name), swd_instance(&lrem_name)] } else { vec![swd_instance(&layered_name)] },
     };
     add_entries(&entries)?;
-    sync(false, log);
+    sync(log);
     let result = (|| {
         let control = create_named(CONTROL_ID, None, &format!("GateControl{t}"), false)?;
         let took = installed_within(&control.instance, 20_000).ok_or("INCONCLUSIVE: the control device got no driver, so the test proves nothing")?;
@@ -228,8 +228,9 @@ pub fn run_probes(full: bool, log: Log) -> Result<String, String> {
         }
         Ok("Windows enforces the gate on this machine".to_string())
     })();
+    // No second sync: the policy Windows cached still holds the probe entries, which only
+    // name throwaway IDs; the next sync drops them. Saves ~2.5 s on every enable.
     remove_entries(&entries);
-    sync(false, log);
     result
 }
 
@@ -278,7 +279,7 @@ pub fn standalone(log: Log) -> Result<String, String> {
         }
     }
     reg::delete_tree(TEST_BACKUP);
-    sync(false, log);
+    sync(log);
     result
 }
 
