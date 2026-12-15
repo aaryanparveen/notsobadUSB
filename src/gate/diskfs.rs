@@ -6,7 +6,8 @@
 //! `unsafe`, every index is checked, every loop is bounded, cluster chains and directory trees
 //! are checked for cycles, and every byte read from the device counts against
 //! [`Limits::max_read_bytes`]. Nothing here fails hard: problems become [`Found::Note`]s and the
-//! scan carries on where it can. File contents are never read, only metadata.
+//! scan carries on where it can. [`scan`] reads metadata only; [`extract`] walks the same way
+//! and also streams the contents of the files the caller asks for.
 //!
 //! Covered: MBR (primary + extended/logical chain), protective MBR + GPT (backup header as a
 //! fallback), superfloppy (file system at LBA 0); FAT12/16/32, exFAT and NTFS.
@@ -75,7 +76,8 @@ pub struct Volume {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Entry {
     pub volume: usize,
-    /// `\dir\file.txt`; orphaned NTFS records appear under `\<orphaned>\`.
+    /// `\dir\file.txt`. NTFS names without a reachable parent directory appear under
+    /// `\<orphaned>\`, names hanging off a metafile under `\<metafile-N>\`.
     pub path: String,
     pub dir: bool,
     pub size: u64,
@@ -83,7 +85,8 @@ pub struct Entry {
     pub system: bool,
     /// "YYYY-MM-DD HH:MM": local time on FAT/exFAT, UTC on NTFS.
     pub modified: Option<String>,
-    /// See [`flags_for`].
+    /// See [`flags_for`]; the walkers may add [`FLAG_FAT_AMBIGUOUS`],
+    /// [`FLAG_HIDDEN_IN_METAFILE`] and [`FLAG_INDEX_ONLY`].
     pub flags: Vec<&'static str>,
 }
 
@@ -91,11 +94,111 @@ pub struct Entry {
 pub enum Found {
     Volume(Volume),
     Entry(Entry),
+    /// A remark for humans. Notes that mean the listing is incomplete start with
+    /// [`INCOMPLETE`]. At most 256 notes per scan.
     Note(String),
+    /// The listing is incomplete, for this reason: one of the [`reason`] strings. Sent once per
+    /// distinct reason per scan and never capped; it comes in stream order (after the `Volume`
+    /// it concerns, or before any volume for device and partition-table reasons), always next
+    /// to an "incomplete: " note with the details.
+    Incomplete(String),
 }
+
+/// The reasons carried by [`Found::Incomplete`].
+pub mod reason {
+    /// Block size outside 256..=65536 or no blocks: nothing was read.
+    pub const UNSUPPORTED_DEVICE: &str = "unsupported device geometry";
+    /// A read failed and what it held is missing.
+    pub const READ_ERROR: &str = "read error";
+    /// 32 reads failed; the device was given up.
+    pub const DEVICE_GAVE_UP: &str = "too many read errors";
+    /// `Limits::max_read_bytes` was spent.
+    pub const READ_BUDGET: &str = "read budget exhausted";
+    /// `Limits::max_entries` was reached.
+    pub const ENTRY_LIMIT: &str = "entry limit reached";
+    /// A directory deeper than `Limits::max_depth` was not listed.
+    pub const DEPTH_LIMIT: &str = "depth limit reached";
+    /// More than 256 notes: later notes were dropped (Incomplete events never are).
+    pub const NOTES_SUPPRESSED: &str = "notes suppressed";
+    /// The partition table could not be fully read or recognised.
+    pub const PARTITION_TABLE: &str = "partition table not fully readable";
+    /// A partition was skipped or clamped to the device.
+    pub const PARTITION_SKIPPED: &str = "partition skipped or clamped";
+    /// Neither GPT header was usable.
+    pub const GPT_UNUSABLE: &str = "GPT headers unusable";
+    /// A partition holds something other than FAT, exFAT or NTFS (and is not blank).
+    pub const UNKNOWN_FS: &str = "file system not recognised";
+    /// Boot sector or core structures of a FAT/exFAT/NTFS volume were rejected.
+    pub const FS_REJECTED: &str = "file system structures rejected";
+    /// FAT12/FAT16 cluster count where readers disagree; the volume was listed both ways.
+    pub const AMBIGUOUS_FAT: &str = "ambiguous FAT width";
+    /// A directory was larger than the size cap and was truncated.
+    pub const DIR_SIZE_CAP: &str = "directory size cap";
+    /// A FAT/exFAT cluster chain looped.
+    pub const CHAIN_LOOP: &str = "cluster chain loop";
+    /// A directory pointed back at one already listed.
+    pub const DIR_CYCLE: &str = "directory cycle";
+    /// A cluster chain ended early (outside the volume, free or bad cluster, short FAT).
+    pub const BROKEN_CHAIN: &str = "broken cluster chain";
+    /// Malformed directory entries or entry sets were skipped.
+    pub const BAD_ENTRIES: &str = "malformed directory entries skipped";
+    /// The NTFS record scan stopped at its cap before the end of the $MFT.
+    pub const MFT_SCAN_CAP: &str = "NTFS record scan cap";
+    /// NTFS records or names were skipped (failed fixups, parent loops, too deep, name cap).
+    pub const RECORDS_SKIPPED: &str = "NTFS records skipped";
+    /// extract(): a file was longer than `ExtractLimits::max_file_bytes` and was cut there.
+    pub const FILE_CUT: &str = "file cut at the size limit";
+    /// extract(): `max_files` or `max_total_bytes` was reached; later files were not streamed.
+    pub const EXTRACT_LIMIT: &str = "extraction limit reached";
+    /// extract(): a file's data could not be streamed (compressed or encrypted NTFS data, data
+    /// in an extension record, unusable record or runlist).
+    pub const EXTRACT_SKIPPED: &str = "file data not extracted";
+    /// The NTFS root directory index could not be fully cross-checked.
+    pub const ROOT_INDEX: &str = "NTFS root index not fully checked";
+}
+
+/// Prefix of every [`Found::Note`] that means the listing is incomplete.
+pub const INCOMPLETE: &str = "incomplete: ";
+
+/// Flag on every entry of a FAT volume whose cluster count sits near the FAT12/FAT16 cut-off,
+/// where readers disagree on the FAT width (the spec says FAT12 below 4085 clusters, Windows'
+/// fastfat below 4087); such a volume is listed with both widths.
+pub const FLAG_FAT_AMBIGUOUS: &str = "fat-ambiguous";
+/// Flag on NTFS names whose parent reference leads into a metafile other than the root
+/// (listed under `\<metafile-N>\`).
+pub const FLAG_HIDDEN_IN_METAFILE: &str = "hidden-in-metafile";
+/// Flag on names in the NTFS root directory index ($I30) that no MFT record places in the root.
+pub const FLAG_INDEX_ONLY: &str = "index-only";
 
 /// Largest single `Blocks::read` request, in bytes (at least one block).
 pub const READ_CHUNK_BYTES: u64 = 64 * 1024;
+
+/// Largest chunk [`extract`] hands to its sink.
+pub const EXTRACT_CHUNK: usize = 1 << 20;
+
+/// Bounds for [`extract`] on top of [`Limits`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ExtractLimits {
+    /// Most bytes streamed per file; longer files are cut there (reported).
+    pub max_file_bytes: u64,
+    /// Most bytes streamed in total; extraction stops there (reported).
+    pub max_total_bytes: u64,
+    /// Most files streamed; extraction stops there (reported).
+    pub max_files: usize,
+    /// Device reads allowed for file data, added to `Limits::max_read_bytes` (one shared budget).
+    pub max_read_bytes: u64,
+}
+
+impl Default for ExtractLimits {
+    fn default() -> Self {
+        ExtractLimits {
+            max_file_bytes: 64 << 20,
+            max_total_bytes: 512 << 20,
+            max_files: 2000,
+            max_read_bytes: 640 << 20,
+        }
+    }
+}
 
 const PAGE_BYTES: u64 = 4096;
 const CACHE_BYTES: u64 = 4 << 20;
@@ -113,25 +216,80 @@ const MFT_WINDOW: u64 = 256 * 1024;
 const MAX_PARENT_FETCH: usize = 4096;
 const NTFS_ROOT: u64 = 5;
 const NTFS_FIRST_USER: u64 = 24;
+const NTFS_EXTEND: u64 = 11;
+const MAX_LINKS: usize = 64;
+const MAX_INDEX_NODES: usize = 4096;
+const MAX_INDEX_DEPTH: usize = 32;
+/// Cluster counts where FAT readers disagree on FAT12 vs FAT16 (generous around 4085..4087).
+const FAT12_BAND: std::ops::RangeInclusive<u64> = 4080..=4095;
 
 /// Walks the partition table and every file system found on `dev`, reporting through `emit`.
 /// Order: notes about the partition table, then per volume one `Found::Volume` followed by its
-/// entries and notes. Never panics and never fails hard.
+/// entries and notes. Entries come breadth-first: every directory's own entries before any of
+/// its subdirectories (NTFS: sorted by depth, then path), so the entry limit cannot hide
+/// root-level files behind a deep tree. Never panics and never fails hard.
 pub fn scan(dev: &mut dyn Blocks, limits: &Limits, emit: &mut dyn FnMut(Found)) {
+    run_scan(dev, limits, limits.max_read_bytes, None, emit);
+}
+
+/// Walks exactly like [`scan`] (same volumes, entries, flags and notes) and, for every
+/// non-directory entry for which `want` returns true, streams the file's contents to `sink`
+/// as `(entry, chunk, last)` with chunks of at most [`EXTRACT_CHUNK`] bytes. Every file whose
+/// streaming starts gets exactly one call with `last == true` (an empty file gets one empty
+/// chunk). FAT/exFAT data comes from the cluster chain (exFAT NoFatChain runs are contiguous;
+/// bytes past ValidDataLength are zeros); NTFS data from the unnamed $DATA, resident or by
+/// runlist (sparse runs and bytes past the initialized size are zeros). A chain is never
+/// followed past the file size and is loop-checked. A file cut short (size cap, broken or
+/// looping chain, read error) still ends with `last == true`, and a `Found::Incomplete` plus an
+/// "incomplete: " note naming it are emitted; files not started (compressed or encrypted NTFS
+/// data, data in extension records, extraction limits) get the same report and no sink call.
+/// In a volume with an ambiguous FAT width a file can be streamed once per reading.
+/// Device reads share one budget: `limits.max_read_bytes + x.max_read_bytes`.
+pub fn extract(
+    dev: &mut dyn Blocks,
+    limits: &Limits,
+    x: &ExtractLimits,
+    want: &mut dyn FnMut(&Entry) -> bool,
+    sink: &mut dyn FnMut(&Entry, &[u8], bool),
+    emit: &mut dyn FnMut(Found),
+) {
+    let ex = Extractor {
+        limits: *x,
+        want,
+        sink,
+        files: 0,
+        total: 0,
+        stopped: false,
+    };
+    let budget = limits.max_read_bytes.saturating_add(x.max_read_bytes);
+    run_scan(dev, limits, budget, Some(ex), emit);
+}
+
+fn run_scan<'a>(
+    dev: &'a mut dyn Blocks,
+    limits: &Limits,
+    budget: u64,
+    ex: Option<Extractor<'a>>,
+    emit: &mut dyn FnMut(Found),
+) {
     let bs = u64::from(dev.block_size());
     if !(256..=65536).contains(&bs) {
+        emit(Found::Incomplete(reason::UNSUPPORTED_DEVICE.into()));
         emit(Found::Note(format!(
-            "unsupported block size {bs}; nothing read"
+            "{INCOMPLETE}unsupported block size {bs}; nothing read"
         )));
         return;
     }
     let total = dev.blocks();
     if total == 0 {
-        emit(Found::Note("device reports no blocks; nothing read".into()));
+        emit(Found::Incomplete(reason::UNSUPPORTED_DEVICE.into()));
+        emit(Found::Note(format!(
+            "{INCOMPLETE}device reports no blocks; nothing read"
+        )));
         return;
     }
     let mut ctx = Ctx {
-        disk: Disk::new(dev, bs, total, limits.max_read_bytes),
+        disk: Disk::new(dev, bs, total, budget),
         max_entries: limits.max_entries,
         max_depth: limits.max_depth.clamp(1, HARD_MAX_DEPTH),
         entries: 0,
@@ -139,6 +297,10 @@ pub fn scan(dev: &mut dyn Blocks, limits: &Limits, emit: &mut dyn FnMut(Found)) 
         last_note: String::new(),
         out: Vec::new(),
         vol: 0,
+        gaps: HashSet::new(),
+        dedupe: None,
+        extra_flag: None,
+        ex,
     };
     let parts = partitions(&mut ctx);
     ctx.flush(emit);
@@ -163,12 +325,15 @@ pub fn scan(dev: &mut dyn Blocks, limits: &Limits, emit: &mut dyn FnMut(Found)) 
     }
     if ctx.disk.exhausted {
         let msg = format!(
-            "read budget of {} bytes exhausted; the scan is incomplete",
+            "read budget of {} bytes exhausted; the scan stopped there",
             ctx.disk.budget
         );
-        ctx.note(msg);
+        ctx.gap(reason::READ_BUDGET, msg);
     } else if ctx.disk.errors >= MAX_READ_ERRORS {
-        ctx.note("too many read errors; the scan is incomplete");
+        ctx.gap(
+            reason::DEVICE_GAVE_UP,
+            format!("{MAX_READ_ERRORS} read errors; the device was given up"),
+        );
     }
     ctx.flush(emit);
 }
@@ -626,6 +791,45 @@ struct Ctx<'a> {
     last_note: String,
     out: Vec<Found>,
     vol: usize,
+    /// Reasons already sent as Found::Incomplete (each goes out once per scan).
+    gaps: HashSet<&'static str>,
+    /// While set, entries whose (path, size, dir) was already emitted are dropped.
+    dedupe: Option<HashSet<(String, u64, bool)>>,
+    /// While set, added to every entry's flags.
+    extra_flag: Option<&'static str>,
+    /// extract(): the caller's filter and sink, and what has been streamed.
+    ex: Option<Extractor<'a>>,
+}
+
+struct Extractor<'a> {
+    limits: ExtractLimits,
+    want: &'a mut dyn FnMut(&Entry) -> bool,
+    sink: &'a mut dyn FnMut(&Entry, &[u8], bool),
+    files: usize,
+    total: u64,
+    stopped: bool,
+}
+
+/// Where a file's data lives.
+#[derive(Clone, Copy)]
+enum FileData<'c> {
+    Clusters(Span<'c>),
+    /// The unnamed $DATA of an MFT record.
+    Mft {
+        vol: &'c NtfsVol,
+        rec: u64,
+    },
+}
+
+/// FAT/exFAT file data: `len` bytes from cluster `first` (chained, or contiguous for exFAT
+/// NoFatChain), of which the first `valid` are real (exFAT ValidDataLength).
+#[derive(Clone, Copy)]
+struct Span<'c> {
+    cl: &'c Clus,
+    first: u32,
+    len: u64,
+    valid: u64,
+    contiguous: bool,
 }
 
 impl Ctx<'_> {
@@ -637,8 +841,9 @@ impl Ctx<'_> {
         if self.notes >= MAX_NOTES {
             if self.notes == MAX_NOTES {
                 self.notes += 1;
+                self.incomplete(reason::NOTES_SUPPRESSED);
                 self.out.push(Found::Note(format!(
-                    "more than {MAX_NOTES} notes; the rest are suppressed"
+                    "{INCOMPLETE}more than {MAX_NOTES} notes; the rest are suppressed"
                 )));
             }
             return;
@@ -646,6 +851,31 @@ impl Ctx<'_> {
         self.notes += 1;
         self.last_note.clone_from(&msg);
         self.out.push(Found::Note(msg));
+    }
+
+    /// Sends `reason` as a Found::Incomplete, once per scan; not subject to the note cap.
+    fn incomplete(&mut self, reason: &'static str) {
+        if self.gaps.insert(reason) {
+            self.out.push(Found::Incomplete(reason.to_string()));
+        }
+    }
+
+    /// Something was skipped or cut short: a Found::Incomplete plus an "incomplete: " note.
+    fn gap(&mut self, reason: &'static str, detail: impl Into<String>) {
+        self.incomplete(reason);
+        self.note(format!("{INCOMPLETE}{}", detail.into()));
+    }
+
+    /// A read failed: the reason tells the budget, a dead device and a single error apart.
+    fn gap_read(&mut self, detail: impl Into<String>) {
+        let r = if self.disk.exhausted {
+            reason::READ_BUDGET
+        } else if self.disk.errors >= MAX_READ_ERRORS {
+            reason::DEVICE_GAVE_UP
+        } else {
+            reason::READ_ERROR
+        };
+        self.gap(r, detail);
     }
 
     fn full(&self) -> bool {
@@ -661,18 +891,38 @@ impl Ctx<'_> {
         self.full() || self.disk.dead()
     }
 
-    fn push(&mut self, e: Entry) {
+    /// Emits `e`; under extract(), also streams its data if the caller wants it.
+    fn push_file(&mut self, mut e: Entry, data: Option<FileData<'_>>) {
         if self.full() {
             return;
         }
-        self.entries += 1;
-        self.out.push(Found::Entry(e));
-        if self.full() {
-            let msg = format!(
-                "entry limit of {} reached; the listing is truncated",
-                self.max_entries
-            );
-            self.note(msg);
+        if let Some(f) = self.extra_flag {
+            if !e.flags.contains(&f) {
+                e.flags.push(f);
+            }
+        }
+        let dup = match &mut self.dedupe {
+            Some(seen) => !seen.insert((e.path.clone(), e.size, e.dir)),
+            None => false,
+        };
+        // A duplicate from the second reading of an ambiguous FAT may still hold other data.
+        let job = match data {
+            Some(d) if self.ex.is_some() && !e.dir => Some((e.clone(), d)),
+            _ => None,
+        };
+        if !dup {
+            self.entries += 1;
+            self.out.push(Found::Entry(e));
+            if self.full() {
+                let msg = format!(
+                    "entry limit of {} reached; the listing is truncated",
+                    self.max_entries
+                );
+                self.gap(reason::ENTRY_LIMIT, msg);
+            }
+        }
+        if let Some((entry, d)) = job {
+            extract_file(self, &entry, d);
         }
     }
 
@@ -722,7 +972,7 @@ fn partitions(ctx: &mut Ctx) -> Vec<Part> {
     let s0 = match ctx.disk.read_at(0, 512) {
         Ok(v) => v,
         Err(e) => {
-            ctx.note(format!("cannot read LBA 0: {e}"));
+            ctx.gap_read(format!("cannot read LBA 0: {e}"));
             return Vec::new();
         }
     };
@@ -747,12 +997,22 @@ fn partitions(ctx: &mut Ctx) -> Vec<Part> {
         if let Some(parts) = gpt(ctx) {
             return parts;
         }
-        ctx.note("GPT unusable; falling back to the MBR partition entries");
+        ctx.gap(
+            reason::GPT_UNUSABLE,
+            "GPT unusable; falling back to the MBR partition entries",
+        );
     }
     if sig {
         return mbr(ctx, &s0);
     }
-    ctx.note("no boot signature at LBA 0: no partition table or file system found");
+    if s0.iter().all(|&b| b == 0) {
+        ctx.note("LBA 0 is blank: no partition table or file system");
+    } else {
+        ctx.gap(
+            reason::PARTITION_TABLE,
+            "no partition table or file system recognised at LBA 0",
+        );
+    }
     Vec::new()
 }
 
@@ -767,34 +1027,38 @@ fn add_part(
 ) {
     let total = ctx.disk.total;
     if parts.len() >= MAX_PARTS {
-        ctx.note(format!(
-            "more than {MAX_PARTS} partitions; the rest are ignored"
-        ));
+        ctx.gap(
+            reason::PARTITION_SKIPPED,
+            format!("more than {MAX_PARTS} partitions; the rest are ignored"),
+        );
         return;
     }
     if len == 0 {
-        ctx.note(format!(
-            "{scheme} partition at LBA {start} has zero length; skipped"
-        ));
+        ctx.gap(
+            reason::PARTITION_SKIPPED,
+            format!("{scheme} partition at LBA {start} has zero length; skipped"),
+        );
         return;
     }
     if start == 0 || start >= total {
-        ctx.note(format!(
+        ctx.gap(reason::PARTITION_SKIPPED, format!(
             "{scheme} partition at LBA {start} lies outside the device ({total} blocks); skipped"
         ));
         return;
     }
     if parts.iter().any(|p| p.start == start) {
-        ctx.note(format!(
-            "{scheme} partition at LBA {start} duplicates an earlier one; skipped"
-        ));
+        ctx.gap(
+            reason::PARTITION_SKIPPED,
+            format!("{scheme} partition at LBA {start} duplicates an earlier one; skipped"),
+        );
         return;
     }
     let max = total - start;
     let len = if len > max {
-        ctx.note(format!(
-            "{scheme} partition at LBA {start} runs past the end of the device; clamped"
-        ));
+        ctx.gap(
+            reason::PARTITION_SKIPPED,
+            format!("{scheme} partition at LBA {start} runs past the end of the device; clamped"),
+        );
         max
     } else {
         len
@@ -896,15 +1160,17 @@ fn walk_ebr(ctx: &mut Ctx, ext_start: u64, parts: &mut Vec<Part>) {
     let mut ebr = ext_start;
     for _ in 0..MAX_LOGICAL {
         if ebr == 0 || ebr >= ctx.disk.total {
-            ctx.note(format!(
-                "extended partition entry points outside the device (LBA {ebr})"
-            ));
+            ctx.gap(
+                reason::PARTITION_SKIPPED,
+                format!("extended partition entry points outside the device (LBA {ebr})"),
+            );
             return;
         }
         if !seen.insert(ebr) {
-            ctx.note(format!(
-                "extended partition chain loops back to LBA {ebr}; stopped"
-            ));
+            ctx.gap(
+                reason::PARTITION_TABLE,
+                format!("extended partition chain loops back to LBA {ebr}; stopped"),
+            );
             return;
         }
         let Some(off) = ebr.checked_mul(ctx.disk.bs) else {
@@ -913,14 +1179,15 @@ fn walk_ebr(ctx: &mut Ctx, ext_start: u64, parts: &mut Vec<Part>) {
         let s = match ctx.disk.read_at(off, 512) {
             Ok(s) => s,
             Err(e) => {
-                ctx.note(format!("cannot read the EBR at LBA {ebr}: {e}"));
+                ctx.gap_read(format!("cannot read the EBR at LBA {ebr}: {e}"));
                 return;
             }
         };
         if !has_sig(&s) {
-            ctx.note(format!(
-                "EBR at LBA {ebr} has no boot signature; chain stopped"
-            ));
+            ctx.gap(
+                reason::PARTITION_TABLE,
+                format!("EBR at LBA {ebr} has no boot signature; chain stopped"),
+            );
             return;
         }
         let l = mbr_entry(&s, 0);
@@ -935,7 +1202,10 @@ fn walk_ebr(ctx: &mut Ctx, ext_start: u64, parts: &mut Vec<Part>) {
                     format!("{} (logical)", mbr_type_name(l.ty)),
                     None,
                 ),
-                None => ctx.note("logical partition start overflows"),
+                None => ctx.gap(
+                    reason::PARTITION_SKIPPED,
+                    "logical partition start overflows",
+                ),
             }
         }
         let n = mbr_entry(&s, 1);
@@ -947,9 +1217,10 @@ fn walk_ebr(ctx: &mut Ctx, ext_start: u64, parts: &mut Vec<Part>) {
             None => return,
         }
     }
-    ctx.note(format!(
-        "more than {MAX_LOGICAL} logical partitions; the rest are ignored"
-    ));
+    ctx.gap(
+        reason::PARTITION_SKIPPED,
+        format!("more than {MAX_LOGICAL} logical partitions; the rest are ignored"),
+    );
 }
 
 const GPT_TYPES: &[(&str, &str)] = &[
@@ -1066,9 +1337,10 @@ fn gpt(ctx: &mut Ctx) -> Option<Vec<Part>> {
     };
     let mut count = hdr.count;
     if count > MAX_GPT_ENTRIES {
-        ctx.note(format!(
-            "GPT claims {count} partition entries; reading the first {MAX_GPT_ENTRIES}"
-        ));
+        ctx.gap(
+            reason::PARTITION_SKIPPED,
+            format!("GPT claims {count} partition entries; reading the first {MAX_GPT_ENTRIES}"),
+        );
         count = MAX_GPT_ENTRIES;
     }
     let esize = u64::from(hdr.esize);
@@ -1080,7 +1352,7 @@ fn gpt(ctx: &mut Ctx) -> Option<Vec<Part>> {
     let raw = match raw {
         Ok(r) => r,
         Err(e) => {
-            ctx.note(format!("cannot read the GPT partition entries: {e}"));
+            ctx.gap_read(format!("cannot read the GPT partition entries: {e}"));
             return Some(Vec::new());
         }
     };
@@ -1096,9 +1368,10 @@ fn gpt(ctx: &mut Ctx) -> Option<Vec<Part>> {
         let first = u64_at(e, 32);
         let last = u64_at(e, 40);
         if last < first {
-            ctx.note(format!(
-                "GPT entry ends (LBA {last}) before it starts (LBA {first}); skipped"
-            ));
+            ctx.gap(
+                reason::PARTITION_SKIPPED,
+                format!("GPT entry ends (LBA {last}) before it starts (LBA {first}); skipped"),
+            );
             continue;
         }
         let name = clean_name(&utf16z(slice(e, 56, 72).unwrap_or(&[])));
@@ -1153,13 +1426,13 @@ fn detect_fs(b: &[u8]) -> Option<Detected> {
 
 fn walk_volume(ctx: &mut Ctx, p: &Part) -> (&'static str, Option<String>) {
     let Some(off) = p.start.checked_mul(ctx.disk.bs) else {
-        ctx.note("partition offset overflows");
+        ctx.gap(reason::PARTITION_SKIPPED, "partition offset overflows");
         return ("unknown", None);
     };
     let b = match ctx.disk.read_at(off, 512) {
         Ok(b) => b,
         Err(e) => {
-            ctx.note(format!(
+            ctx.gap_read(format!(
                 "cannot read the boot sector at LBA {}: {e}",
                 p.start
             ));
@@ -1167,21 +1440,18 @@ fn walk_volume(ctx: &mut Ctx, p: &Part) -> (&'static str, Option<String>) {
         }
     };
     match detect_fs(&b) {
-        Some(Detected::Fat(bpb)) => {
-            let name = match bpb.width {
-                Width::F12 => "FAT12",
-                Width::F16 => "FAT16",
-                _ => "FAT32",
-            };
-            (name, walk_fat(ctx, &bpb, off))
-        }
+        Some(Detected::Fat(bpb)) => (fat_name(bpb.width), walk_fat(ctx, &bpb, off)),
         Some(Detected::ExFat) => ("exFAT", walk_exfat(ctx, &b, off)),
         Some(Detected::Ntfs) => ("NTFS", walk_ntfs(ctx, &b, off)),
+        None if b.iter().all(|&x| x == 0) => {
+            ctx.note(format!("LBA {} is blank: no file system", p.start));
+            ("unknown", None)
+        }
         None => {
-            ctx.note(format!(
-                "no FAT, exFAT or NTFS file system at LBA {}",
-                p.start
-            ));
+            ctx.gap(
+                reason::UNKNOWN_FS,
+                format!("no FAT, exFAT or NTFS file system at LBA {}", p.start),
+            );
             ("unknown", None)
         }
     }
@@ -1203,6 +1473,8 @@ enum Next {
     End,
     Bad,
     Free,
+    /// The FAT has no entry for this cluster.
+    NoEntry,
 }
 
 struct Clus {
@@ -1233,12 +1505,13 @@ impl Clus {
             Width::F16 => (c64 * 2, 2),
             Width::F32 | Width::Ex => (c64 * 4, 4),
         };
-        if eo + n > self.fat_bytes {
-            return Err(format!(
-                "cluster {c} has no FAT entry (the FAT is too small)"
-            ));
-        }
-        let at = self.fat_off.checked_add(eo).ok_or("FAT offset overflow")?;
+        let Some(at) = self
+            .fat_off
+            .checked_add(eo)
+            .filter(|_| eo + n <= self.fat_bytes)
+        else {
+            return Ok(Next::NoEntry);
+        };
         let b = disk.read_at(at, n)?;
         let v = match self.width {
             Width::F12 => {
@@ -1276,48 +1549,73 @@ fn read_chain(ctx: &mut Ctx, cl: &Clus, start: u32, max_bytes: u64, path: &str) 
     let mut c = start;
     loop {
         if !cl.valid(c) {
-            ctx.note(format!(
-                "{}: cluster chain points outside the volume (cluster {c})",
-                show(path)
-            ));
+            ctx.gap(
+                reason::BROKEN_CHAIN,
+                format!(
+                    "{}: cluster chain points outside the volume (cluster {c})",
+                    show(path)
+                ),
+            );
             break;
         }
         if !seen.insert(c) {
-            ctx.note(format!(
-                "{}: cluster chain loops back to cluster {c}; truncated",
-                show(path)
-            ));
+            ctx.gap(
+                reason::CHAIN_LOOP,
+                format!(
+                    "{}: cluster chain loops back to cluster {c}; truncated",
+                    show(path)
+                ),
+            );
             break;
         }
         chain.push(c);
         match cl.next(&mut ctx.disk, c) {
             Ok(Next::End) => break,
             Ok(Next::Free) => {
-                ctx.note(format!(
-                    "{}: cluster chain runs into a free cluster after {c}",
-                    show(path)
-                ));
+                ctx.gap(
+                    reason::BROKEN_CHAIN,
+                    format!(
+                        "{}: cluster chain runs into a free cluster after {c}",
+                        show(path)
+                    ),
+                );
                 break;
             }
             Ok(Next::Bad) => {
-                ctx.note(format!(
-                    "{}: cluster chain runs into a bad cluster after {c}",
-                    show(path)
-                ));
+                ctx.gap(
+                    reason::BROKEN_CHAIN,
+                    format!(
+                        "{}: cluster chain runs into a bad cluster after {c}",
+                        show(path)
+                    ),
+                );
                 break;
             }
             Ok(Next::Cluster(n)) => {
                 if chain.len() as u64 >= max_clusters {
-                    ctx.note(format!(
-                        "{}: directory larger than {max_bytes} bytes; truncated",
-                        show(path)
-                    ));
+                    ctx.gap(
+                        reason::DIR_SIZE_CAP,
+                        format!(
+                            "{}: directory larger than {max_bytes} bytes; truncated",
+                            show(path)
+                        ),
+                    );
                     break;
                 }
                 c = n;
             }
+            Ok(Next::NoEntry) => {
+                ctx.gap(
+                    reason::BROKEN_CHAIN,
+                    format!(
+                        "{}: cluster {c} has no FAT entry (the FAT is too small)",
+                        show(path)
+                    ),
+                );
+                break;
+            }
             Err(e) => {
-                ctx.note(format!("{}: {e}", show(path)));
+                ctx.gap_read(format!("{}: {e}", show(path)));
                 break;
             }
         }
@@ -1350,7 +1648,7 @@ fn read_clusters(ctx: &mut Ctx, cl: &Clus, chain: &[u32], max_bytes: u64, path: 
         match r {
             Ok(b) => out.extend_from_slice(&b),
             Err(e) => {
-                ctx.note(format!("{}: cannot read the directory: {e}", show(path)));
+                ctx.gap_read(format!("{}: cannot read the directory: {e}", show(path)));
                 break;
             }
         }
@@ -1366,10 +1664,13 @@ fn read_contig(ctx: &mut Ctx, cl: &Clus, first: u32, len: u64, path: &str) -> Ve
         .checked_add(n)
         .is_some_and(|e| e <= cl.clusters.saturating_add(2));
     if !cl.valid(first) || !fits {
-        ctx.note(format!(
-            "{}: contiguous directory runs outside the volume",
-            show(path)
-        ));
+        ctx.gap(
+            reason::BROKEN_CHAIN,
+            format!(
+                "{}: contiguous directory runs outside the volume",
+                show(path)
+            ),
+        );
         return Vec::new();
     }
     let r = match cl.off(first) {
@@ -1377,7 +1678,7 @@ fn read_contig(ctx: &mut Ctx, cl: &Clus, first: u32, len: u64, path: &str) -> Ve
         None => Err("cluster offset overflows".into()),
     };
     r.unwrap_or_else(|e| {
-        ctx.note(format!("{}: cannot read the directory: {e}", show(path)));
+        ctx.gap_read(format!("{}: cannot read the directory: {e}", show(path)));
         Vec::new()
     })
 }
@@ -1387,15 +1688,30 @@ fn read_contig(ctx: &mut Ctx, cl: &Clus, first: u32, len: u64, path: &str) -> Ve
 
 struct FatBpb {
     width: Width,
+    /// The other width, also read when the cluster count is near the FAT12/FAT16 cut-off.
+    alt: Option<Width>,
     bps: u64,
     spc: u64,
     rsvd: u64,
     nfats: u64,
     root_entries: u64,
     fat_sz: u64,
-    clusters: u64,
+    /// Cluster count from the geometry, before any clamping.
+    raw_clusters: u64,
     root_cluster: u32,
     label: Option<String>,
+}
+
+/// Clusters usable when the FAT is read with width `w`: no more than the FAT holds or the width
+/// can address (the highest cluster number stays below the "bad cluster" value).
+fn fat_clusters(raw: u64, fat_sz: u64, bps: u64, w: Width) -> u64 {
+    let (bits, max) = match w {
+        Width::F12 => (12, 0xFF5),
+        Width::F16 => (16, 0xFFF5),
+        _ => (32, 0x0FFF_FFF5),
+    };
+    raw.min((fat_sz * bps * 8 / bits).saturating_sub(2))
+        .min(max)
 }
 
 impl FatBpb {
@@ -1439,24 +1755,23 @@ impl FatBpb {
         if meta >= total {
             return None;
         }
-        let clusters = (total - meta) / spc;
+        let raw = (total - meta) / spc;
+        // FAT32 is chosen by the BPB layout (sectors-per-FAT16 == 0), as Windows and Linux do.
+        // FAT12 vs FAT16 goes by cluster count, and readers disagree near the cut-off (the spec
+        // says FAT12 below 4085, fastfat below 4087): there both widths are read.
         let width = if fat32 {
             Width::F32
-        } else if clusters < 4085 {
+        } else if raw < 4085 {
             Width::F12
         } else {
             Width::F16
         };
-        // Never trust a cluster count the FAT cannot describe.
-        let (bits, max) = match width {
-            Width::F12 => (12, 0xFF4),
-            Width::F16 => (16, 0xFFF4),
-            _ => (32, 0x0FFF_FFF4),
+        let alt = match width {
+            Width::F12 if FAT12_BAND.contains(&raw) => Some(Width::F16),
+            Width::F16 if FAT12_BAND.contains(&raw) => Some(Width::F12),
+            _ => None,
         };
-        let clusters = clusters
-            .min((fat_sz * bps * 8 / bits).saturating_sub(2))
-            .min(max);
-        if clusters == 0 {
+        if fat_clusters(raw, fat_sz, bps, width) == 0 {
             return None;
         }
         let lo = if fat32 { 64 } else { 38 };
@@ -1470,13 +1785,14 @@ impl FatBpb {
         };
         Some(FatBpb {
             width,
+            alt,
             bps,
             spc,
             rsvd,
             nfats,
             root_entries,
             fat_sz,
-            clusters,
+            raw_clusters: raw,
             root_cluster: if fat32 { u32_at(b, 44) } else { 0 },
             label,
         })
@@ -1490,7 +1806,7 @@ struct FatVol {
 }
 
 impl FatVol {
-    fn new(b: &FatBpb, vol_off: u64) -> Option<FatVol> {
+    fn new(b: &FatBpb, vol_off: u64, width: Width) -> Option<FatVol> {
         let fat_off = vol_off.checked_add(b.rsvd.checked_mul(b.bps)?)?;
         let fat_bytes = b.fat_sz.checked_mul(b.bps)?;
         let root_off = fat_off.checked_add(fat_bytes.checked_mul(b.nfats)?)?;
@@ -1498,17 +1814,28 @@ impl FatVol {
         let data_off = root_off.checked_add(root_bytes.div_ceil(b.bps).checked_mul(b.bps)?)?;
         Some(FatVol {
             cl: Clus {
-                width: b.width,
+                width,
                 fat_off,
                 fat_bytes,
                 cluster_bytes: b.bps.checked_mul(b.spc)?,
                 data_off,
-                clusters: b.clusters,
+                clusters: fat_clusters(b.raw_clusters, b.fat_sz, b.bps, width),
             },
             root_off,
             root_bytes,
         })
     }
+}
+
+/// A directory waiting to be listed (the FAT and exFAT walks are breadth-first, so every
+/// directory's own entries are emitted before any of its subdirectories is read).
+struct PendingDir {
+    first: u32,
+    /// exFAT only: directory size and the NoFatChain flag.
+    len: u64,
+    nofat: bool,
+    path: String,
+    depth: usize,
 }
 
 struct FatDirEnt {
@@ -1668,12 +1995,58 @@ fn parse_fat_dir(data: &[u8], fat32: bool, cap: usize) -> FatDir {
     d
 }
 
+fn fat_name(w: Width) -> &'static str {
+    match w {
+        Width::F12 => "FAT12",
+        Width::F16 => "FAT16",
+        Width::F32 => "FAT32",
+        Width::Ex => "exFAT",
+    }
+}
+
 fn walk_fat(ctx: &mut Ctx, bpb: &FatBpb, vol_off: u64) -> Option<String> {
-    let Some(fv) = FatVol::new(bpb, vol_off) else {
-        ctx.note("FAT geometry overflows; volume not listed");
+    let raw = bpb.raw_clusters;
+    if let Some(alt) = bpb.alt {
+        // Readers disagree on the width here, and the two readings can follow different
+        // cluster chains: list both, so neither reading can hide a directory from us.
+        ctx.gap(
+            reason::AMBIGUOUS_FAT,
+            format!(
+                "ambiguous FAT width ({raw} clusters): listed as {} and {}",
+                fat_name(bpb.width),
+                fat_name(alt)
+            ),
+        );
+        ctx.extra_flag = Some(FLAG_FAT_AMBIGUOUS);
+        ctx.dedupe = Some(HashSet::new());
+        let a = walk_fat_as(ctx, bpb, vol_off, bpb.width);
+        let b = walk_fat_as(ctx, bpb, vol_off, alt);
+        ctx.extra_flag = None;
+        ctx.dedupe = None;
+        return a.or(b);
+    }
+    match bpb.width {
+        Width::F32 if raw < 65525 => ctx.note(format!(
+            "FAT32 layout with only {raw} clusters (the spec would call that FAT16); read as FAT32 because sectors-per-FAT16 is 0, as Windows and Linux do"
+        )),
+        Width::F16 if raw >= 65525 => ctx.note(format!(
+            "FAT16 layout with {raw} clusters (the spec would call that FAT32); read as FAT16 because sectors-per-FAT16 is set"
+        )),
+        _ => {}
+    }
+    walk_fat_as(ctx, bpb, vol_off, bpb.width)
+}
+
+/// Lists the volume reading the FAT with `width`, breadth-first.
+fn walk_fat_as(ctx: &mut Ctx, bpb: &FatBpb, vol_off: u64, width: Width) -> Option<String> {
+    let Some(fv) = FatVol::new(bpb, vol_off, width) else {
+        ctx.gap(
+            reason::FS_REJECTED,
+            "FAT geometry overflows; volume not listed",
+        );
         return bpb.label.clone();
     };
-    let fat32 = bpb.width == Width::F32;
+    let fat32 = width == Width::F32;
     let mut visited = HashSet::new();
     let root = if fat32 {
         visited.insert(bpb.root_cluster);
@@ -1682,7 +2055,7 @@ fn walk_fat(ctx: &mut Ctx, bpb: &FatBpb, vol_off: u64) -> Option<String> {
         match ctx.disk.read_raw(fv.root_off, fv.root_bytes) {
             Ok(r) => r,
             Err(e) => {
-                ctx.note(format!("cannot read the root directory: {e}"));
+                ctx.gap_read(format!("cannot read the root directory: {e}"));
                 Vec::new()
             }
         }
@@ -1690,10 +2063,21 @@ fn walk_fat(ctx: &mut Ctx, bpb: &FatBpb, vol_off: u64) -> Option<String> {
     let dir = parse_fat_dir(&root, fat32, ctx.room());
     drop(root);
     let label = dir.label.clone().or_else(|| bpb.label.clone());
-    fat_list(ctx, &fv.cl, dir, "", 1, &mut visited);
+    let mut queue = VecDeque::new();
+    fat_list(ctx, &fv.cl, dir, "", 1, &mut visited, &mut queue);
+    while let Some(p) = queue.pop_front() {
+        if ctx.stop() {
+            break;
+        }
+        let data = read_chain(ctx, &fv.cl, p.first, FAT_DIR_MAX, &p.path);
+        let dir = parse_fat_dir(&data, fat32, ctx.room());
+        drop(data);
+        fat_list(ctx, &fv.cl, dir, &p.path, p.depth, &mut visited, &mut queue);
+    }
     label
 }
 
+/// Emits one directory's entries and queues its subdirectories.
 fn fat_list(
     ctx: &mut Ctx,
     cl: &Clus,
@@ -1701,13 +2085,17 @@ fn fat_list(
     path: &str,
     depth: usize,
     visited: &mut HashSet<u32>,
+    queue: &mut VecDeque<PendingDir>,
 ) {
     if dir.invalid > 0 {
-        ctx.note(format!(
-            "{}: {} malformed directory entries skipped",
-            show(path),
-            dir.invalid
-        ));
+        ctx.gap(
+            reason::BAD_ENTRIES,
+            format!(
+                "{}: {} malformed directory entries skipped",
+                show(path),
+                dir.invalid
+            ),
+        );
     }
     if dir.orphan_lfn > 0 {
         ctx.note(format!(
@@ -1733,15 +2121,25 @@ fn fat_list(
             depth,
         );
         let child = entry.path.clone();
-        ctx.push(entry);
+        let data = (!is_dir).then_some(FileData::Clusters(Span {
+            cl,
+            first: e.cluster,
+            len: u64::from(e.size),
+            valid: u64::from(e.size),
+            contiguous: false,
+        }));
+        ctx.push_file(entry, data);
         if !is_dir {
             continue;
         }
         if !cl.valid(e.cluster) {
-            ctx.note(format!(
-                "{child}: directory starts at invalid cluster {}; not listed",
-                e.cluster
-            ));
+            ctx.gap(
+                reason::BROKEN_CHAIN,
+                format!(
+                    "{child}: directory starts at invalid cluster {}; not listed",
+                    e.cluster
+                ),
+            );
             continue;
         }
         if depth >= ctx.max_depth {
@@ -1749,20 +2147,26 @@ fn fat_list(
                 "{child}: depth limit of {} reached; not listed",
                 ctx.max_depth
             );
-            ctx.note(msg);
+            ctx.gap(reason::DEPTH_LIMIT, msg);
             continue;
         }
         if !visited.insert(e.cluster) {
-            ctx.note(format!(
-                "{child}: directory loop (cluster {} is already listed); not descending",
-                e.cluster
-            ));
+            ctx.gap(
+                reason::DIR_CYCLE,
+                format!(
+                    "{child}: directory loop (cluster {} is already listed); not descending",
+                    e.cluster
+                ),
+            );
             continue;
         }
-        let data = read_chain(ctx, cl, e.cluster, FAT_DIR_MAX, &child);
-        let sub = parse_fat_dir(&data, cl.width == Width::F32, ctx.room());
-        drop(data);
-        fat_list(ctx, cl, sub, &child, depth + 1, visited);
+        queue.push_back(PendingDir {
+            first: e.cluster,
+            len: 0,
+            nofat: false,
+            path: child,
+            depth: depth + 1,
+        });
     }
 }
 
@@ -1821,6 +2225,8 @@ struct ExEnt {
     modified: u32,
     first: u32,
     len: u64,
+    /// ValidDataLength: bytes past it read as zeros.
+    valid: u64,
     nofat: bool,
 }
 
@@ -1913,6 +2319,7 @@ fn parse_exfat_dir(data: &[u8], cap: usize) -> ExDir {
                         modified: u32_at(e, 12),
                         first: u32_at(s, 20),
                         len: u64_at(s, 24),
+                        valid: u64_at(s, 8),
                         nofat: byte(s, 1) & 0x02 != 0,
                     });
                 }
@@ -1928,7 +2335,10 @@ fn walk_exfat(ctx: &mut Ctx, b: &[u8], vol_off: u64) -> Option<String> {
     let (cl, root) = match exfat_geom(b, vol_off) {
         Ok(g) => g,
         Err(e) => {
-            ctx.note(format!("exFAT boot sector rejected: {e}"));
+            ctx.gap(
+                reason::FS_REJECTED,
+                format!("exFAT boot sector rejected: {e}"),
+            );
             return None;
         }
     };
@@ -1938,10 +2348,36 @@ fn walk_exfat(ctx: &mut Ctx, b: &[u8], vol_off: u64) -> Option<String> {
     let dir = parse_exfat_dir(&data, ctx.room());
     drop(data);
     let label = dir.label.clone();
-    exfat_list(ctx, &cl, dir, "", 1, &mut visited);
+    let mut queue = VecDeque::new();
+    exfat_list(ctx, &cl, dir, "", 1, &mut visited, &mut queue);
+    while let Some(p) = queue.pop_front() {
+        if ctx.stop() {
+            break;
+        }
+        if p.len > EXFAT_DIR_MAX {
+            ctx.gap(
+                reason::DIR_SIZE_CAP,
+                format!(
+                    "{}: directory of {} bytes; only the first {EXFAT_DIR_MAX} are read",
+                    p.path, p.len
+                ),
+            );
+        }
+        let max = p.len.min(EXFAT_DIR_MAX);
+        let mut data = if p.nofat {
+            read_contig(ctx, &cl, p.first, max, &p.path)
+        } else {
+            read_chain(ctx, &cl, p.first, max, &p.path)
+        };
+        data.truncate(max as usize);
+        let dir = parse_exfat_dir(&data, ctx.room());
+        drop(data);
+        exfat_list(ctx, &cl, dir, &p.path, p.depth, &mut visited, &mut queue);
+    }
     label
 }
 
+/// Emits one directory's entries and queues its subdirectories.
 fn exfat_list(
     ctx: &mut Ctx,
     cl: &Clus,
@@ -1949,20 +2385,27 @@ fn exfat_list(
     path: &str,
     depth: usize,
     visited: &mut HashSet<u32>,
+    queue: &mut VecDeque<PendingDir>,
 ) {
     if dir.bad_sets > 0 {
-        ctx.note(format!(
-            "{}: {} malformed entry sets skipped",
-            show(path),
-            dir.bad_sets
-        ));
+        ctx.gap(
+            reason::BAD_ENTRIES,
+            format!(
+                "{}: {} malformed entry sets skipped",
+                show(path),
+                dir.bad_sets
+            ),
+        );
     }
     if dir.bad_csum > 0 {
-        ctx.note(format!(
-            "{}: {} entry sets with a bad checksum skipped (Windows ignores them too)",
-            show(path),
-            dir.bad_csum
-        ));
+        ctx.gap(
+            reason::BAD_ENTRIES,
+            format!(
+                "{}: {} entry sets with a bad checksum skipped (Linux ignores them too)",
+                show(path),
+                dir.bad_csum
+            ),
+        );
     }
     for e in dir.entries {
         if ctx.stop() {
@@ -1981,15 +2424,25 @@ fn exfat_list(
             depth,
         );
         let child = entry.path.clone();
-        ctx.push(entry);
+        let data = (!is_dir).then_some(FileData::Clusters(Span {
+            cl,
+            first: e.first,
+            len: e.len,
+            valid: e.valid.min(e.len),
+            contiguous: e.nofat,
+        }));
+        ctx.push_file(entry, data);
         if !is_dir || e.len == 0 {
             continue;
         }
         if !cl.valid(e.first) {
-            ctx.note(format!(
-                "{child}: directory starts at invalid cluster {}; not listed",
-                e.first
-            ));
+            ctx.gap(
+                reason::BROKEN_CHAIN,
+                format!(
+                    "{child}: directory starts at invalid cluster {}; not listed",
+                    e.first
+                ),
+            );
             continue;
         }
         if depth >= ctx.max_depth {
@@ -1997,26 +2450,26 @@ fn exfat_list(
                 "{child}: depth limit of {} reached; not listed",
                 ctx.max_depth
             );
-            ctx.note(msg);
+            ctx.gap(reason::DEPTH_LIMIT, msg);
             continue;
         }
         if !visited.insert(e.first) {
-            ctx.note(format!(
-                "{child}: directory loop (cluster {} is already listed); not descending",
-                e.first
-            ));
+            ctx.gap(
+                reason::DIR_CYCLE,
+                format!(
+                    "{child}: directory loop (cluster {} is already listed); not descending",
+                    e.first
+                ),
+            );
             continue;
         }
-        let max = e.len.min(EXFAT_DIR_MAX);
-        let mut data = if e.nofat {
-            read_contig(ctx, cl, e.first, max, &child)
-        } else {
-            read_chain(ctx, cl, e.first, max, &child)
-        };
-        data.truncate(max as usize);
-        let sub = parse_exfat_dir(&data, ctx.room());
-        drop(data);
-        exfat_list(ctx, cl, sub, &child, depth + 1, visited);
+        queue.push_back(PendingDir {
+            first: e.first,
+            len: e.len,
+            nofat: e.nofat,
+            path: child,
+            depth: depth + 1,
+        });
     }
 }
 
@@ -2107,6 +2560,15 @@ enum RecErr {
     Bad(&'static str),
 }
 
+/// One $FILE_NAME value (also the key of a directory index entry).
+#[derive(Debug, Clone)]
+struct FnName {
+    name: String,
+    ns: u8,
+    parent: u64,
+    parent_seq: u16,
+}
+
 /// What one MFT record says about its file.
 #[derive(Default, Debug)]
 struct MftRec {
@@ -2114,10 +2576,11 @@ struct MftRec {
     in_use: bool,
     dir: bool,
     base: u64,
-    name: Option<String>,
+    /// Every distinct (parent, name) $FILE_NAME, at most MAX_LINKS.
+    names: Vec<FnName>,
+    names_capped: bool,
+    /// Namespace rank of the $FILE_NAME the three fields below come from.
     rank: u8,
-    parent: u64,
-    parent_seq: u16,
     fn_size: u64,
     fn_attrs: u32,
     fn_mtime: u64,
@@ -2126,8 +2589,15 @@ struct MftRec {
     /// Unnamed $DATA: size, and the runlist when non-resident and starting at VCN 0.
     data_size: Option<u64>,
     data_runs: Option<Vec<u8>>,
+    /// Resident unnamed $DATA, initialized size and attribute flags (compressed, encrypted).
+    data_res: Option<Vec<u8>>,
+    data_init: u64,
+    data_flags: u16,
     attr_list: bool,
     vol_name: Option<String>,
+    /// Directory index "$I30": the $INDEX_ROOT value and the $INDEX_ALLOCATION runlist.
+    i30_root: Option<Vec<u8>>,
+    i30_alloc: Option<Vec<u8>>,
 }
 
 fn res_value(a: &[u8]) -> Option<&[u8]> {
@@ -2135,6 +2605,33 @@ fn res_value(a: &[u8]) -> Option<&[u8]> {
         return None;
     }
     slice(a, usize::from(u16_at(a, 20)), u32_at(a, 16) as usize)
+}
+
+fn attr_name(a: &[u8]) -> String {
+    let n = usize::from(byte(a, 9));
+    utf16(slice(a, usize::from(u16_at(a, 10)), n * 2).unwrap_or(&[]))
+}
+
+/// A $FILE_NAME value: parent reference at 0, name length at 64, namespace at 65, name at 66.
+fn parse_fn(v: &[u8]) -> Option<FnName> {
+    let n = usize::from(byte(v, 64));
+    let nb = slice(v, 66, n * 2)?;
+    let pr = u64_at(v, 0);
+    Some(FnName {
+        name: utf16(nb),
+        ns: byte(v, 65),
+        parent: pr & 0xFFFF_FFFF_FFFF,
+        parent_seq: (pr >> 48) as u16,
+    })
+}
+
+/// Win32 and Win32+DOS names beat POSIX, which beats DOS-only 8.3 aliases.
+fn fn_rank(ns: u8) -> u8 {
+    match ns {
+        1 | 3 => 3,
+        0 => 2,
+        _ => 1,
+    }
 }
 
 fn parse_attr(m: &mut MftRec, ty: u32, a: &[u8]) {
@@ -2149,25 +2646,27 @@ fn parse_attr(m: &mut MftRec, ty: u32, a: &[u8]) {
         0x20 => m.attr_list = true,
         0x30 => {
             let Some(v) = res_value(a) else { return };
-            let n = usize::from(byte(v, 64));
-            let Some(nb) = slice(v, 66, n * 2) else {
-                return;
-            };
-            // Win32 and Win32+DOS names beat POSIX, which beats DOS-only 8.3 names.
-            let rank = match byte(v, 65) {
-                1 | 3 => 3,
-                0 => 2,
-                _ => 1,
-            };
+            let Some(f) = parse_fn(v) else { return };
+            let rank = fn_rank(f.ns);
             if rank > m.rank {
-                let pr = u64_at(v, 0);
                 m.rank = rank;
-                m.name = Some(utf16(nb));
-                m.parent = pr & 0xFFFF_FFFF_FFFF;
-                m.parent_seq = (pr >> 48) as u16;
                 m.fn_mtime = u64_at(v, 16);
                 m.fn_size = u64_at(v, 48);
                 m.fn_attrs = u32_at(v, 56);
+            }
+            // Every name counts: hard links live in other directories under other names.
+            let known = m
+                .names
+                .iter_mut()
+                .find(|x| x.parent == f.parent && x.name == f.name);
+            if let Some(x) = known {
+                if x.ns == 2 && f.ns != 2 {
+                    x.ns = f.ns;
+                }
+            } else if m.names.len() < MAX_LINKS {
+                m.names.push(f);
+            } else {
+                m.names_capped = true;
             }
         }
         0x60 => {
@@ -2179,11 +2678,19 @@ fn parse_attr(m: &mut MftRec, ty: u32, a: &[u8]) {
             if nonres {
                 if u64_at(a, 16) == 0 {
                     m.data_size = Some(u64_at(a, 48));
+                    m.data_init = u64_at(a, 56);
+                    m.data_flags = u16_at(a, 12);
                     m.data_runs = a.get(usize::from(u16_at(a, 32))..).map(<[u8]>::to_vec);
                 }
             } else if let Some(v) = res_value(a) {
                 m.data_size = Some(v.len() as u64);
+                m.data_flags = u16_at(a, 12);
+                m.data_res = Some(v.to_vec());
             }
+        }
+        0x90 if attr_name(a) == "$I30" => m.i30_root = res_value(a).map(<[u8]>::to_vec),
+        0xA0 if nonres && u64_at(a, 16) == 0 && attr_name(a) == "$I30" => {
+            m.i30_alloc = a.get(usize::from(u16_at(a, 32))..).map(<[u8]>::to_vec);
         }
         _ => {}
     }
@@ -2318,15 +2825,22 @@ fn read_virtual(disk: &mut Disk, exts: &[Ext], vofs: u64, len: u64) -> Result<Ve
         pos += take;
     }
     if pos < end {
-        return Err(format!("bytes {pos}..{end} of the $MFT are not mapped"));
+        return Err(format!("bytes {pos}..{end} are not mapped by the runlist"));
     }
     Ok(out)
 }
 
-struct NtNode {
+struct Link {
     name: String,
     parent: u64,
     parent_seq: u16,
+}
+
+struct NtNode {
+    /// Every name of the record (hard links), best namespace first. DOS-only 8.3 aliases
+    /// appear only when the record has no other name.
+    links: Vec<Link>,
+    capped: bool,
     seq: u16,
     dir: bool,
     size: u64,
@@ -2341,15 +2855,29 @@ impl NtNode {
         if !m.in_use || m.base != 0 || no < NTFS_FIRST_USER {
             return None;
         }
-        let name = clean_name(m.name.as_deref()?);
-        if name.is_empty() {
+        let mut names: Vec<&FnName> = m.names.iter().filter(|f| f.ns != 2).collect();
+        if names.is_empty() {
+            names = m.names.iter().collect();
+        }
+        names.sort_by_key(|f| std::cmp::Reverse(fn_rank(f.ns)));
+        let mut links = Vec::new();
+        for f in names {
+            let name = clean_name(&f.name);
+            if !name.is_empty() {
+                links.push(Link {
+                    name,
+                    parent: f.parent,
+                    parent_seq: f.parent_seq,
+                });
+            }
+        }
+        if links.is_empty() {
             return None;
         }
         let attrs = m.si_attrs.unwrap_or(m.fn_attrs);
         Some(NtNode {
-            name,
-            parent: m.parent,
-            parent_seq: m.parent_seq,
+            links,
+            capped: m.names_capped,
             seq: m.seq,
             dir: m.dir,
             size: if m.dir {
@@ -2364,44 +2892,318 @@ impl NtNode {
     }
 }
 
-enum NtPath {
-    Ok(String, usize),
+#[derive(Clone)]
+enum NtFail {
     Orphan,
-    Meta,
+    /// The chain reached metafile N (not the root); the path below it.
+    Meta(u64, String),
     Deep,
 }
 
-fn ntfs_path(recs: &HashMap<u64, NtNode>, no: u64, max_depth: usize) -> NtPath {
+fn join_rev(names: &[&str]) -> String {
+    names.iter().rev().map(|n| format!("\\{n}")).collect()
+}
+
+/// Path ("" for the root) and depth of directory `dir`, as referenced with sequence number
+/// `seq`. Directories resolve through their first name only.
+fn dir_path(
+    recs: &HashMap<u64, NtNode>,
+    dir: u64,
+    seq: u16,
+    max_depth: usize,
+) -> Result<(String, usize), NtFail> {
     let mut names: Vec<&str> = Vec::new();
-    let mut cur = no;
-    for _ in 0..max_depth {
+    let (mut cur, mut seq) = (dir, seq);
+    for _ in 0..=max_depth {
+        if cur == NTFS_ROOT {
+            return Ok((join_rev(&names), names.len()));
+        }
+        if cur < NTFS_FIRST_USER {
+            return Err(NtFail::Meta(cur, join_rev(&names)));
+        }
         let Some(r) = recs.get(&cur) else {
-            return NtPath::Orphan;
+            return Err(NtFail::Orphan);
         };
-        names.push(&r.name);
-        if r.parent == NTFS_ROOT {
-            let depth = names.len();
-            let path = names.iter().rev().map(|n| format!("\\{n}")).collect();
-            return NtPath::Ok(path, depth);
+        if !r.dir || (seq != 0 && r.seq != 0 && r.seq != seq) {
+            return Err(NtFail::Orphan);
         }
-        if r.parent < NTFS_FIRST_USER {
-            return NtPath::Meta; // e.g. under $Extend
-        }
-        match recs.get(&r.parent) {
-            Some(p) if p.dir && (r.parent_seq == 0 || p.seq == 0 || p.seq == r.parent_seq) => {
-                cur = r.parent;
-            }
-            _ => return NtPath::Orphan,
-        }
+        let Some(l) = r.links.first() else {
+            return Err(NtFail::Orphan);
+        };
+        names.push(&l.name);
+        cur = l.parent;
+        seq = l.parent_seq;
     }
-    NtPath::Deep
+    Err(NtFail::Deep)
+}
+
+/// One entry of a directory index ($I30); its key is a $FILE_NAME value.
+struct IndexName {
+    rec: u64,
+    f: FnName,
+    dir: bool,
+    size: u64,
+    attrs: u32,
+    mtime: u64,
+}
+
+/// Reads the entries of one index node whose header sits at `hdr`; sub-node VCNs go to
+/// `children`. False when the node ends without its terminating entry.
+fn parse_index_node(
+    node: &[u8],
+    hdr: usize,
+    names: &mut Vec<IndexName>,
+    children: &mut Vec<u64>,
+) -> bool {
+    let start = hdr.saturating_add(u32_at(node, hdr) as usize);
+    let end = hdr
+        .saturating_add(u32_at(node, hdr.saturating_add(4)) as usize)
+        .min(node.len());
+    let mut off = start;
+    for _ in 0..4096 {
+        if off.saturating_add(16) > end {
+            return false;
+        }
+        let elen = usize::from(u16_at(node, off + 8));
+        let klen = usize::from(u16_at(node, off + 10));
+        let flags = u32_at(node, off + 12);
+        if elen < 16 || elen % 8 != 0 || elen > end - off {
+            return false;
+        }
+        if flags & 1 != 0 {
+            if elen < 24 {
+                return false;
+            }
+            children.push(u64_at(node, off + elen - 8));
+        }
+        if flags & 2 != 0 {
+            return true;
+        }
+        let key = slice(node, off + 16, klen).filter(|_| 16 + klen <= elen);
+        if let Some((key, f)) = key.and_then(|k| parse_fn(k).map(|f| (k, f))) {
+            let attrs = u32_at(key, 56);
+            names.push(IndexName {
+                rec: u64_at(node, off) & 0xFFFF_FFFF_FFFF,
+                f,
+                dir: attrs & 0x1000_0000 != 0,
+                size: u64_at(key, 48),
+                attrs,
+                mtime: u64_at(key, 16),
+            });
+        }
+        off += elen;
+    }
+    false
+}
+
+/// Maps a runlist onto byte extents; true when it overflowed (extents truncated there).
+fn runs_to_extents(runs: &[(u64, Option<u64>)], cluster: u64, vol_off: u64) -> (Vec<Ext>, bool) {
+    let mut exts = Vec::new();
+    let mut v = 0u64;
+    for &(len, lcn) in runs {
+        let bytes = len.checked_mul(cluster);
+        // Outer None: overflow; inner None: sparse run.
+        let phys = match lcn {
+            Some(l) => l
+                .checked_mul(cluster)
+                .and_then(|p| p.checked_add(vol_off))
+                .map(Some),
+            None => Some(None),
+        };
+        let (Some(bytes), Some(phys), Some(vend)) =
+            (bytes, phys, bytes.and_then(|x| v.checked_add(x)))
+        else {
+            return (exts, true);
+        };
+        exts.push(Ext {
+            vstart: v,
+            len: bytes,
+            phys,
+        });
+        v = vend;
+    }
+    (exts, false)
+}
+
+/// The names in the root directory's $I30 B+ tree, walked from $INDEX_ROOT through the INDX
+/// blocks its entries point to (fixups checked, depth, block count and name count capped).
+fn root_index(
+    ctx: &mut Ctx,
+    root: &MftRec,
+    boot: &NtfsBoot,
+    vol_off: u64,
+    cap: usize,
+) -> Vec<IndexName> {
+    let mut names = Vec::new();
+    let Some(ir) = root.i30_root.as_deref() else {
+        ctx.gap(
+            reason::ROOT_INDEX,
+            "the root directory has no $I30 index root; it is not cross-checked",
+        );
+        return names;
+    };
+    let mut kids = Vec::new();
+    if !parse_index_node(ir, 0x10, &mut names, &mut kids) {
+        ctx.gap(
+            reason::ROOT_INDEX,
+            "the root $INDEX_ROOT is malformed; cross-check partial",
+        );
+    }
+    if kids.is_empty() {
+        return names;
+    }
+    let bsize = u64::from(u32_at(ir, 8));
+    if !(512..=65536).contains(&bsize) || bsize % 512 != 0 {
+        ctx.gap(
+            reason::ROOT_INDEX,
+            format!("root index block size {bsize} rejected; cross-check partial"),
+        );
+        return names;
+    }
+    let Some(rl) = root.i30_alloc.as_deref() else {
+        let why = if root.attr_list {
+            "the root $INDEX_ALLOCATION is in an extension record"
+        } else {
+            "the root index has sub-nodes but no $INDEX_ALLOCATION"
+        };
+        ctx.gap(reason::ROOT_INDEX, format!("{why}; cross-check partial"));
+        return names;
+    };
+    let exts = match decode_runs(rl) {
+        Ok(r) => {
+            let (x, overflow) = runs_to_extents(&r, boot.cluster, vol_off);
+            if overflow {
+                ctx.gap(
+                    reason::ROOT_INDEX,
+                    "root $INDEX_ALLOCATION runlist overflows; cross-check partial",
+                );
+            }
+            x
+        }
+        Err(e) => {
+            ctx.gap(
+                reason::ROOT_INDEX,
+                format!("root $INDEX_ALLOCATION runlist rejected: {e}; cross-check partial"),
+            );
+            return names;
+        }
+    };
+    // VCNs count clusters, or 512-byte blocks when an index block is smaller than a cluster.
+    let vcn_size = if boot.cluster <= bsize {
+        boot.cluster
+    } else {
+        512
+    };
+    let mut stack: Vec<(u64, usize)> = kids.into_iter().rev().map(|v| (v, 1)).collect();
+    let mut seen = HashSet::new();
+    let (mut nodes, mut bad) = (0usize, 0usize);
+    while let Some((vcn, depth)) = stack.pop() {
+        if ctx.disk.dead() {
+            ctx.gap_read("root index walk stopped");
+            break;
+        }
+        if names.len() >= cap || nodes >= MAX_INDEX_NODES || stack.len() > 65_536 {
+            ctx.gap(
+                reason::ROOT_INDEX,
+                format!(
+                    "root index beyond the limits ({} names, {nodes} blocks); cross-check partial",
+                    names.len()
+                ),
+            );
+            break;
+        }
+        if depth > MAX_INDEX_DEPTH || !seen.insert(vcn) {
+            bad += 1;
+            continue;
+        }
+        nodes += 1;
+        let Some(vofs) = vcn.checked_mul(vcn_size) else {
+            bad += 1;
+            continue;
+        };
+        let mut blk = match read_virtual(&mut ctx.disk, &exts, vofs, bsize) {
+            Ok(b) => b,
+            Err(e) => {
+                ctx.gap_read(format!("root index block at VCN {vcn}: {e}"));
+                continue;
+            }
+        };
+        if slice(&blk, 0, 4) != Some(b"INDX".as_slice())
+            || apply_fixups(&mut blk).is_err()
+            || u64_at(&blk, 16) != vcn
+        {
+            bad += 1;
+            continue;
+        }
+        let mut sub = Vec::new();
+        if !parse_index_node(&blk, 0x18, &mut names, &mut sub) {
+            bad += 1;
+        }
+        stack.extend(sub.into_iter().rev().map(|v| (v, depth + 1)));
+    }
+    if bad > 0 {
+        ctx.gap(
+            reason::ROOT_INDEX,
+            format!(
+                "{bad} root index blocks were malformed, repeated or failed fixups; cross-check partial"
+            ),
+        );
+    }
+    names
+}
+
+/// True for the system files NTFS itself keeps under $Extend (`rel` is the path below it).
+/// Exact names only: anything else under $Extend is listed.
+fn extend_system_file(rel: &str) -> bool {
+    const KNOWN: &[&str] = &[
+        "\\$Quota",
+        "\\$ObjId",
+        "\\$Reparse",
+        "\\$UsnJrnl",
+        "\\$Deleted",
+        "\\$RmMetadata",
+        "\\$RmMetadata\\$Repair",
+        "\\$RmMetadata\\$Txf",
+        "\\$RmMetadata\\$TxfLog",
+        "\\$RmMetadata\\$TxfLog\\$Tops",
+        "\\$RmMetadata\\$TxfLog\\$TxfLog.blf",
+    ];
+    KNOWN.contains(&rel)
+        || rel
+            .strip_prefix("\\$RmMetadata\\$TxfLog\\$TxfLogContainer")
+            .is_some_and(|d| d.len() == 20 && d.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// One NTFS name ready to be listed.
+struct NtItem {
+    path: String,
+    name: String,
+    dir: bool,
+    size: u64,
+    hidden: bool,
+    system: bool,
+    mtime: u64,
+    extra: Option<&'static str>,
+    /// The MFT record holding the data, when there is one.
+    rec: Option<u64>,
+}
+
+/// What extract() needs to reach MFT records.
+struct NtfsVol {
+    exts: Vec<Ext>,
+    rs: u64,
+    cluster: u64,
+    vol_off: u64,
 }
 
 fn walk_ntfs(ctx: &mut Ctx, b: &[u8], vol_off: u64) -> Option<String> {
     let boot = match ntfs_boot(b) {
         Ok(x) => x,
         Err(e) => {
-            ctx.note(format!("NTFS boot sector rejected: {e}"));
+            ctx.gap(
+                reason::FS_REJECTED,
+                format!("NTFS boot sector rejected: {e}"),
+            );
             return None;
         }
     };
@@ -2428,46 +3230,45 @@ fn walk_ntfs(ctx: &mut Ctx, b: &[u8], vol_off: u64) -> Option<String> {
                 Err(RecErr::Empty) => ctx.note(format!("{what} record 0 is empty")),
                 Err(RecErr::Bad(e)) => ctx.note(format!("{what} record 0: {e}")),
             },
-            Err(e) => ctx.note(format!("cannot read {what}: {e}")),
+            Err(e) => ctx.note(format!("{what} unreadable: {e}")),
         }
     }
-    let rec0 = rec0?;
+    let Some(rec0) = rec0 else {
+        if ctx.disk.dead() {
+            ctx.gap_read("no readable $MFT record 0; volume not listed");
+        } else {
+            ctx.gap(
+                reason::FS_REJECTED,
+                "no usable $MFT record 0; volume not listed",
+            );
+        }
+        return None;
+    };
     if rec0.attr_list {
-        ctx.note("$MFT has an attribute list; only the runs in its base record are followed");
+        ctx.gap(
+            reason::RECORDS_SKIPPED,
+            "$MFT has an attribute list; only the runs in its base record are followed",
+        );
     }
     let runs = match decode_runs(rec0.data_runs.as_deref().unwrap_or(&[])) {
         Ok(r) => r,
         Err(e) => {
-            ctx.note(format!("$MFT runlist rejected: {e}"));
+            ctx.gap(reason::FS_REJECTED, format!("$MFT runlist rejected: {e}"));
             return None;
         }
     };
-    let mut exts = Vec::new();
-    let mut v = 0u64;
-    for (len, lcn) in runs {
-        let bytes = len.checked_mul(boot.cluster);
-        // Outer None: overflow; inner None: sparse run.
-        let phys = match lcn {
-            Some(l) => l
-                .checked_mul(boot.cluster)
-                .and_then(|p| p.checked_add(vol_off))
-                .map(Some),
-            None => Some(None),
-        };
-        let (Some(bytes), Some(phys), Some(vend)) =
-            (bytes, phys, bytes.and_then(|x| v.checked_add(x)))
-        else {
-            ctx.note("$MFT runlist overflows; truncated");
-            break;
-        };
-        exts.push(Ext {
-            vstart: v,
-            len: bytes,
-            phys,
-        });
-        v = vend;
+    let (exts, overflow) = runs_to_extents(&runs, boot.cluster, vol_off);
+    if overflow {
+        ctx.gap(reason::RECORDS_SKIPPED, "$MFT runlist overflows; truncated");
     }
-    let records = rec0.data_size.unwrap_or(0).min(v) / rs;
+    let mapped = exts.last().map_or(0, |x| x.vstart + x.len);
+    let records = rec0.data_size.unwrap_or(0).min(mapped) / rs;
+    let vol = NtfsVol {
+        exts,
+        rs,
+        cluster: boot.cluster,
+        vol_off,
+    };
 
     let remaining = ctx.room();
     let want = remaining.saturating_add(remaining / 4).saturating_add(64);
@@ -2480,14 +3281,15 @@ fn walk_ntfs(ctx: &mut Ctx, b: &[u8], vol_off: u64) -> Option<String> {
     let per = (MFT_WINDOW / rs).max(1);
     let mut recs: HashMap<u64, NtNode> = HashMap::new();
     let mut label = None;
+    let mut root_rec = None;
     let mut bad = 0usize;
     let mut n = 0u64;
     while n < limit && recs.len() < want && !ctx.disk.dead() {
         let cnt = per.min(limit - n);
-        let mut buf = match read_virtual(&mut ctx.disk, &exts, n * rs, cnt * rs) {
+        let mut buf = match read_virtual(&mut ctx.disk, &vol.exts, n * rs, cnt * rs) {
             Ok(b) => b,
             Err(e) => {
-                ctx.note(format!("$MFT records {n}..{}: {e}", n + cnt));
+                ctx.gap_read(format!("$MFT records {n}..{}: {e}", n + cnt));
                 n += cnt;
                 continue;
             }
@@ -2499,7 +3301,9 @@ fn walk_ntfs(ctx: &mut Ctx, b: &[u8], vol_off: u64) -> Option<String> {
                     if no == 3 {
                         label.clone_from(&m.vol_name);
                     }
-                    if let Some(node) = NtNode::from_rec(m, no) {
+                    if no == NTFS_ROOT {
+                        root_rec = Some(m);
+                    } else if let Some(node) = NtNode::from_rec(m, no) {
                         recs.insert(no, node);
                     }
                 }
@@ -2509,24 +3313,54 @@ fn walk_ntfs(ctx: &mut Ctx, b: &[u8], vol_off: u64) -> Option<String> {
         }
         n += cnt;
     }
-    if n < records && !ctx.disk.dead() && remaining > 0 {
-        ctx.note(format!(
-            "MFT scan stopped after {n} of {records} records (limits)"
-        ));
+    if remaining == 0 {
+        return label;
+    }
+    if n < records && !ctx.disk.dead() {
+        ctx.gap(
+            reason::MFT_SCAN_CAP,
+            format!("MFT scan stopped after {n} of {records} records (limits)"),
+        );
     }
     if bad > 0 {
-        ctx.note(format!(
-            "{bad} MFT records failed validation (signature or fixups) and were skipped"
-        ));
+        ctx.gap(
+            reason::RECORDS_SKIPPED,
+            format!("{bad} MFT records failed validation (signature or fixups) and were skipped"),
+        );
     }
 
-    // Parents outside the scanned range: fetch them one by one.
+    // The root directory as Windows lists it: from its $I30 index, not from parent references.
+    if root_rec.is_none() && records > NTFS_ROOT && !ctx.disk.dead() {
+        if let Ok(mut r) = read_virtual(&mut ctx.disk, &vol.exts, NTFS_ROOT * rs, rs) {
+            root_rec = parse_mft_record(&mut r).ok();
+        }
+    }
+    let index = match &root_rec {
+        Some(r) => root_index(
+            ctx,
+            r,
+            &boot,
+            vol_off,
+            remaining.saturating_mul(4).saturating_add(1024),
+        ),
+        None => {
+            ctx.gap(
+                reason::ROOT_INDEX,
+                "cannot read the root directory record; its index is not cross-checked",
+            );
+            Vec::new()
+        }
+    };
+
+    // Records outside the scanned range that are parents of listed names or in the root index.
     let mut tried = HashSet::new();
     let mut fetched = 0usize;
-    for _ in 0..ctx.max_depth {
+    let mut extra: Vec<u64> = index.iter().map(|x| x.rec).collect();
+    for _ in 0..=ctx.max_depth {
         let mut missing: Vec<u64> = recs
             .values()
-            .map(|r| r.parent)
+            .flat_map(|r| r.links.iter().map(|l| l.parent))
+            .chain(extra.drain(..))
             .filter(|p| {
                 *p >= NTFS_FIRST_USER && *p < records && !recs.contains_key(p) && !tried.contains(p)
             })
@@ -2542,7 +3376,7 @@ fn walk_ntfs(ctx: &mut Ctx, b: &[u8], vol_off: u64) -> Option<String> {
             }
             fetched += 1;
             tried.insert(p);
-            if let Ok(mut r) = read_virtual(&mut ctx.disk, &exts, p * rs, rs) {
+            if let Ok(mut r) = read_virtual(&mut ctx.disk, &vol.exts, p * rs, rs) {
                 if let Ok(m) = parse_mft_record(&mut r) {
                     if let Some(node) = NtNode::from_rec(m, p) {
                         recs.insert(p, node);
@@ -2552,49 +3386,510 @@ fn walk_ntfs(ctx: &mut Ctx, b: &[u8], vol_off: u64) -> Option<String> {
         }
     }
 
-    let mut list: Vec<(String, usize, &NtNode)> = Vec::new();
-    let (mut orphans, mut deep) = (0usize, 0usize);
+    // One item per name (hard links included), each with its own parent path.
+    let max_depth = ctx.max_depth;
+    let mut memo: HashMap<(u64, u16), Result<(String, usize), NtFail>> = HashMap::new();
+    let mut items: Vec<NtItem> = Vec::new();
+    let (mut orphans, mut deep, mut capped, mut in_meta, mut sys_meta) = (0usize, 0, 0, 0, 0);
+    let mut multi: Vec<(u64, Vec<String>)> = Vec::new();
+    let mut in_root: HashSet<(u64, &str)> = HashSet::new();
     for (&no, r) in &recs {
-        match ntfs_path(&recs, no, ctx.max_depth) {
-            NtPath::Ok(p, d) => list.push((p, d, r)),
-            NtPath::Orphan => {
-                orphans += 1;
-                list.push((format!("\\<orphaned>\\{}", r.name), 2, r));
+        capped += usize::from(r.capped);
+        let mut paths: Vec<String> = Vec::new();
+        for l in &r.links {
+            let res = memo
+                .entry((l.parent, l.parent_seq))
+                .or_insert_with(|| dir_path(&recs, l.parent, l.parent_seq, max_depth))
+                .clone();
+            let (path, flag) = match res {
+                Ok((p, d)) if d < max_depth => {
+                    if d == 0 {
+                        in_root.insert((no, l.name.as_str()));
+                    }
+                    (format!("{p}\\{}", l.name), None)
+                }
+                Ok(_) | Err(NtFail::Deep) => {
+                    deep += 1;
+                    continue;
+                }
+                Err(NtFail::Orphan) => {
+                    orphans += 1;
+                    (format!("\\<orphaned>\\{}", l.name), None)
+                }
+                Err(NtFail::Meta(meta, p)) => {
+                    let rel = format!("{p}\\{}", l.name);
+                    // Only the real $Extend system files, hidden and system as NTFS makes
+                    // them, are left out; any other name there is listed and flagged.
+                    if meta == NTFS_EXTEND && r.hidden && r.system && extend_system_file(&rel) {
+                        sys_meta += 1;
+                        continue;
+                    }
+                    in_meta += 1;
+                    (
+                        format!("\\<metafile-{meta}>{rel}"),
+                        Some(FLAG_HIDDEN_IN_METAFILE),
+                    )
+                }
+            };
+            if paths.contains(&path) {
+                continue;
             }
-            NtPath::Meta => {}
-            NtPath::Deep => deep += 1,
+            paths.push(path.clone());
+            items.push(NtItem {
+                path,
+                name: l.name.clone(),
+                dir: r.dir,
+                size: r.size,
+                hidden: r.hidden,
+                system: r.system,
+                mtime: r.mtime,
+                extra: flag,
+                rec: Some(no),
+            });
+        }
+        if paths.len() > 1 {
+            multi.push((no, paths));
         }
     }
-    list.sort_by_cached_key(|(p, ..)| p.to_lowercase());
-    for (path, depth, r) in list {
+
+    // Root index names that no MFT record places in the root.
+    let long_named: HashSet<u64> = index
+        .iter()
+        .filter(|x| x.f.ns != 2)
+        .map(|x| x.rec)
+        .collect();
+    let mut index_only = 0usize;
+    let mut seen = HashSet::new();
+    for x in &index {
+        if x.f.ns == 2 && long_named.contains(&x.rec) {
+            continue; // the 8.3 alias of a long name in the same index
+        }
+        let name = clean_name(&x.f.name);
+        if name.is_empty() || (x.rec < NTFS_FIRST_USER && (name.starts_with('$') || name == ".")) {
+            continue; // metafiles and the root's own "." entry
+        }
+        if in_root.contains(&(x.rec, name.as_str())) || !seen.insert((x.rec, name.clone())) {
+            continue;
+        }
+        index_only += 1;
+        items.push(NtItem {
+            path: format!("\\{name}"),
+            name,
+            dir: x.dir,
+            size: x.size,
+            hidden: x.attrs & 0x02 != 0,
+            system: x.attrs & 0x04 != 0,
+            mtime: x.mtime,
+            extra: Some(FLAG_INDEX_ONLY),
+            rec: (x.rec >= NTFS_FIRST_USER && x.rec < records).then_some(x.rec),
+        });
+    }
+
+    // Shallow first, so deep trees cannot use up the entry limit before root-level names.
+    items.sort_by_cached_key(|it| (it.path.matches('\\').count(), it.path.to_lowercase()));
+    for it in items {
         if ctx.stop() {
             break;
         }
+        let depth = it.path.matches('\\').count();
+        let mut flags = flags_for(&it.name, it.dir, it.hidden, it.system, depth == 1);
+        flags.extend(it.extra);
         let e = Entry {
             volume: ctx.vol,
-            path,
-            dir: r.dir,
-            size: r.size,
-            hidden: r.hidden,
-            system: r.system,
-            modified: filetime(r.mtime),
-            flags: flags_for(&r.name, r.dir, r.hidden, r.system, depth == 1),
+            path: it.path,
+            dir: it.dir,
+            size: it.size,
+            hidden: it.hidden,
+            system: it.system,
+            modified: filetime(it.mtime),
+            flags,
         };
-        ctx.push(e);
+        ctx.push_file(e, it.rec.map(|rec| FileData::Mft { vol: &vol, rec }));
+    }
+    multi.sort_unstable_by_key(|(no, _)| *no);
+    for (no, paths) in multi.iter().take(16) {
+        let shown: Vec<&str> = paths.iter().take(4).map(String::as_str).collect();
+        let more = if paths.len() > 4 { ", ..." } else { "" };
+        ctx.note(format!(
+            "MFT record {no} has {} names (hard links): {}{more}",
+            paths.len(),
+            shown.join(", ")
+        ));
+    }
+    if multi.len() > 16 {
+        ctx.note(format!(
+            "{} more MFT records have several names",
+            multi.len() - 16
+        ));
+    }
+    if capped > 0 {
+        ctx.gap(
+            reason::RECORDS_SKIPPED,
+            format!(
+                "{capped} MFT records have more than {MAX_LINKS} names; the rest are not listed"
+            ),
+        );
+    }
+    if in_meta > 0 {
+        ctx.note(format!(
+            "{in_meta} names hang off NTFS metafiles instead of a directory; listed under \\<metafile-N> with flag {FLAG_HIDDEN_IN_METAFILE}"
+        ));
+    }
+    if sys_meta > 0 {
+        ctx.note(format!(
+            "{sys_meta} NTFS system files under $Extend omitted (Windows hides them too)"
+        ));
+    }
+    if index_only > 0 {
+        ctx.note(format!(
+            "{index_only} names are in the root directory index but no MFT record places them in the root; listed with flag {FLAG_INDEX_ONLY}"
+        ));
     }
     if orphans > 0 {
         ctx.note(format!(
-            "{orphans} records have no reachable parent directory; listed under \\<orphaned>"
+            "{orphans} names have no reachable parent directory; listed under \\<orphaned>"
         ));
     }
     if deep > 0 {
         let msg = format!(
-            "{deep} records skipped: deeper than {} levels or in a parent loop",
+            "{deep} names skipped: deeper than {} levels or in a parent loop",
             ctx.max_depth
         );
-        ctx.note(msg);
+        ctx.gap(reason::RECORDS_SKIPPED, msg);
     }
     label
+}
+
+// ------------------------------------------------------------------------------------------
+// File contents (extract)
+
+/// Per-file and remaining-total byte caps for one file.
+#[derive(Clone, Copy)]
+struct Cap {
+    file: u64,
+    room: u64,
+}
+
+fn extract_file(ctx: &mut Ctx, entry: &Entry, d: FileData<'_>) {
+    let Some(ex) = ctx.ex.as_mut() else { return };
+    if ex.stopped || !(ex.want)(entry) {
+        return;
+    }
+    let lim = ex.limits;
+    if ex.files >= lim.max_files || ex.total >= lim.max_total_bytes {
+        ex.stopped = true;
+        let what = if ex.files >= lim.max_files {
+            format!("{} files", lim.max_files)
+        } else {
+            format!("{} bytes", lim.max_total_bytes)
+        };
+        ctx.gap(
+            reason::EXTRACT_LIMIT,
+            format!(
+                "extraction stopped at {what}; {} and later files not extracted",
+                entry.path
+            ),
+        );
+        return;
+    }
+    ex.files += 1;
+    let cap = Cap {
+        file: lim.max_file_bytes,
+        room: lim.max_total_bytes - ex.total,
+    };
+    match d {
+        FileData::Clusters(span) => extract_clusters(ctx, entry, span, cap),
+        FileData::Mft { vol, rec } => extract_mft(ctx, entry, vol, rec, cap),
+    }
+}
+
+/// How much of a `len`-byte file to stream; reports a cut.
+fn cut(ctx: &mut Ctx, entry: &Entry, len: u64, cap: Cap) -> u64 {
+    let mut t = len;
+    if t > cap.file {
+        ctx.gap(
+            reason::FILE_CUT,
+            format!(
+                "{}: {len} bytes; only the first {} extracted",
+                entry.path, cap.file
+            ),
+        );
+        t = cap.file;
+    }
+    if t > cap.room {
+        if let Some(ex) = ctx.ex.as_mut() {
+            ex.stopped = true;
+        }
+        ctx.gap(
+            reason::EXTRACT_LIMIT,
+            format!(
+                "{}: cut at {} bytes by the total extraction limit; later files not extracted",
+                entry.path, cap.room
+            ),
+        );
+        t = cap.room;
+    }
+    t
+}
+
+/// Streams one file to the sink in chunks of at most EXTRACT_CHUNK bytes, never more than
+/// `target` bytes, with exactly one call marked last.
+struct FileOut<'e> {
+    entry: &'e Entry,
+    target: u64,
+    sent: u64,
+    buf: Vec<u8>,
+    closed: bool,
+}
+
+impl<'e> FileOut<'e> {
+    fn new(entry: &'e Entry, target: u64) -> Self {
+        FileOut {
+            entry,
+            target,
+            sent: 0,
+            buf: Vec::new(),
+            closed: false,
+        }
+    }
+
+    fn send(&mut self, ctx: &mut Ctx, n: usize, force_last: bool) {
+        let n = n.min(self.buf.len());
+        let last = force_last || self.sent + n as u64 >= self.target;
+        if let Some(ex) = ctx.ex.as_mut() {
+            (ex.sink)(self.entry, self.buf.get(..n).unwrap_or(&[]), last);
+            ex.total += n as u64;
+        }
+        self.sent += n as u64;
+        self.buf.drain(..n);
+        self.closed |= last;
+    }
+
+    fn feed(&mut self, ctx: &mut Ctx, data: &[u8]) {
+        if self.closed {
+            return;
+        }
+        let room = self
+            .target
+            .saturating_sub(self.sent + self.buf.len() as u64);
+        let take = data.len().min(usize::try_from(room).unwrap_or(usize::MAX));
+        self.buf.extend_from_slice(data.get(..take).unwrap_or(&[]));
+        while !self.closed
+            && (self.buf.len() >= EXTRACT_CHUNK
+                || (!self.buf.is_empty() && self.sent + self.buf.len() as u64 >= self.target))
+        {
+            self.send(ctx, EXTRACT_CHUNK, false);
+        }
+    }
+
+    fn zeros(&mut self, ctx: &mut Ctx, n: u64) {
+        let z = vec![0u8; usize::try_from(n.min(EXTRACT_CHUNK as u64)).unwrap_or(0)];
+        let mut left = n;
+        while left > 0 && !self.closed {
+            let k = left.min(z.len() as u64);
+            self.feed(ctx, z.get(..k as usize).unwrap_or(&[]));
+            left -= k;
+        }
+    }
+
+    /// Ends the stream (early when something went wrong: the caller has reported it).
+    fn finish(&mut self, ctx: &mut Ctx) {
+        if !self.closed {
+            let n = self.buf.len();
+            self.send(ctx, n, true);
+        }
+    }
+}
+
+fn extract_clusters(ctx: &mut Ctx, entry: &Entry, span: Span<'_>, cap: Cap) {
+    let cl = span.cl;
+    let target = cut(ctx, entry, span.len, cap);
+    let real = span.valid.min(target);
+    let need = real.div_ceil(cl.cluster_bytes);
+    // The clusters holding the first `real` bytes, merged into runs; never past the size.
+    let mut runs: Vec<(u32, u64)> = Vec::new();
+    if need > 0 && span.contiguous {
+        let fits = cl.valid(span.first)
+            && u64::from(span.first)
+                .checked_add(need)
+                .is_some_and(|e| e <= cl.clusters.saturating_add(2));
+        if fits {
+            runs.push((span.first, need));
+        } else {
+            ctx.gap(
+                reason::BROKEN_CHAIN,
+                format!("{}: data runs outside the volume", entry.path),
+            );
+        }
+    } else if need > 0 {
+        let mut seen = HashSet::new();
+        let mut c = span.first;
+        let mut got = 0u64;
+        loop {
+            if !cl.valid(c) {
+                ctx.gap(
+                    reason::BROKEN_CHAIN,
+                    format!(
+                        "{}: cluster chain points outside the volume (cluster {c})",
+                        entry.path
+                    ),
+                );
+                break;
+            }
+            if !seen.insert(c) {
+                ctx.gap(
+                    reason::CHAIN_LOOP,
+                    format!(
+                        "{}: cluster chain loops back to cluster {c}; truncated",
+                        entry.path
+                    ),
+                );
+                break;
+            }
+            match runs.last_mut() {
+                Some((s, n)) if u64::from(*s) + *n == u64::from(c) => *n += 1,
+                _ => runs.push((c, 1)),
+            }
+            got += 1;
+            if got >= need {
+                break;
+            }
+            match cl.next(&mut ctx.disk, c) {
+                Ok(Next::Cluster(n)) => c = n,
+                Ok(Next::End) => {
+                    ctx.gap(
+                        reason::BROKEN_CHAIN,
+                        format!(
+                            "{}: cluster chain ends after {got} clusters, before the file size; truncated",
+                            entry.path
+                        ),
+                    );
+                    break;
+                }
+                Ok(Next::Free | Next::Bad | Next::NoEntry) => {
+                    ctx.gap(
+                        reason::BROKEN_CHAIN,
+                        format!(
+                            "{}: cluster chain broken after cluster {c}; truncated",
+                            entry.path
+                        ),
+                    );
+                    break;
+                }
+                Err(e) => {
+                    ctx.gap_read(format!("{}: {e}", entry.path));
+                    break;
+                }
+            }
+        }
+    }
+    let mut out = FileOut::new(entry, target);
+    let mut left = real;
+    'runs: for (c0, cnt) in runs {
+        let run_bytes = cnt.saturating_mul(cl.cluster_bytes);
+        let mut ro = 0u64;
+        while ro < run_bytes && left > 0 {
+            let take = (run_bytes - ro).min(left).min(EXTRACT_CHUNK as u64);
+            let r = match cl.off(c0).and_then(|b| b.checked_add(ro)) {
+                Some(at) => ctx.disk.read_raw(at, take),
+                None => Err("cluster offset overflows".into()),
+            };
+            match r {
+                Ok(d) => out.feed(ctx, &d),
+                Err(e) => {
+                    ctx.gap_read(format!("{}: {e}", entry.path));
+                    break 'runs;
+                }
+            }
+            ro += take;
+            left -= take;
+        }
+    }
+    if left == 0 {
+        out.zeros(ctx, target - real); // past ValidDataLength
+    }
+    out.finish(ctx);
+}
+
+fn extract_mft(ctx: &mut Ctx, entry: &Entry, vol: &NtfsVol, rec: u64, cap: Cap) {
+    let raw = match rec.checked_mul(vol.rs) {
+        Some(o) => read_virtual(&mut ctx.disk, &vol.exts, o, vol.rs),
+        None => Err("record offset overflows".into()),
+    };
+    let m = match raw.map(|mut r| parse_mft_record(&mut r)) {
+        Ok(Ok(m)) => m,
+        Ok(Err(_)) => {
+            ctx.gap(
+                reason::EXTRACT_SKIPPED,
+                format!(
+                    "{}: MFT record {rec} is unusable; data not extracted",
+                    entry.path
+                ),
+            );
+            return;
+        }
+        Err(e) => {
+            ctx.gap_read(format!("{}: MFT record {rec}: {e}", entry.path));
+            return;
+        }
+    };
+    if m.data_flags & 0x4001 != 0 {
+        ctx.gap(
+            reason::EXTRACT_SKIPPED,
+            format!(
+                "{}: compressed or encrypted NTFS data; not extracted",
+                entry.path
+            ),
+        );
+        return;
+    }
+    let Some(len) = m.data_size else {
+        if m.attr_list {
+            ctx.gap(
+                reason::EXTRACT_SKIPPED,
+                format!(
+                    "{}: data is in an extension record; not extracted",
+                    entry.path
+                ),
+            );
+        } else {
+            FileOut::new(entry, 0).finish(ctx); // no unnamed $DATA: an empty stream
+        }
+        return;
+    };
+    let target = cut(ctx, entry, len, cap);
+    let mut out = FileOut::new(entry, target);
+    if let Some(res) = &m.data_res {
+        out.feed(ctx, res);
+    } else if let Some(rl) = m.data_runs.as_deref() {
+        match decode_runs(rl) {
+            Ok(runs) => {
+                let (exts, _) = runs_to_extents(&runs, vol.cluster, vol.vol_off);
+                let init = m.data_init.min(len);
+                let mut pos = 0u64;
+                while pos < target {
+                    let take = (target - pos).min(EXTRACT_CHUNK as u64);
+                    let real = take.min(init.saturating_sub(pos));
+                    if real > 0 {
+                        match read_virtual(&mut ctx.disk, &exts, pos, real) {
+                            Ok(d) => out.feed(ctx, &d),
+                            Err(e) => {
+                                ctx.gap_read(format!("{}: {e}", entry.path));
+                                break;
+                            }
+                        }
+                    }
+                    out.zeros(ctx, take - real); // past the initialized size
+                    pos += take;
+                }
+            }
+            Err(e) => ctx.gap(
+                reason::EXTRACT_SKIPPED,
+                format!("{}: runlist rejected: {e}", entry.path),
+            ),
+        }
+    }
+    out.finish(ctx);
 }
 
 // ------------------------------------------------------------------------------------------
@@ -2610,6 +3905,8 @@ mod tests {
         data: Vec<u8>,
         claim: Option<u64>,
         fail: bool,
+        /// Reads reaching this LBA fail.
+        fail_from: Option<u64>,
         short: bool,
         read_bytes: u64,
     }
@@ -2621,6 +3918,7 @@ mod tests {
                 data,
                 claim: None,
                 fail: false,
+                fail_from: None,
                 short: false,
                 read_bytes: 0,
             }
@@ -2652,7 +3950,8 @@ mod tests {
                 "read past the claimed end"
             );
             self.read_bytes += u64::from(count) * bs;
-            if self.fail {
+            let end = lba + u64::from(count);
+            if self.fail || self.fail_from.is_some_and(|f| end > f) {
                 return Err("simulated I/O error".into());
             }
             let s = lba.checked_mul(bs).ok_or("overflow")?;
@@ -2711,6 +4010,15 @@ mod tests {
             .into_iter()
             .find(|e| e.path == path)
             .unwrap_or_else(|| panic!("{path} missing; got {:#?}", ents(f)))
+    }
+
+    fn incs(f: &[Found]) -> Vec<&str> {
+        f.iter()
+            .filter_map(|x| match x {
+                Found::Incomplete(r) => Some(r.as_str()),
+                _ => None,
+            })
+            .collect()
     }
 
     fn has_note(f: &[Found], needle: &str) -> bool {
@@ -2890,17 +4198,24 @@ mod tests {
                 (2, 0x0FFF_FFFF),
                 (3, 5),
                 (5, 0x0FFF_FFFF),
+                (6, 0x0FFF_FFFF),
+                (7, 10),
+                (10, 0x0FFF_FFFF),
             ] {
                 put32(&mut img, fat + 4 * c, v);
             }
         }
         let cl = |c: usize| FAT32_DATA + (c - 2) * 512;
+        put(&mut img, cl(6), &pattern(42, 1));
+        let photo = pattern(900, 2);
+        put(&mut img, cl(7), &photo[..512]);
+        put(&mut img, cl(10), &photo[512..]);
         let root = [
             dirent(*b"USBSTICK   ", 0x08, 0, 0),
-            dirent(sfn("README.TXT"), 0x20, 0, 42),
+            dirent(sfn("README.TXT"), 0x20, 6, 42),
             dirent(sfn("DOCS"), 0x10, 3, 0),
             lfn("photo.jpg.lnk", b"PHOTOJ~1LNK"),
-            dirent(*b"PHOTOJ~1LNK", 0x20, 0, 900),
+            dirent(*b"PHOTOJ~1LNK", 0x20, 7, 900),
             dirent(sfn("DESKTOP.INI"), 0x26, 0, 80),
         ]
         .concat();
@@ -2957,6 +4272,11 @@ mod tests {
     const EXTS: u32 = (43 << 25) | (12 << 21) | (25 << 16) | (8 << 11) | (30 << 5); // 2023-12-25 08:30
 
     fn ex_set(name: &str, attrs: u16, first: u32, len: u64, flags: u8) -> Vec<u8> {
+        ex_set_v(name, attrs, first, len, len, flags)
+    }
+
+    /// File entry set with a ValidDataLength of `valid`.
+    fn ex_set_v(name: &str, attrs: u16, first: u32, len: u64, valid: u64, flags: u8) -> Vec<u8> {
         let u: Vec<u16> = name.encode_utf16().collect();
         let nn = u.len().div_ceil(15);
         let sc = 1 + nn;
@@ -2969,7 +4289,7 @@ mod tests {
         v[32] = 0xC0;
         v[33] = flags;
         v[35] = u.len() as u8;
-        put64(&mut v, 40, len);
+        put64(&mut v, 40, valid);
         put32(&mut v, 52, first);
         put64(&mut v, 56, len);
         for (i, x) in u.iter().enumerate() {
@@ -3007,10 +4327,15 @@ mod tests {
             (2, 0xFFFF_FFFF),
             (3, 0xFFFF_FFFF),
             (4, 0xFFFF_FFFF),
+            (6, 7),
+            (7, 8),
+            (8, 0xFFFF_FFFF),
         ] {
             put32(&mut img, fat + 4 * c, v);
         }
         let cl = |c: usize| 32 * 512 + (c - 2) * 512;
+        put(&mut img, cl(6), &pattern(1234, 3));
+        put(&mut img, cl(9), &pattern(55, 4));
         let mut label = vec![0u8; 32];
         label[0] = 0x83;
         label[1] = 5;
@@ -3029,6 +4354,7 @@ mod tests {
             upcase,
             ex_set("hello.txt", 0x20, 6, 1234, 0x01),
             ex_set("dir", 0x10, 5, 512, 0x03),
+            ex_set_v("after.lnk", 0x20, 9, 55, 20, 0x03),
         ]
         .concat();
         put(&mut img, cl(4), &root);
@@ -3057,6 +4383,10 @@ mod tests {
     }
 
     fn nt_attr_nonres(ty: u32, runs: &[u8], size: u64) -> Vec<u8> {
+        nt_attr_nonres_init(ty, runs, size, size)
+    }
+
+    fn nt_attr_nonres_init(ty: u32, runs: &[u8], size: u64, init: u64) -> Vec<u8> {
         let len = (64 + runs.len() + 7) & !7;
         let mut a = vec![0u8; len];
         put32(&mut a, 0, ty);
@@ -3066,7 +4396,7 @@ mod tests {
         put16(&mut a, 32, 64);
         put64(&mut a, 40, size.next_multiple_of(4096));
         put64(&mut a, 48, size);
-        put64(&mut a, 56, size);
+        put64(&mut a, 56, init);
         put(&mut a, 64, runs);
         a
     }
@@ -3080,28 +4410,49 @@ mod tests {
         nt_attr_res(0x10, &v)
     }
 
-    fn nt_fn(parent: u64, pseq: u16, name: &str, ns: u8) -> Vec<u8> {
+    /// A $FILE_NAME value (also an index key).
+    fn nt_fn_value(parent: u64, pseq: u16, name: &str, ns: u8, attrs: u32, size: u64) -> Vec<u8> {
         let u = utf16le(name);
         let mut v = vec![0u8; 66 + u.len()];
         put64(&mut v, 0, parent | (u64::from(pseq) << 48));
+        put64(&mut v, 16, FT);
+        put64(&mut v, 48, size);
+        put32(&mut v, 56, attrs);
         v[64] = (u.len() / 2) as u8;
         v[65] = ns;
         put(&mut v, 66, &u);
-        nt_attr_res(0x30, &v)
+        v
     }
 
-    /// 1 KiB FILE record with the update sequence applied (USN 7 at 510 and 1022).
-    fn nt_record(seq: u16, flags: u16, attrs: &[Vec<u8>]) -> Vec<u8> {
-        let mut r = vec![0u8; 1024];
+    fn nt_fn(parent: u64, pseq: u16, name: &str, ns: u8) -> Vec<u8> {
+        nt_attr_res(0x30, &nt_fn_value(parent, pseq, name, ns, 0, 0))
+    }
+
+    /// Writes the update sequence (USN 7) over every 512-byte stride of a record or INDX block.
+    fn protect(r: &mut [u8], usa_ofs: usize) {
+        put16(r, usa_ofs, 7);
+        for i in 1..=r.len() / 512 {
+            let pos = i * 512 - 2;
+            let orig = [r[pos], r[pos + 1]];
+            put(r, usa_ofs + 2 * i, &orig);
+            put16(r, pos, 7);
+        }
+    }
+
+    /// FILE record of `size` bytes with the update sequence applied.
+    fn nt_record_sized(size: usize, seq: u16, flags: u16, attrs: &[Vec<u8>]) -> Vec<u8> {
+        let mut r = vec![0u8; size];
+        let usa_cnt = size / 512 + 1;
+        let first = (0x30 + 2 * usa_cnt).next_multiple_of(8);
         put(&mut r, 0, b"FILE");
         put16(&mut r, 4, 0x30);
-        put16(&mut r, 6, 3);
+        put16(&mut r, 6, usa_cnt as u16);
         put16(&mut r, 16, seq);
         put16(&mut r, 18, 1);
-        put16(&mut r, 20, 0x38);
+        put16(&mut r, 20, first as u16);
         put16(&mut r, 22, flags);
-        put32(&mut r, 28, 1024);
-        let mut off = 0x38;
+        put32(&mut r, 28, size as u32);
+        let mut off = first;
         for a in attrs {
             put(&mut r, off, a);
             off += a.len();
@@ -3109,17 +4460,109 @@ mod tests {
         put32(&mut r, off, 0xFFFF_FFFF);
         off += 8;
         put32(&mut r, 24, off as u32);
-        put16(&mut r, 0x30, 7);
-        for i in 1..3 {
-            let pos = i * 512 - 2;
-            let orig = [r[pos], r[pos + 1]];
-            put(&mut r, 0x30 + 2 * i, &orig);
-            put16(&mut r, pos, 7);
-        }
+        protect(&mut r, 0x30);
         r
     }
 
+    /// 1 KiB FILE record (USN 7 at 510 and 1022).
+    fn nt_record(seq: u16, flags: u16, attrs: &[Vec<u8>]) -> Vec<u8> {
+        nt_record_sized(1024, seq, flags, attrs)
+    }
+
+    fn nt_attr_res_named(ty: u32, name: &str, value: &[u8]) -> Vec<u8> {
+        let n = utf16le(name);
+        let vo = (24 + n.len()).next_multiple_of(8);
+        let len = (vo + value.len()).next_multiple_of(8);
+        let mut a = vec![0u8; len];
+        put32(&mut a, 0, ty);
+        put32(&mut a, 4, len as u32);
+        a[9] = (n.len() / 2) as u8;
+        put16(&mut a, 10, 24);
+        put(&mut a, 24, &n);
+        put32(&mut a, 16, value.len() as u32);
+        put16(&mut a, 20, vo as u16);
+        put(&mut a, vo, value);
+        a
+    }
+
+    fn nt_attr_nonres_named(ty: u32, name: &str, runs: &[u8], size: u64) -> Vec<u8> {
+        let n = utf16le(name);
+        let ro = (64 + n.len()).next_multiple_of(8);
+        let len = (ro + runs.len()).next_multiple_of(8);
+        let mut a = vec![0u8; len];
+        put32(&mut a, 0, ty);
+        put32(&mut a, 4, len as u32);
+        a[8] = 1;
+        a[9] = (n.len() / 2) as u8;
+        put16(&mut a, 10, 64);
+        put(&mut a, 64, &n);
+        put16(&mut a, 32, ro as u16);
+        put64(&mut a, 40, size);
+        put64(&mut a, 48, size);
+        put64(&mut a, 56, size);
+        put(&mut a, ro, runs);
+        a
+    }
+
+    /// Index entry for `name` (record `rec`) in a directory index of the root.
+    fn nt_ientry(rec: u64, name: &str, ns: u8, attrs: u32, size: u64) -> Vec<u8> {
+        let key = nt_fn_value(5, 5, name, ns, attrs, size);
+        let len = (16 + key.len()).next_multiple_of(8);
+        let mut e = vec![0u8; len];
+        put64(&mut e, 0, rec | (1 << 48));
+        put16(&mut e, 8, len as u16);
+        put16(&mut e, 10, key.len() as u16);
+        put(&mut e, 16, &key);
+        e
+    }
+
+    /// The terminating index entry, optionally pointing at a sub-node.
+    fn nt_iend(sub: Option<u64>) -> Vec<u8> {
+        let mut e = vec![0u8; if sub.is_some() { 24 } else { 16 }];
+        let n = e.len() as u16;
+        put16(&mut e, 8, n);
+        put32(&mut e, 12, if sub.is_some() { 3 } else { 2 });
+        if let Some(v) = sub {
+            put64(&mut e, 16, v);
+        }
+        e
+    }
+
+    /// $INDEX_ROOT "$I30" over `entries` (4 KiB index blocks).
+    fn nt_index_root(entries: &[Vec<u8>], has_sub: bool) -> Vec<u8> {
+        let body = entries.concat();
+        let mut v = vec![0u8; 32];
+        put32(&mut v, 0, 0x30);
+        put32(&mut v, 4, 1);
+        put32(&mut v, 8, 4096);
+        v[12] = 8;
+        put32(&mut v, 16, 16);
+        put32(&mut v, 20, (16 + body.len()) as u32);
+        put32(&mut v, 24, (16 + body.len()) as u32);
+        put32(&mut v, 28, u32::from(has_sub));
+        v.extend(body);
+        nt_attr_res_named(0x90, "$I30", &v)
+    }
+
+    /// A 4 KiB INDX block at `vcn` holding `entries`, update sequence applied.
+    fn nt_indx(vcn: u64, entries: &[Vec<u8>]) -> Vec<u8> {
+        let body = entries.concat();
+        let mut b = vec![0u8; 4096];
+        put(&mut b, 0, b"INDX");
+        put16(&mut b, 4, 0x28);
+        put16(&mut b, 6, 9);
+        put64(&mut b, 16, vcn);
+        put32(&mut b, 0x18, 0x28);
+        put32(&mut b, 0x1C, (0x28 + body.len()) as u32);
+        put32(&mut b, 0x20, 4096 - 0x18);
+        put(&mut b, 0x40, &body);
+        protect(&mut b, 0x28);
+        b
+    }
+
     const NT_MFT_LCN: usize = 16;
+    /// invoice.pdf.exe: 2 clusters at LCN 220, 2 sparse, 2 at LCN 224.
+    const NT_INV_RUNS: [u8; 10] = [0x21, 2, 0xDC, 0x00, 0x01, 2, 0x11, 2, 4, 0];
     const NT_RUN2_LCN: usize = 120;
 
     fn nt_rec_off(n: usize) -> usize {
@@ -3178,9 +4621,31 @@ mod tests {
                     ],
                 ),
             ),
-            (5, nt_record(5, 3, &[nt_si(6, FT), nt_fn(5, 5, ".", 3)])),
+            (
+                5,
+                nt_record(
+                    5,
+                    3,
+                    &[
+                        nt_si(6, FT),
+                        nt_fn(5, 5, ".", 3),
+                        nt_index_root(
+                            &[
+                                nt_ientry(0, "$MFT", 3, 6, 0),
+                                nt_ientry(32, "desktop.ini", 3, 6, 10),
+                                nt_ientry(30, "folder", 1, 0x1000_0000, 0),
+                                nt_iend(None),
+                            ],
+                            false,
+                        ),
+                    ],
+                ),
+            ),
             (11, nt_record(11, 3, &[nt_fn(5, 5, "$Extend", 3)])),
-            (25, nt_record(1, 1, &[nt_fn(11, 11, "$Quota", 3)])),
+            (
+                25,
+                nt_record(1, 1, &[nt_si(6, FT), nt_fn(11, 11, "$Quota", 3)]),
+            ),
             (
                 30,
                 nt_record(1, 3, &[nt_si(0, FT), nt_fn(5, 5, "folder", 1)]),
@@ -3218,7 +4683,7 @@ mod tests {
                         nt_si(0x20, FT),
                         nt_fn(30, 1, "INVOIC~1.EXE", 2),
                         nt_fn(30, 1, "invoice.pdf.exe", 1),
-                        nt_attr_nonres(0x80, &[0x01, 0x10, 0x00], 123_456),
+                        nt_attr_nonres_init(0x80, &NT_INV_RUNS, 3000, 2800),
                     ],
                 ),
             ),
@@ -3231,6 +4696,8 @@ mod tests {
             put(&mut img, nt_rec_off(*n), r);
         }
         put(&mut img, 8 * 512, &recs[0].1); // $MFTMirr
+        put(&mut img, 220 * 512, &pattern(1024, 5));
+        put(&mut img, 224 * 512, &pattern(1024, 6));
         img
     }
 
@@ -3264,10 +4731,13 @@ mod tests {
         assert_eq!(ents(&f).len(), 7, "{:#?}", ents(&f));
         assert!(!ents(&f).iter().any(|e| e.path.contains("ELETED")));
         assert!(notes(&f).is_empty(), "{:?}", notes(&f));
-        // Children follow their directory.
-        let order: Vec<&str> = ents(&f).iter().map(|e| e.path.as_str()).collect();
-        let sub = order.iter().position(|p| *p == "\\SUB").unwrap();
-        assert_eq!(order[sub + 1], "\\SUB\\invoice.pdf.exe");
+        assert!(incs(&f).is_empty());
+        // Root first: every root entry comes before any entry of a subdirectory.
+        let depth: Vec<usize> = ents(&f)
+            .iter()
+            .map(|e| e.path.matches('\\').count())
+            .collect();
+        assert!(depth.windows(2).all(|w| w[0] <= w[1]), "{depth:?}");
     }
 
     #[test]
@@ -3291,7 +4761,10 @@ mod tests {
         assert_eq!(find(&f, "\\DOCS\\FILE14.TXT").size, 14);
         assert_eq!(find(&f, "\\DOCS\\LAST.TXT").size, 7); // second cluster of the chain
         assert_eq!(ents(&f).len(), 4 + 14 + 1);
-        assert!(notes(&f).is_empty(), "{:?}", notes(&f));
+        // A small FAT32 is read as FAT32 by its BPB layout, with a note about the count.
+        assert_eq!(notes(&f).len(), 1, "{:?}", notes(&f));
+        assert!(notes(&f)[0].starts_with("FAT32 layout with only 8032 clusters"));
+        assert!(incs(&f).is_empty());
     }
 
     #[test]
@@ -3343,7 +4816,9 @@ mod tests {
         assert_eq!(h.modified.as_deref(), Some("2023-12-25 08:30"));
         assert!(find(&f, "\\dir").dir);
         assert_eq!(find(&f, "\\dir\\run.ps1").flags, ["script"]);
-        assert_eq!(ents(&f).len(), 3, "{:#?}", ents(&f));
+        assert_eq!(find(&f, "\\after.lnk").flags, ["shortcut"]);
+        assert_eq!(ents(&f).len(), 4, "{:#?}", ents(&f));
+        assert!(incs(&f).is_empty());
         assert!(notes(&f).is_empty(), "{:?}", notes(&f));
     }
 
@@ -3351,7 +4826,7 @@ mod tests {
     fn exfat_on_4k_blocks_and_bad_checksum() {
         let mut dev = Mem::new(exfat_image(), 4096);
         let f = run_with(&mut dev, Limits::default());
-        assert_eq!(ents(&f).len(), 3, "{f:#?}");
+        assert_eq!(ents(&f).len(), 4, "{f:#?}");
         let mut img = exfat_image();
         // Corrupt a name character of hello.txt: the set checksum no longer matches.
         let root = 32 * 512 + 2 * 512;
@@ -3385,8 +4860,15 @@ mod tests {
         let m = parse_mft_record(&mut r).unwrap();
         assert!(m.in_use && !m.dir);
         assert_eq!(m.seq, 4);
-        assert_eq!(m.name.as_deref(), Some("evil.pdf.exe"));
-        assert_eq!((m.parent, m.parent_seq), (30, 1));
+        let names: Vec<(&str, u8, u64, u16)> = m
+            .names
+            .iter()
+            .map(|n| (n.name.as_str(), n.ns, n.parent, n.parent_seq))
+            .collect();
+        assert_eq!(
+            names,
+            [("evil.pdf.exe", 1, 30, 1), ("EVILPD~1.EXE", 2, 30, 1)]
+        );
         assert_eq!(m.data_size, Some(123_456));
         assert_eq!(m.si_attrs, Some(0x02));
         assert_eq!(
@@ -3437,7 +4919,7 @@ mod tests {
         assert_eq!(doc.size, 5);
         assert_eq!(doc.modified.as_deref(), Some("2024-01-02 03:04"));
         let inv = find(&f, "\\folder\\invoice.pdf.exe");
-        assert_eq!(inv.size, 123_456);
+        assert_eq!(inv.size, 3000);
         assert_eq!(inv.flags, ["executable", "double-extension"]);
         find(&f, "\\<orphaned>\\orphan.txt");
         assert_eq!(ents(&f).len(), 5, "{:#?}", ents(&f));
@@ -3446,6 +4928,10 @@ mod tests {
         }
         assert!(has_note(&f, "parent loop"));
         assert!(has_note(&f, "orphaned"));
+        assert!(has_note(&f, "system files under $Extend"));
+        // Only the parent loop makes this listing incomplete; the root index matches.
+        assert_eq!(incs(&f), [reason::RECORDS_SKIPPED]);
+        assert!(!ents(&f).iter().any(|e| e.flags.contains(&FLAG_INDEX_ONLY)));
     }
 
     #[test]
@@ -3555,6 +5041,19 @@ mod tests {
         let cases: Vec<Case> = vec![
             (fat12_image(), vec![(0, 23 * 512)]),
             (
+                fat_band_image(4086),
+                vec![(0, 512), (512, 64), (65 * 512, 2 * 512)],
+            ),
+            (
+                ntfs_index_image(),
+                vec![
+                    (0, 512),
+                    (nt_rec_off(5), 1024),
+                    (nt_rec_off(27), 12 * 1024),
+                    (NT_INDX_LCN * 512, 4096),
+                ],
+            ),
+            (
                 fat32_mbr_image(512),
                 vec![
                     (0, 512),
@@ -3593,6 +5092,25 @@ mod tests {
                 }
                 let f = run_with(&mut dev, lim);
                 assert!(ents(&f).len() <= 300);
+                let x = ExtractLimits {
+                    max_file_bytes: 64 << 10,
+                    max_total_bytes: 1 << 20,
+                    max_files: 64,
+                    max_read_bytes: 4 << 20,
+                };
+                let mut total = 0u64;
+                extract(
+                    &mut dev,
+                    &lim,
+                    &x,
+                    &mut |_| true,
+                    &mut |_, c, _| {
+                        assert!(c.len() <= EXTRACT_CHUNK);
+                        total += c.len() as u64;
+                    },
+                    &mut |_| {},
+                );
+                assert!(total <= x.max_total_bytes);
                 for (pos, old) in undo.into_iter().rev() {
                     dev.data[pos] = old;
                 }
@@ -3608,6 +5126,7 @@ mod tests {
         }
         let f = run(img);
         assert!(has_note(&f, "loops back to cluster 3"), "{f:#?}");
+        assert!(incs(&f).contains(&reason::CHAIN_LOOP));
         let last: Vec<_> = ents(&f)
             .into_iter()
             .filter(|e| e.path == "\\DOCS\\LAST.TXT")
@@ -3631,6 +5150,7 @@ mod tests {
         );
         let f = run(img);
         assert!(has_note(&f, "directory loop"), "{f:#?}");
+        assert!(incs(&f).contains(&reason::DIR_CYCLE));
         find(&f, "\\SUB\\SELF");
         assert!(!ents(&f).iter().any(|e| e.path.starts_with("\\SUB\\SELF\\")));
         // HID's contents are listed once (under whichever path reached it first).
@@ -3878,5 +5398,753 @@ mod tests {
             clean_name("a\\b/c\u{7}d\u{202E}"),
             "a\u{FFFD}b\u{FFFD}c\u{FFFD}d\u{202E}"
         );
+    }
+
+    // ---- FAT width differential ------------------------------------------------------------
+
+    /// FAT12/16 superfloppy with exactly `clusters` clusters. The FAT bytes are chosen so the
+    /// two widths disagree: read as FAT12, DIR spans clusters 2 and 3 (HIDDEN.EXE lives in 3);
+    /// read as FAT16, DIR is cluster 2 only.
+    fn fat_band_image(clusters: usize) -> Vec<u8> {
+        let (rsvd, fatsz, root_secs) = (1usize, 16usize, 32usize);
+        let data = rsvd + 2 * fatsz + root_secs;
+        let total = data + clusters;
+        let mut img = vec![0u8; total * 512];
+        put(&mut img, 0, &[0xEB, 0x3C, 0x90]);
+        put(&mut img, 3, b"MSDOS5.0");
+        put16(&mut img, 11, 512);
+        img[13] = 1;
+        put16(&mut img, 14, rsvd as u16);
+        img[16] = 2;
+        put16(&mut img, 17, 512);
+        put16(&mut img, 19, total as u16);
+        img[21] = 0xF8;
+        put16(&mut img, 22, fatsz as u16);
+        sig(&mut img, 0);
+        for fat in [rsvd * 512, (rsvd + fatsz) * 512] {
+            put(&mut img, fat, &[0xF8, 0xFF, 0xFF, 0x03, 0xF0, 0xFF]);
+        }
+        let root = [
+            dirent(sfn("DIR"), 0x10, 2, 0),
+            dirent(sfn("ROOT.TXT"), 0x20, 0, 5),
+        ]
+        .concat();
+        put(&mut img, (rsvd + 2 * fatsz) * 512, &root);
+        let mut dir = [dot(2), dotdot(0), dirent(sfn("A.TXT"), 0x20, 0, 1)].concat();
+        for i in 1..=13 {
+            dir.extend(dirent(sfn(&format!("F{i:02}.TXT")), 0x20, 0, i));
+        }
+        put(&mut img, data * 512, &dir);
+        put(
+            &mut img,
+            (data + 1) * 512,
+            &dirent(sfn("HIDDEN.EXE"), 0x20, 0, 666),
+        );
+        img
+    }
+
+    #[test]
+    fn fat_ambiguous_width_lists_both_readings() {
+        for (clusters, fs) in [(4084, "FAT12"), (4085, "FAT16"), (4086, "FAT16")] {
+            let f = run(fat_band_image(clusters));
+            assert_eq!(vols(&f)[0].fs, fs);
+            assert!(
+                has_note(&f, &format!("ambiguous FAT width ({clusters} clusters)")),
+                "{f:#?}"
+            );
+            assert!(incs(&f).contains(&reason::AMBIGUOUS_FAT));
+            let hidden = find(&f, "\\DIR\\HIDDEN.EXE");
+            assert_eq!(hidden.flags, ["executable", "fat-ambiguous"]);
+            let a = ents(&f).iter().filter(|e| e.path == "\\DIR\\A.TXT").count();
+            assert_eq!(a, 1, "duplicates must be merged");
+            assert_eq!(ents(&f).len(), 2 + 1 + 13 + 1, "{:#?}", ents(&f));
+            assert!(
+                ents(&f)
+                    .iter()
+                    .all(|e| e.flags.contains(&FLAG_FAT_AMBIGUOUS))
+            );
+        }
+        // Clear of the band: one reading, no flag.
+        let f = run(fat_band_image(4070));
+        assert_eq!(vols(&f)[0].fs, "FAT12");
+        find(&f, "\\DIR\\HIDDEN.EXE");
+        assert!(!incs(&f).contains(&reason::AMBIGUOUS_FAT));
+        assert!(
+            ents(&f)
+                .iter()
+                .all(|e| e.flags.is_empty() || e.path.ends_with(".EXE"))
+        );
+        let f = run(fat_band_image(4100));
+        assert_eq!(vols(&f)[0].fs, "FAT16");
+        assert!(!ents(&f).iter().any(|e| e.path.ends_with("HIDDEN.EXE")));
+        assert!(
+            !ents(&f)
+                .iter()
+                .any(|e| e.flags.contains(&FLAG_FAT_AMBIGUOUS))
+        );
+    }
+
+    // ---- NTFS hard links, metafile parents, root index -------------------------------------
+
+    #[test]
+    fn ntfs_hard_links_each_listed() {
+        let mut img = ntfs_image();
+        let recs = [
+            (
+                26,
+                nt_record(1, 3, &[nt_si(0x06, FT), nt_fn(5, 5, "hid", 1)]),
+            ),
+            (
+                27,
+                nt_record(
+                    1,
+                    1,
+                    &[
+                        nt_si(0x20, FT),
+                        nt_fn(30, 1, "photo.jpg", 1),
+                        nt_fn(26, 1, "invoice.pdf.exe", 1),
+                        nt_fn(26, 1, "INVOIC~2.EXE", 2),
+                        nt_fn(30, 1, "photo.jpg", 1),
+                        nt_attr_res(0x80, &[0x42; 10]),
+                    ],
+                ),
+            ),
+            (28, nt_record(1, 1, &[nt_fn(5, 5, "DOSONLY.TXT", 2)])),
+        ];
+        for (n, r) in &recs {
+            put(&mut img, nt_rec_off(*n), r);
+        }
+        let f = run(img);
+        let photo = find(&f, "\\folder\\photo.jpg");
+        assert!(photo.flags.is_empty() && photo.size == 10);
+        let inv = find(&f, "\\hid\\invoice.pdf.exe");
+        assert_eq!(inv.flags, ["executable", "double-extension"]);
+        assert_eq!(inv.size, 10);
+        assert_eq!(find(&f, "\\hid").flags, ["hidden-dir"]);
+        find(&f, "\\DOSONLY.TXT"); // DOS-only name kept: the record has nothing else
+        assert!(!ents(&f).iter().any(|e| e.path.contains("INVOIC~2")));
+        assert_eq!(ents(&f).len(), 5 + 4, "{:#?}", ents(&f));
+        assert!(has_note(&f, "MFT record 27 has 2 names"), "{f:#?}");
+        // Each link counts against the entry limit.
+        let lim = Limits {
+            max_entries: 7,
+            ..Limits::default()
+        };
+        let mut img2 = ntfs_image();
+        for (n, r) in &recs {
+            put(&mut img2, nt_rec_off(*n), r);
+        }
+        let f = run_with(&mut Mem::new(img2, 512), lim);
+        assert_eq!(ents(&f).len(), 7);
+        assert!(incs(&f).contains(&reason::ENTRY_LIMIT));
+    }
+
+    #[test]
+    fn ntfs_names_per_record_are_capped() {
+        let mut attrs: Vec<Vec<u8>> = (0..100)
+            .map(|i| nt_fn(30, 1, &format!("n{i:03}"), 1))
+            .collect();
+        attrs.insert(1, nt_fn(30, 1, "n000", 1)); // duplicate (parent, name)
+        let mut r = nt_record_sized(16384, 1, 1, &attrs);
+        let m = parse_mft_record(&mut r).unwrap();
+        assert_eq!(m.names.len(), MAX_LINKS);
+        assert!(m.names_capped);
+        assert_eq!(m.names[1].name, "n001");
+        let node = NtNode::from_rec(m, 40).unwrap();
+        assert_eq!(node.links.len(), MAX_LINKS);
+        assert!(node.capped);
+    }
+
+    const NT_INDX_LCN: usize = 200;
+
+    /// ntfs_image plus: a root index with an INDX block (ghost.lnk only in the index, and
+    /// payload.exe both in the index and hanging off $Bitmap), and notes.txt under $Extend.
+    fn ntfs_index_image() -> Vec<u8> {
+        let mut img = ntfs_image();
+        let root = nt_record(
+            5,
+            3,
+            &[
+                nt_si(6, FT),
+                nt_fn(5, 5, ".", 3),
+                nt_index_root(&[nt_ientry(0, "$MFT", 3, 6, 0), nt_iend(Some(0))], true),
+                nt_attr_nonres_named(0xA0, "$I30", &[0x21, 8, NT_INDX_LCN as u8, 0, 0], 4096),
+            ],
+        );
+        put(&mut img, nt_rec_off(5), &root);
+        let block = nt_indx(
+            0,
+            &[
+                nt_ientry(32, "desktop.ini", 1, 6, 10),
+                nt_ientry(32, "DESKTO~1.INI", 2, 6, 10),
+                nt_ientry(30, "folder", 1, 0x1000_0000, 0),
+                nt_ientry(39, "ghost.lnk", 1, 0x20, 777),
+                nt_ientry(38, "payload.exe", 1, 0x20, 4096),
+                nt_iend(None),
+            ],
+        );
+        put(&mut img, NT_INDX_LCN * 512, &block);
+        let recs = [
+            (
+                38,
+                nt_record(
+                    1,
+                    1,
+                    &[
+                        nt_si(0x20, FT),
+                        nt_fn(6, 6, "payload.exe", 1),
+                        nt_attr_res(0x80, &[0; 3]),
+                    ],
+                ),
+            ),
+            (
+                29,
+                nt_record(1, 1, &[nt_si(0x20, FT), nt_fn(11, 11, "notes.txt", 1)]),
+            ),
+        ];
+        for (n, r) in &recs {
+            put(&mut img, nt_rec_off(*n), r);
+        }
+        img
+    }
+
+    #[test]
+    fn ntfs_metafile_parents_and_root_index() {
+        let f = run(ntfs_index_image());
+        assert_eq!(
+            find(&f, "\\<metafile-6>\\payload.exe").flags,
+            ["executable", "hidden-in-metafile"]
+        );
+        assert_eq!(
+            find(&f, "\\<metafile-11>\\notes.txt").flags,
+            ["hidden-in-metafile"]
+        );
+        let ghost = find(&f, "\\ghost.lnk");
+        assert_eq!(ghost.flags, ["shortcut", "index-only"]);
+        assert_eq!(ghost.size, 777);
+        assert_eq!(
+            find(&f, "\\payload.exe").flags,
+            ["executable", "index-only"]
+        );
+        // Names the MFT already places in the root are not repeated; 8.3 aliases are skipped.
+        let d: Vec<&Entry> = ents(&f)
+            .into_iter()
+            .filter(|e| e.path == "\\desktop.ini")
+            .collect();
+        assert_eq!(d.len(), 1);
+        assert!(!d[0].flags.contains(&FLAG_INDEX_ONLY));
+        assert!(
+            !ents(&f)
+                .iter()
+                .any(|e| e.path.contains("DESKTO~1") || e.path.contains("$"))
+        );
+        assert!(has_note(&f, "hang off NTFS metafiles"));
+        assert!(has_note(&f, "root directory index"));
+        assert!(has_note(&f, "system files under $Extend"));
+        assert!(!incs(&f).contains(&reason::ROOT_INDEX), "{f:#?}");
+        // A torn INDX block: the cross-check is reported as partial, nothing invented.
+        let mut img = ntfs_index_image();
+        img[NT_INDX_LCN * 512 + 1022] ^= 0xFF;
+        let f = run(img);
+        assert!(!ents(&f).iter().any(|e| e.path == "\\ghost.lnk"));
+        assert!(incs(&f).contains(&reason::ROOT_INDEX), "{f:#?}");
+        // Without a root index at all: also partial, never silent.
+        let mut img = ntfs_image();
+        put(
+            &mut img,
+            nt_rec_off(5),
+            &nt_record(5, 3, &[nt_si(6, FT), nt_fn(5, 5, ".", 3)]),
+        );
+        let f = run(img);
+        assert!(incs(&f).contains(&reason::ROOT_INDEX));
+    }
+
+    // ---- root first ------------------------------------------------------------------------
+
+    #[test]
+    fn root_level_entries_come_first() {
+        let lim = Limits {
+            max_entries: 4,
+            ..Limits::default()
+        };
+        let f = run_with(&mut Mem::new(fat32_mbr_image(512), 512), lim);
+        for p in ["\\README.TXT", "\\DOCS", "\\photo.jpg.lnk", "\\DESKTOP.INI"] {
+            find(&f, p);
+        }
+        let lim = Limits {
+            max_entries: 3,
+            ..Limits::default()
+        };
+        let f = run_with(&mut Mem::new(exfat_image(), 512), lim);
+        find(&f, "\\after.lnk");
+        assert!(!ents(&f).iter().any(|e| e.path == "\\dir\\run.ps1"));
+        let lim = Limits {
+            max_entries: 2,
+            ..Limits::default()
+        };
+        let f = run_with(&mut Mem::new(ntfs_image(), 512), lim);
+        let paths: Vec<&str> = ents(&f).iter().map(|e| e.path.as_str()).collect();
+        assert_eq!(paths, ["\\desktop.ini", "\\folder"]);
+    }
+
+    // ---- incomplete listings ---------------------------------------------------------------
+
+    /// fat32_mbr_image with DOCS spread over clusters 3, 5..=24 holding `n` subdirectories
+    /// D00000.. whose first clusters are `first(i)`.
+    fn many_dirs_image(n: usize, first: impl Fn(usize) -> u32) -> Vec<u8> {
+        let mut img = fat32_mbr_image(512);
+        let chain: Vec<usize> = std::iter::once(3).chain(5..=24).collect();
+        for fat in [FAT32_PART + 32 * 512, FAT32_PART + 96 * 512] {
+            for w in chain.windows(2) {
+                put32(&mut img, fat + 4 * w[0], w[1] as u32);
+            }
+            put32(&mut img, fat + 4 * 24, 0x0FFF_FFFF);
+            for i in 0..n {
+                let c = first(i) as usize;
+                if c < 8000 {
+                    put32(&mut img, fat + 4 * c, 0x0FFF_FFFF);
+                }
+            }
+        }
+        let mut docs = [dot(3), dotdot(0)].concat();
+        for i in 0..n {
+            docs.extend(dirent(sfn(&format!("D{i:05}")), 0x10, first(i), 0));
+        }
+        for (k, chunk) in docs.chunks(512).enumerate() {
+            put(&mut img, FAT32_DATA + (chain[k] - 2) * 512, chunk);
+        }
+        img
+    }
+
+    fn assert_prefixed(f: &[Found]) {
+        // Every Incomplete comes with at least one "incomplete: " note (unless notes overflowed).
+        if !incs(f).is_empty() && !incs(f).contains(&reason::NOTES_SUPPRESSED) {
+            assert!(notes(f).iter().any(|n| n.starts_with(INCOMPLETE)), "{f:#?}");
+        }
+        let mut r = incs(f);
+        r.sort_unstable();
+        let before = r.len();
+        r.dedup();
+        assert_eq!(before, r.len(), "each reason once");
+    }
+
+    #[test]
+    fn every_limit_path_reports_incomplete() {
+        let check = |f: &[Found], r: &str| {
+            assert!(incs(f).contains(&r), "{r} missing: {f:#?}");
+            assert_prefixed(f);
+        };
+        // Clean images: complete.
+        for img in [
+            fat12_image(),
+            gpt_image(),
+            exfat_image(),
+            fat32_mbr_image(512),
+        ] {
+            let f = run(img);
+            assert!(incs(&f).is_empty(), "{f:#?}");
+            assert!(!notes(&f).iter().any(|n| n.starts_with(INCOMPLETE)));
+        }
+        // Entry limit, depth limit, read budget.
+        let lim = Limits {
+            max_entries: 3,
+            ..Limits::default()
+        };
+        check(
+            &run_with(&mut Mem::new(fat12_image(), 512), lim),
+            reason::ENTRY_LIMIT,
+        );
+        let lim = Limits {
+            max_depth: 1,
+            ..Limits::default()
+        };
+        check(
+            &run_with(&mut Mem::new(fat12_image(), 512), lim),
+            reason::DEPTH_LIMIT,
+        );
+        let lim = Limits {
+            max_read_bytes: 8 * 1024,
+            ..Limits::default()
+        };
+        check(
+            &run_with(&mut Mem::new(fat32_mbr_image(512), 512), lim),
+            reason::READ_BUDGET,
+        );
+        // One read error; then a device that keeps failing until it is given up.
+        let mut dev = Mem::new(fat12_image(), 512);
+        dev.fail = true;
+        check(&run_with(&mut dev, Limits::default()), reason::READ_ERROR);
+        let mut dev = Mem::new(many_dirs_image(300, |i| 1000 + i as u32), 512);
+        dev.fail_from = Some(((FAT32_DATA + 998 * 512) / 512) as u64);
+        let f = run_with(&mut dev, Limits::default());
+        check(&f, reason::DEVICE_GAVE_UP);
+        assert!(has_note(&f, "read errors; the device was given up"));
+        // Directory size cap: DOCS chained over 4198 clusters (> 2 MiB).
+        let mut img = fat32_mbr_image(512);
+        for fat in [FAT32_PART + 32 * 512, FAT32_PART + 96 * 512] {
+            for c in 5..4200u32 {
+                put32(&mut img, fat + 4 * c as usize, c + 1);
+            }
+            put32(&mut img, fat + 4 * 4200, 0x0FFF_FFFF);
+        }
+        check(&run(img), reason::DIR_SIZE_CAP);
+        // Partitions: clamped, and both GPT headers bad.
+        let mut img = fat32_mbr_image(512);
+        put32(&mut img, 458, u32::MAX);
+        check(&run(img), reason::PARTITION_SKIPPED);
+        let mut img = gpt_image();
+        img[512 + 7] = b'X';
+        check(&run(img), reason::GPT_UNUSABLE);
+        // Something that is not FAT/exFAT/NTFS (a blank partition is not reported).
+        let mut img = fat32_mbr_image(512);
+        img[FAT32_PART..FAT32_PART + 512].fill(0xAB);
+        check(&run(img), reason::UNKNOWN_FS);
+        let mut img = fat32_mbr_image(512);
+        img[FAT32_PART..FAT32_PART + 512].fill(0);
+        assert!(incs(&run(img)).is_empty());
+        // NTFS: record scan cap (a long sparse tail of empty records).
+        let mut img = ntfs_image();
+        let runs = [0x11, 40, 16, 0x11, 40, 104, 0x02, 0x10, 0x27, 0];
+        let rec0 = nt_record(
+            1,
+            1,
+            &[
+                nt_si(6, FT),
+                nt_fn(5, 5, "$MFT", 3),
+                nt_attr_nonres(0x80, &runs, (80 + 10_000) * 512),
+            ],
+        );
+        put(&mut img, nt_rec_off(0), &rec0);
+        let lim = Limits {
+            max_entries: 10,
+            ..Limits::default()
+        };
+        check(
+            &run_with(&mut Mem::new(img, 512), lim),
+            reason::MFT_SCAN_CAP,
+        );
+        // Unsupported device.
+        check(
+            &run_with(&mut Mem::new(vec![0; 4096], 100), Limits::default()),
+            reason::UNSUPPORTED_DEVICE,
+        );
+    }
+
+    #[test]
+    fn incomplete_survives_the_note_cap() {
+        // 300 subdirectories with invalid first clusters: more notes than the cap, then the
+        // entry limit. The Incomplete events still arrive.
+        let lim = Limits {
+            max_entries: 290,
+            ..Limits::default()
+        };
+        let f = run_with(
+            &mut Mem::new(many_dirs_image(300, |i| 9000 + i as u32), 512),
+            lim,
+        );
+        assert_eq!(notes(&f).len(), MAX_NOTES + 1);
+        for r in [
+            reason::BROKEN_CHAIN,
+            reason::NOTES_SUPPRESSED,
+            reason::ENTRY_LIMIT,
+        ] {
+            assert!(incs(&f).contains(&r), "{r}: {:?}", incs(&f));
+        }
+        assert_eq!(ents(&f).len(), 290);
+    }
+
+    #[test]
+    fn ntfs_extend_allowlist_only() {
+        let mut img = ntfs_image();
+        let recs = [
+            (
+                24,
+                nt_record(1, 1, &[nt_si(6, FT), nt_fn(11, 11, "$Evil.exe", 3)]),
+            ),
+            (
+                28,
+                nt_record(1, 3, &[nt_si(6, FT), nt_fn(11, 11, "$RmMetadata", 3)]),
+            ),
+            (
+                26,
+                nt_record(1, 3, &[nt_si(6, FT), nt_fn(28, 1, "$TxfLog", 3)]),
+            ),
+            (
+                27,
+                nt_record(1, 1, &[nt_si(6, FT), nt_fn(26, 1, "$TxfLog.blf", 3)]),
+            ),
+            (
+                29,
+                nt_record(
+                    1,
+                    1,
+                    &[
+                        nt_si(6, FT),
+                        nt_fn(26, 1, "$TxfLogContainer00000000000000000001", 3),
+                    ],
+                ),
+            ),
+            (
+                38,
+                nt_record(1, 1, &[nt_si(6, FT), nt_fn(26, 1, "$Tops2", 3)]),
+            ),
+            // A real name but without the hidden+system attributes NTFS gives it.
+            (
+                39,
+                nt_record(1, 1, &[nt_si(0x20, FT), nt_fn(11, 11, "$ObjId", 3)]),
+            ),
+        ];
+        for (n, r) in &recs {
+            put(&mut img, nt_rec_off(*n), r);
+        }
+        let f = run(img);
+        assert_eq!(
+            find(&f, "\\<metafile-11>\\$Evil.exe").flags,
+            ["executable", "hidden-in-metafile"]
+        );
+        assert_eq!(
+            find(&f, "\\<metafile-11>\\$RmMetadata\\$TxfLog\\$Tops2").flags,
+            ["hidden-in-metafile"]
+        );
+        assert_eq!(
+            find(&f, "\\<metafile-11>\\$ObjId").flags,
+            ["hidden-in-metafile"]
+        );
+        for gone in [
+            "$Quota",
+            "$RmMetadata\\$TxfLog\\$TxfLog.blf",
+            "TxfLogContainer",
+        ] {
+            assert!(!ents(&f).iter().any(|e| e.path.ends_with(gone)), "{gone}");
+        }
+        assert!(!ents(&f).iter().any(|e| e.path.ends_with("\\$RmMetadata")));
+        assert!(
+            has_note(&f, "5 NTFS system files under $Extend omitted"),
+            "{f:#?}"
+        );
+        assert!(extend_system_file(
+            "\\$RmMetadata\\$TxfLog\\$TxfLogContainer00000000000000000002"
+        ));
+        assert!(!extend_system_file(
+            "\\$RmMetadata\\$TxfLog\\$TxfLogContainer1.exe"
+        ));
+        assert!(!extend_system_file("\\$Evil.exe"));
+    }
+
+    // ---- extract ---------------------------------------------------------------------------
+
+    fn pattern(n: usize, seed: u8) -> Vec<u8> {
+        (0..n)
+            .map(|i| (i as u8).wrapping_mul(31).wrapping_add(seed))
+            .collect()
+    }
+
+    #[derive(Default, Debug)]
+    struct Got {
+        data: Vec<u8>,
+        lasts: usize,
+    }
+
+    fn extract_with(
+        dev: &mut Mem,
+        lim: Limits,
+        x: ExtractLimits,
+        want: &dyn Fn(&Entry) -> bool,
+    ) -> (Vec<Found>, HashMap<String, Got>) {
+        let mut found = Vec::new();
+        let mut got: HashMap<String, Got> = HashMap::new();
+        {
+            let mut wanted = |e: &Entry| {
+                assert!(!e.dir, "want() is never asked about directories");
+                want(e)
+            };
+            let mut sink = |e: &Entry, chunk: &[u8], last: bool| {
+                assert!(chunk.len() <= EXTRACT_CHUNK);
+                let g = got.entry(e.path.clone()).or_default();
+                assert_eq!(g.lasts, 0, "{}: data after the last chunk", e.path);
+                g.data.extend_from_slice(chunk);
+                g.lasts += usize::from(last);
+            };
+            extract(dev, &lim, &x, &mut wanted, &mut sink, &mut |f| {
+                found.push(f)
+            });
+        }
+        assert!(got.values().all(|g| g.lasts == 1), "{got:?}");
+        (found, got)
+    }
+
+    fn two_files(e: &Entry) -> bool {
+        e.path == "\\README.TXT" || e.path == "\\photo.jpg.lnk"
+    }
+
+    #[test]
+    fn extract_fat32_files() {
+        let img = fat32_mbr_image(512);
+        let listing = run(img.clone());
+        let (f, got) = extract_with(
+            &mut Mem::new(img, 512),
+            Limits::default(),
+            ExtractLimits::default(),
+            &two_files,
+        );
+        assert_eq!(ents(&f), ents(&listing), "extract lists exactly like scan");
+        assert_eq!(vols(&f), vols(&listing));
+        assert_eq!(got.len(), 2);
+        assert_eq!(got["\\README.TXT"].data, pattern(42, 1));
+        assert_eq!(got["\\photo.jpg.lnk"].data, pattern(900, 2)); // clusters 7, then 10
+        assert!(incs(&f).is_empty(), "{f:#?}");
+    }
+
+    #[test]
+    fn extract_exfat_files() {
+        let (f, got) = extract_with(
+            &mut Mem::new(exfat_image(), 512),
+            Limits::default(),
+            ExtractLimits::default(),
+            &|e| e.path != "\\dir\\run.ps1",
+        );
+        assert_eq!(got["\\hello.txt"].data, pattern(1234, 3)); // FAT chain 6 -> 7 -> 8
+        let mut after = pattern(20, 4); // NoFatChain; zeros past ValidDataLength
+        after.resize(55, 0);
+        assert_eq!(got["\\after.lnk"].data, after);
+        assert!(incs(&f).is_empty(), "{f:#?}");
+    }
+
+    #[test]
+    fn extract_ntfs_files() {
+        let (f, got) = extract_with(
+            &mut Mem::new(ntfs_image(), 512),
+            Limits::default(),
+            ExtractLimits::default(),
+            &|_| true,
+        );
+        assert_eq!(got["\\folder\\doc.txt"].data, b"hello"); // resident
+        assert_eq!(got["\\desktop.ini"].data, [0u8; 10]);
+        let mut inv = pattern(1024, 5); // run at LCN 220
+        inv.extend([0u8; 1024]); // sparse run
+        inv.extend(&pattern(1024, 6)[..752]); // run at LCN 224, up to the initialized size
+        inv.extend([0u8; 200]); // past the initialized size
+        assert_eq!(got["\\folder\\invoice.pdf.exe"].data, inv);
+        assert!(got["\\<orphaned>\\orphan.txt"].data.is_empty()); // no $DATA: empty stream
+        assert_eq!(incs(&f), [reason::RECORDS_SKIPPED]);
+        // Compressed data is not streamed (no LZNT1 decoder), and that is reported.
+        let mut img = ntfs_image();
+        let mut data = nt_attr_nonres_init(0x80, &NT_INV_RUNS, 3000, 2800);
+        data[12] = 0x01;
+        let rec = nt_record(
+            2,
+            1,
+            &[nt_si(0x20, FT), nt_fn(30, 1, "invoice.pdf.exe", 1), data],
+        );
+        put(&mut img, nt_rec_off(33), &rec);
+        let (f, got) = extract_with(
+            &mut Mem::new(img, 512),
+            Limits::default(),
+            ExtractLimits::default(),
+            &|_| true,
+        );
+        assert!(!got.contains_key("\\folder\\invoice.pdf.exe"));
+        assert!(incs(&f).contains(&reason::EXTRACT_SKIPPED));
+        assert!(has_note(&f, "invoice.pdf.exe: compressed or encrypted"));
+    }
+
+    #[test]
+    fn extract_looping_chain_and_huge_size() {
+        let mut img = fat32_mbr_image(512);
+        let root = FAT32_DATA..FAT32_DATA + 512;
+        let at = |img: &[u8], name: &[u8]| {
+            FAT32_DATA
+                + img[root.clone()]
+                    .windows(11)
+                    .position(|w| w == name)
+                    .unwrap()
+        };
+        // photo.jpg.lnk claims 1500 bytes and its chain runs 7 -> 10 -> 7.
+        let photo = at(&img, b"PHOTOJ~1LNK");
+        put32(&mut img, photo + 28, 1500);
+        for fat in [FAT32_PART + 32 * 512, FAT32_PART + 96 * 512] {
+            put32(&mut img, fat + 4 * 10, 7);
+        }
+        // README.TXT claims 4 GiB with a one-cluster chain.
+        let readme = at(&img, &sfn("README.TXT"));
+        put32(&mut img, readme + 28, u32::MAX);
+        let (f, got) = extract_with(
+            &mut Mem::new(img, 512),
+            Limits::default(),
+            ExtractLimits::default(),
+            &two_files,
+        );
+        let mut photo = pattern(900, 2);
+        photo.resize(1024, 0); // clusters 7 and 10, then the loop is caught
+        assert_eq!(got["\\photo.jpg.lnk"].data, photo);
+        let mut readme = pattern(42, 1);
+        readme.resize(512, 0); // one cluster, then the chain ends
+        assert_eq!(got["\\README.TXT"].data, readme);
+        for r in [reason::CHAIN_LOOP, reason::FILE_CUT, reason::BROKEN_CHAIN] {
+            assert!(incs(&f).contains(&r), "{r}: {f:#?}");
+        }
+        assert!(has_note(
+            &f,
+            "\\README.TXT: 4294967295 bytes; only the first 67108864"
+        ));
+    }
+
+    #[test]
+    fn extract_limits() {
+        let img = fat32_mbr_image(512);
+        let go = |x: ExtractLimits| {
+            extract_with(
+                &mut Mem::new(img.clone(), 512),
+                Limits::default(),
+                x,
+                &two_files,
+            )
+        };
+        let (f, got) = go(ExtractLimits {
+            max_file_bytes: 100,
+            ..ExtractLimits::default()
+        });
+        assert_eq!(got["\\README.TXT"].data, pattern(42, 1));
+        assert_eq!(got["\\photo.jpg.lnk"].data, pattern(900, 2)[..100]);
+        assert!(incs(&f).contains(&reason::FILE_CUT));
+        assert!(has_note(
+            &f,
+            "\\photo.jpg.lnk: 900 bytes; only the first 100 extracted"
+        ));
+        let (f, got) = go(ExtractLimits {
+            max_files: 1,
+            ..ExtractLimits::default()
+        });
+        assert_eq!(got.len(), 1);
+        assert!(got.contains_key("\\README.TXT"));
+        assert!(incs(&f).contains(&reason::EXTRACT_LIMIT));
+        assert!(has_note(
+            &f,
+            "extraction stopped at 1 files; \\photo.jpg.lnk"
+        ));
+        let (f, got) = go(ExtractLimits {
+            max_total_bytes: 50,
+            ..ExtractLimits::default()
+        });
+        assert_eq!(got["\\README.TXT"].data.len(), 42);
+        assert_eq!(got["\\photo.jpg.lnk"].data, pattern(900, 2)[..8]);
+        assert!(incs(&f).contains(&reason::EXTRACT_LIMIT));
+        // Listing and data share one read budget.
+        let mut dev = Mem::new(img.clone(), 512);
+        let lim = Limits {
+            max_read_bytes: 16 * 1024,
+            ..Limits::default()
+        };
+        // The listing takes 16 KiB (four 4 KiB pages); README.TXT and the first cluster of
+        // photo.jpg.lnk fit in the extra 1 KiB, its second cluster does not.
+        let x = ExtractLimits {
+            max_read_bytes: 1024,
+            ..ExtractLimits::default()
+        };
+        let (f, got) = extract_with(&mut dev, lim, x, &two_files);
+        assert!(dev.read_bytes <= 17 * 1024, "{}", dev.read_bytes);
+        assert!(incs(&f).contains(&reason::READ_BUDGET), "{f:#?}");
+        assert_eq!(got["\\README.TXT"].data, pattern(42, 1));
+        assert_eq!(got["\\photo.jpg.lnk"].data, pattern(900, 2)[..512]);
     }
 }

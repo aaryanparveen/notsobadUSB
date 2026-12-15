@@ -627,12 +627,13 @@ pub fn scan(m: Msc, out: &Out, stop: &AtomicBool) {
                     ],
                 )
             }
-            Found::Note(n) => {
-                if n.starts_with("incomplete: ") && cut_short.is_none() {
-                    cut_short = Some(n.trim_start_matches("incomplete: ").to_string());
+            // The parser's structured signal: every early exit or skip, never capped.
+            Found::Incomplete(reason) => {
+                if cut_short.is_none() {
+                    cut_short = Some(reason);
                 }
-                out.fields("NOTE", &[format!("unit {lun}: {n}")])
             }
+            Found::Note(n) => out.fields("NOTE", &[format!("unit {lun}: {n}")]),
         };
         // Hostile data parsed in an elevated process: safe Rust, and a panic only ends this scan.
         let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
