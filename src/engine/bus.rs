@@ -1,0 +1,245 @@
+//! Event bus: the single consumer of engine events.
+//!
+//! Writes the JSONL journal, notices when a block window ends, runs hook self-tests
+//! (and re-installs the hook if Windows dropped it), and forwards events to the UI.
+
+use std::fs::{File, OpenOptions};
+use std::io::{BufWriter, Write};
+use std::path::PathBuf;
+use std::sync::atomic::Ordering::*;
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
+use std::time::Duration;
+
+use super::{Engine, Event, IfaceClass, Stamped, hook};
+use crate::win::{json_str, local_clock, local_timestamp, tick_ms};
+
+struct Journal {
+    dir: PathBuf,
+    day: String,
+    out: Option<BufWriter<File>>,
+}
+
+impl Journal {
+    fn new() -> Self {
+        Journal { dir: crate::win::data_dir().join("logs"), day: String::new(), out: None }
+    }
+
+    fn write(&mut self, stamp: &str, body: &str) {
+        let day = &stamp[..10];
+        if self.out.is_none() || self.day != day {
+            let _ = std::fs::create_dir_all(&self.dir);
+            let path = self.dir.join(format!("goodusb-{day}.jsonl"));
+            self.out = OpenOptions::new().create(true).append(true).open(path).ok().map(BufWriter::new);
+            self.day = day.to_string();
+        }
+        if let Some(out) = self.out.as_mut() {
+            let _ = writeln!(out, "{{\"t\":{},{}}}", json_str(stamp), body);
+        }
+    }
+
+    fn flush(&mut self) {
+        if let Some(out) = self.out.as_mut() {
+            let _ = out.flush();
+        }
+    }
+}
+
+fn class_json(c: IfaceClass) -> String {
+    json_str(c.label())
+}
+
+/// JSON body for the journal, or `None` for events that are not journaled.
+fn to_json(ev: &Event, record_keys: bool) -> Option<String> {
+    Some(match ev {
+        Event::Armed { baseline } => format!("\"event\":\"ARMED\",\"baseline_devices\":{baseline}"),
+        Event::Disarmed => "\"event\":\"DISARMED\"".into(),
+        Event::HookInstalled { ok, err } => format!("\"event\":\"HOOK_INSTALLED\",\"ok\":{ok},\"err\":{err}"),
+        Event::WatchRegistered { ok } => format!("\"event\":\"DEVNOTIFY_REGISTERED\",\"ok\":{ok}"),
+        Event::SelfTest { ok, elevated_fg } => {
+            format!("\"event\":\"{}\",\"elevated_foreground\":{elevated_fg}", if *ok { "SELFTEST_OK" } else { "SELFTEST_FAILED" })
+        }
+        Event::Iface(i) => format!(
+            "\"event\":\"{}\",\"class\":{},\"guid\":{},\"instance\":{},\"new\":{},\"usb\":{},\"usb_root\":{},\"iface\":{}",
+            if i.arrival { "IFACE_ARRIVAL" } else { "IFACE_REMOVAL" },
+            class_json(i.class),
+            json_str(&i.guid),
+            json_str(&i.instance),
+            i.is_new,
+            i.on_usb,
+            i.usb_root.as_deref().map(json_str).unwrap_or_else(|| "null".into()),
+            json_str(&i.path)
+        ),
+        Event::Volume { arrival, letters } => {
+            format!("\"event\":\"{}\",\"letters\":{}", if *arrival { "VOLUME_MOUNTED" } else { "VOLUME_REMOVED" }, json_str(letters))
+        }
+        Event::BlockStart { reason, until } => format!(
+            "\"event\":\"BLOCK_START\",\"reason\":{},\"seconds\":{:.1}",
+            json_str(reason.label()),
+            until.saturating_sub(tick_ms()) as f64 / 1000.0
+        ),
+        Event::BlockExtended { reason, until } => format!(
+            "\"event\":\"BLOCK_EXTENDED\",\"reason\":{},\"seconds\":{:.1}",
+            json_str(reason.label()),
+            until.saturating_sub(tick_ms()) as f64 / 1000.0
+        ),
+        Event::BlockEnd { keys, threat, released } => {
+            format!("\"event\":\"BLOCK_END\",\"keys_blocked\":{keys},\"threat\":{threat},\"released_by_user\":{released}")
+        }
+        Event::Key(k) => {
+            if !record_keys {
+                return None;
+            }
+            format!(
+                "\"event\":\"KEY_BLOCKED\",\"vk\":{},\"scan\":{},\"up\":{},\"injected\":{},\"flags\":{},\"time\":{}",
+                k.vk, k.scan, k.up, k.injected, k.flags, k.time
+            )
+        }
+        Event::Burst { keys, avg_ms } => format!("\"event\":\"TYPING_BURST\",\"keys\":{keys},\"avg_interval_ms\":{avg_ms}"),
+        Event::Alert { level, class, instance } => format!(
+            "\"event\":\"ALERT\",\"level\":\"{:?}\",\"class\":{},\"instance\":{}",
+            level,
+            class_json(*class),
+            json_str(instance)
+        ),
+        Event::KeyboardGone { instance } => format!("\"event\":\"NEW_KEYBOARD_REMOVED\",\"instance\":{}", json_str(instance)),
+        Event::Note(s) => format!("\"event\":\"NOTE\",\"text\":{}", json_str(s)),
+        Event::RunSelfTest | Event::ShowWindow | Event::Tray(_) | Event::Quit => return None,
+    })
+}
+
+pub fn spawn(engine: Engine, rx: Receiver<Event>, ui: Sender<Stamped>, wake: Box<dyn Fn() + Send + Sync>) {
+    let _ = std::thread::Builder::new().name("goodusb-bus".into()).spawn(move || {
+        let shared = engine.shared.clone();
+        let mut journal = Journal::new();
+        let mut in_block = false;
+        let mut episode_keys = 0u32;
+        let mut episode_threat = false;
+        let mut selftest_deadline: Option<u64> = None;
+        let mut selftest_retry = false;
+        let mut next_selftest = u64::MAX;
+
+        loop {
+            let now = tick_ms();
+            let mut wait = 60_000u64;
+            if in_block {
+                wait = wait.min(100);
+            }
+            if let Some(d) = selftest_deadline {
+                wait = wait.min(d.saturating_sub(now).max(1));
+            }
+            if shared.armed.load(Acquire) && next_selftest != u64::MAX {
+                wait = wait.min(next_selftest.saturating_sub(now).max(1));
+            }
+
+            let mut batch = Vec::new();
+            match rx.recv_timeout(Duration::from_millis(wait)) {
+                Ok(ev) => {
+                    batch.push(ev);
+                    while let Ok(ev) = rx.try_recv() {
+                        batch.push(ev);
+                        if batch.len() > 4096 {
+                            break;
+                        }
+                    }
+                }
+                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) => break,
+            }
+
+            let mut quit = false;
+            let mut outgoing = Vec::with_capacity(batch.len() + 2);
+            for ev in batch {
+                match &ev {
+                    Event::RunSelfTest => {
+                        if shared.armed.load(Acquire) {
+                            shared.selftest_seen.store(false, Release);
+                            hook::inject_selftest();
+                            selftest_deadline = Some(tick_ms() + 400);
+                        }
+                        continue;
+                    }
+                    Event::Quit => {
+                        quit = true;
+                        continue;
+                    }
+                    Event::Armed { .. } => {
+                        next_selftest = tick_ms() + shared.cfg.selftest_every_s.load(Relaxed) as u64 * 1000;
+                    }
+                    Event::Disarmed => {
+                        next_selftest = u64::MAX;
+                        selftest_deadline = None;
+                        if in_block {
+                            in_block = false;
+                            outgoing.push(Event::BlockEnd { keys: episode_keys, threat: episode_threat, released: true });
+                        }
+                    }
+                    Event::BlockStart { reason, .. } => {
+                        in_block = true;
+                        episode_keys = 0;
+                        episode_threat = reason.is_threat();
+                    }
+                    Event::BlockExtended { reason, .. } => {
+                        in_block = true;
+                        episode_threat |= reason.is_threat();
+                    }
+                    Event::Key(_) => episode_keys += 1,
+                    _ => {}
+                }
+                outgoing.push(ev);
+            }
+
+            // Block window ended?
+            if in_block && !shared.blocking() {
+                in_block = false;
+                let released = shared.block_until.load(Acquire) == 0;
+                outgoing.push(Event::BlockEnd { keys: episode_keys, threat: episode_threat, released });
+                shared.threat.store(false, Release);
+            }
+
+            // Self-test verdict.
+            if let Some(d) = selftest_deadline {
+                if tick_ms() >= d {
+                    selftest_deadline = None;
+                    let ok = shared.selftest_seen.load(Acquire);
+                    let elevated_fg = crate::win::foreground_elevated();
+                    outgoing.push(Event::SelfTest { ok, elevated_fg });
+                    if !ok && !selftest_retry && !elevated_fg {
+                        // Windows may have dropped the hook (LowLevelHooksTimeout): re-install, re-test.
+                        selftest_retry = true;
+                        engine.reinstall_hook();
+                        next_selftest = tick_ms() + 600;
+                    } else {
+                        selftest_retry = false;
+                        next_selftest = tick_ms() + shared.cfg.selftest_every_s.load(Relaxed) as u64 * 1000;
+                    }
+                }
+            }
+            if shared.armed.load(Acquire) && !in_block && selftest_deadline.is_none() && tick_ms() >= next_selftest {
+                shared.selftest_seen.store(false, Release);
+                hook::inject_selftest();
+                selftest_deadline = Some(tick_ms() + 400);
+                next_selftest = u64::MAX - 1;
+            }
+
+            if outgoing.is_empty() && !quit {
+                continue;
+            }
+            let record_keys = episode_threat || shared.threat.load(Acquire) || shared.cfg.log_all_keys.load(Relaxed);
+            let stamp = local_timestamp();
+            let clock = local_clock();
+            let tick = tick_ms();
+            for ev in outgoing {
+                if let Some(body) = to_json(&ev, record_keys) {
+                    journal.write(&stamp, &body);
+                }
+                let _ = ui.send(Stamped { clock: clock.clone(), stamp: stamp.clone(), tick, ev });
+            }
+            journal.flush();
+            wake();
+            if quit {
+                break;
+            }
+        }
+        journal.flush();
+    });
+}

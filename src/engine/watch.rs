@@ -1,0 +1,236 @@
+//! Device-arrival watcher: a hidden top-level window registered for every
+//! device-interface class. Blocking decisions happen here, synchronously, the moment
+//! Windows announces an interface, before the UI hears about it.
+
+use std::collections::HashMap;
+use std::ptr::null_mut;
+use std::sync::atomic::Ordering::*;
+use std::sync::mpsc::Sender;
+use std::sync::{Arc, Mutex, OnceLock};
+
+use windows_sys::Win32::Devices::HumanInterfaceDevice::{
+    GUID_DEVINTERFACE_HID, GUID_DEVINTERFACE_KEYBOARD, GUID_DEVINTERFACE_MOUSE,
+};
+use windows_sys::Win32::Devices::Usb::{GUID_DEVINTERFACE_USB_DEVICE, GUID_DEVINTERFACE_USB_HUB};
+use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+use windows_sys::Win32::NetworkManagement::Ndis::GUID_DEVINTERFACE_NET;
+use windows_sys::Win32::System::Ioctl::{
+    GUID_DEVINTERFACE_CDROM, GUID_DEVINTERFACE_COMPORT, GUID_DEVINTERFACE_DISK, GUID_DEVINTERFACE_VOLUME,
+};
+use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    CreateWindowExW, DBT_DEVICEARRIVAL, DBT_DEVICEREMOVECOMPLETE, DBT_DEVTYP_DEVICEINTERFACE,
+    DBT_DEVTYP_VOLUME, DEV_BROADCAST_DEVICEINTERFACE_W, DEV_BROADCAST_HDR, DEV_BROADCAST_VOLUME,
+    DEVICE_NOTIFY_ALL_INTERFACE_CLASSES, DEVICE_NOTIFY_WINDOW_HANDLE, DefWindowProcW, DispatchMessageW,
+    GetMessageW, MSG, RegisterClassExW, RegisterDeviceNotificationW, TranslateMessage, WM_DEVICECHANGE,
+    WNDCLASSEXW, WS_EX_TOOLWINDOW, WS_POPUP,
+};
+use windows_sys::core::GUID;
+
+use super::{AlertLevel, BlockReason, Event, IfaceClass, IfaceEvent, Shared};
+use crate::device::cfg;
+use crate::win::{from_wide_ptr, guid_eq, guid_str, wide};
+
+/// GUID of portable-device (WPD) interfaces.
+const GUID_DEVINTERFACE_WPD: GUID = GUID::from_u128(0x6ac27878_a6fa_4155_ba85_f98f491d4f33);
+/// The extra WPD interface class seen on USB sticks.
+const GUID_WPD_STORAGE: GUID = GUID::from_u128(0x10497b1b_ba51_44e5_8318_a65c837b6661);
+/// NDIS LAN class interface.
+const GUID_NDIS_LAN_CLASS: GUID = GUID::from_u128(0xad498944_762f_11d0_8dcb_00c04fc3358c);
+
+struct Ctx {
+    shared: Arc<Shared>,
+    tx: Sender<Event>,
+    /// interface path -> (instance id, class, usb root) recorded at arrival, for removals.
+    seen: Mutex<HashMap<String, (String, IfaceClass, Option<String>)>>,
+}
+
+static CTX: OnceLock<Ctx> = OnceLock::new();
+static HWND_WATCH: std::sync::atomic::AtomicPtr<core::ffi::c_void> = std::sync::atomic::AtomicPtr::new(null_mut());
+
+pub fn hwnd() -> HWND {
+    HWND_WATCH.load(Acquire)
+}
+
+pub fn classify(g: &GUID) -> IfaceClass {
+    if guid_eq(g, &GUID_DEVINTERFACE_KEYBOARD) {
+        IfaceClass::Keyboard
+    } else if guid_eq(g, &GUID_DEVINTERFACE_MOUSE) {
+        IfaceClass::Mouse
+    } else if guid_eq(g, &GUID_DEVINTERFACE_HID) {
+        IfaceClass::Hid
+    } else if guid_eq(g, &GUID_DEVINTERFACE_NET) || guid_eq(g, &GUID_NDIS_LAN_CLASS) {
+        IfaceClass::Network
+    } else if guid_eq(g, &GUID_DEVINTERFACE_COMPORT) {
+        IfaceClass::SerialPort
+    } else if guid_eq(g, &GUID_DEVINTERFACE_DISK) {
+        IfaceClass::Disk
+    } else if guid_eq(g, &GUID_DEVINTERFACE_CDROM) {
+        IfaceClass::CdRom
+    } else if guid_eq(g, &GUID_DEVINTERFACE_VOLUME) {
+        IfaceClass::Volume
+    } else if guid_eq(g, &GUID_DEVINTERFACE_USB_DEVICE) {
+        IfaceClass::UsbDevice
+    } else if guid_eq(g, &GUID_DEVINTERFACE_USB_HUB) {
+        IfaceClass::UsbHub
+    } else if guid_eq(g, &GUID_DEVINTERFACE_WPD) || guid_eq(g, &GUID_WPD_STORAGE) {
+        IfaceClass::Portable
+    } else {
+        IfaceClass::Other
+    }
+}
+
+/// Device-ID prefixes that can only exist because of something on the USB bus.
+fn usb_ish(inst: &str) -> bool {
+    const P: [&str; 6] = ["USB\\", "USBSTOR\\", "UASPSTOR\\", "STORAGE\\VOLUME\\_??_USBSTOR", "SWD\\WPDBUSENUM\\_??_USBSTOR", "HID\\VID_"];
+    let u = inst.to_uppercase();
+    P.iter().any(|p| u.starts_with(p))
+}
+
+fn on_interface(arrival: bool, class_guid: GUID, path: String) {
+    let Some(ctx) = CTX.get() else { return };
+    let class = classify(&class_guid);
+    let shared = &ctx.shared;
+
+    let (instance, usb_root) = if arrival {
+        let inst = cfg::interface_instance(&path).unwrap_or_else(|| cfg::instance_from_path(&path));
+        let root = cfg::usb_root(&inst);
+        if let Ok(mut s) = ctx.seen.lock() {
+            s.insert(path.clone(), (inst.clone(), class, root.clone()));
+        }
+        (inst, root)
+    } else {
+        match ctx.seen.lock().ok().and_then(|mut s| s.remove(&path)) {
+            Some((i, _, r)) => (i, r),
+            None => (cfg::instance_from_path(&path), None),
+        }
+    };
+    let upper = instance.to_uppercase();
+    let on_usb = usb_root.is_some() || usb_ish(&upper);
+    let is_new = !shared.is_known(&upper);
+    let armed = shared.armed.load(Acquire);
+
+    let _ = ctx.tx.send(Event::Iface(IfaceEvent {
+        arrival,
+        class,
+        guid: guid_str(&class_guid),
+        instance: instance.clone(),
+        path,
+        is_new,
+        on_usb,
+        usb_root: usb_root.clone(),
+    }));
+
+    if !armed || !on_usb {
+        return;
+    }
+    let cfg = &shared.cfg;
+    let announce = |reason: BlockReason, ms: u64| {
+        if let Some(started) = shared.block_for(ms, reason) {
+            let until = shared.block_until.load(Acquire);
+            let _ = ctx.tx.send(if started {
+                Event::BlockStart { reason, until }
+            } else {
+                Event::BlockExtended { reason, until }
+            });
+        }
+    };
+
+    if arrival {
+        if is_new {
+            announce(BlockReason::NewDevice, cfg.settle_ms.load(Relaxed) as u64);
+        }
+        if class == IfaceClass::Keyboard {
+            if is_new {
+                if let Ok(mut k) = shared.new_keyboards.lock() {
+                    k.insert(upper.clone());
+                }
+                announce(BlockReason::NewKeyboard, cfg.lock_ms.load(Relaxed) as u64);
+                let _ = ctx.tx.send(Event::Alert { level: AlertLevel::Danger, class, instance: instance.clone() });
+            } else if cfg.block_known_keyboards.load(Relaxed) {
+                // Instance IDs can be cloned; any keyboard arrival gets the settle window.
+                announce(BlockReason::KeyboardArrival, cfg.settle_ms.load(Relaxed) as u64);
+            }
+        } else if is_new && class.is_attack_surface() {
+            let _ = ctx.tx.send(Event::Alert { level: AlertLevel::Warning, class, instance: instance.clone() });
+        }
+    } else if class == IfaceClass::Keyboard {
+        let now_empty = match shared.new_keyboards.lock() {
+            Ok(mut k) => k.remove(&upper) && k.is_empty(),
+            Err(_) => false,
+        };
+        if now_empty {
+            let _ = ctx.tx.send(Event::KeyboardGone { instance });
+            shared.shorten_to(3_000);
+        }
+    }
+}
+
+unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    if msg == WM_DEVICECHANGE && lparam != 0 {
+        let ev = wparam as u32;
+        if ev == DBT_DEVICEARRIVAL || ev == DBT_DEVICEREMOVECOMPLETE {
+            let arrival = ev == DBT_DEVICEARRIVAL;
+            let hdr = unsafe { &*(lparam as *const DEV_BROADCAST_HDR) };
+            if hdr.dbch_devicetype == DBT_DEVTYP_DEVICEINTERFACE {
+                let di = lparam as *const DEV_BROADCAST_DEVICEINTERFACE_W;
+                let size = unsafe { (*di).dbcc_size } as usize;
+                let name_off = std::mem::offset_of!(DEV_BROADCAST_DEVICEINTERFACE_W, dbcc_name);
+                let max = size.saturating_sub(name_off) / 2;
+                let guid = unsafe { (*di).dbcc_classguid };
+                let name = unsafe { from_wide_ptr(std::ptr::addr_of!((*di).dbcc_name) as *const u16, max.max(1).min(2048)) };
+                on_interface(arrival, guid, name);
+            } else if hdr.dbch_devicetype == DBT_DEVTYP_VOLUME {
+                let v = unsafe { &*(lparam as *const DEV_BROADCAST_VOLUME) };
+                let letters: String = (0..26u8).filter(|i| v.dbcv_unitmask & (1 << i) != 0).map(|i| (b'A' + i) as char).collect();
+                if let Some(ctx) = CTX.get() {
+                    let _ = ctx.tx.send(Event::Volume { arrival, letters });
+                }
+            }
+        }
+        return 1;
+    }
+    if let Some(r) = crate::tray::handle_message(hwnd, msg, wparam, lparam) {
+        return r;
+    }
+    unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+}
+
+pub fn spawn(shared: Arc<Shared>, tx: Sender<Event>) {
+    crate::tray::set_sender(tx.clone());
+    let _ = CTX.set(Ctx { shared, tx: tx.clone(), seen: Mutex::new(HashMap::new()) });
+    let _ = std::thread::Builder::new().name("goodusb-watch".into()).spawn(move || unsafe {
+        let hinst = GetModuleHandleW(std::ptr::null());
+        let cls = wide("goodUSB.watch");
+        let wc = WNDCLASSEXW {
+            cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
+            lpfnWndProc: Some(wndproc),
+            hInstance: hinst,
+            lpszClassName: cls.as_ptr(),
+            ..std::mem::zeroed()
+        };
+        RegisterClassExW(&wc);
+        let title = wide("goodUSB watcher");
+        // A real (hidden) top-level window: message-only windows miss volume broadcasts.
+        let hwnd = CreateWindowExW(WS_EX_TOOLWINDOW, cls.as_ptr(), title.as_ptr(), WS_POPUP, 0, 0, 0, 0, null_mut(), null_mut(), hinst, std::ptr::null());
+        HWND_WATCH.store(hwnd, Release);
+
+        let mut filter: DEV_BROADCAST_DEVICEINTERFACE_W = std::mem::zeroed();
+        filter.dbcc_size = std::mem::size_of::<DEV_BROADCAST_DEVICEINTERFACE_W>() as u32;
+        filter.dbcc_devicetype = DBT_DEVTYP_DEVICEINTERFACE;
+        let reg = RegisterDeviceNotificationW(
+            hwnd,
+            &filter as *const _ as *const core::ffi::c_void,
+            DEVICE_NOTIFY_WINDOW_HANDLE | DEVICE_NOTIFY_ALL_INTERFACE_CLASSES,
+        );
+        let _ = tx.send(Event::WatchRegistered { ok: !reg.is_null() });
+        crate::tray::install(hwnd);
+
+        let mut msg: MSG = std::mem::zeroed();
+        while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+        crate::tray::remove(hwnd);
+    });
+}
