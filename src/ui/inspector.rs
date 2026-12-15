@@ -91,7 +91,13 @@ pub fn show(app: &mut App, ctx: &Context, ui: &mut Ui, r: Rect) {
         (Tab::Driver, "Driver stack", None),
         (Tab::Storage, "Storage", has_storage.then(|| report.as_ref().map(|r| r.disks.len().to_string()).unwrap_or_default())),
         (Tab::Properties, "Properties", Some(nprops.to_string())),
+        (Tab::Dump, "Dump", None),
     ];
+    // Ctrl+F: search everything about this device.
+    if ctx.input(|i| i.modifiers.command && i.key_pressed(egui::Key::F)) {
+        app.tab = Tab::Dump;
+        app.dump_focus = true;
+    }
     let mut x = r.min.x + 10.0;
     for (t, l, c) in tabs {
         let (resp, w) = widgets::tab(ctx, ui, &p, x, ty, l, c, app.tab == t, ("tab", l));
@@ -329,6 +335,7 @@ pub fn show(app: &mut App, ctx: &Context, ui: &mut Ui, r: Rect) {
             Tab::Driver => driver(&mut cx, ui, &p, area, &rep),
             Tab::Storage => storage_tab(&mut cx, ui, &p, area, &rep),
             Tab::Properties => properties(&mut cx, ui, &p, area, &rep),
+            Tab::Dump => dump(&mut cx, ui, &p, area, &rep, &mut app.dump_query, &mut app.dump_focus),
         };
         let h = h + 32.0;
         if (h - prev_h).abs() > 0.5 {
@@ -913,6 +920,174 @@ fn properties(cx: &mut Cx, ui: &Ui, p: &Painter, a: Rect, r: &DeviceReport) -> f
             c.y += h;
         }
         c.y += 20.0;
+    }
+    c.y - a.min.y
+}
+
+/// Everything the app knows about the device, as sections of name/value rows (the same rows
+/// as Properties), including what the other tabs leave out.
+fn dump_sections(r: &DeviceReport) -> Vec<(String, Vec<(String, String)>)> {
+    let mut out: Vec<(String, Vec<(String, String)>)> = Vec::new();
+    let opt = |o: &Option<String>| o.clone().unwrap_or_else(|| "-".into());
+    let mut dev = vec![
+        ("Title".into(), r.title.clone()),
+        ("Vendor".into(), r.vendor_label.clone()),
+        ("VID:PID".into(), r.vid_pid()),
+        ("Instance ID".into(), r.instance.clone()),
+        ("Serial".into(), match &r.serial { Some(s) => format!("{s}{}", if r.serial_is_unique { " (unique)" } else { "" }), None => "none (Windows tracks it by port)".into() }),
+        ("Claimed manufacturer".into(), opt(&r.claimed_manufacturer)),
+        ("Claimed product".into(), opt(&r.claimed_product)),
+        ("Location".into(), opt(&r.location)),
+        ("Plugged in".into(), r.present.to_string()),
+        ("Driver loaded".into(), (!r.driverless).to_string()),
+        ("Inspected in".into(), format!("{} ms", r.inspect_ms)),
+    ];
+    if let Some(e) = &r.error {
+        dev.push(("Parser error".into(), e.clone()));
+    }
+    out.push(("DEVICE".into(), dev));
+    let mut v = vec![("Level".into(), r.risk.level.label().to_string()), ("Score".into(), r.risk.score.to_string()), ("Summary".into(), r.risk.summary.clone())];
+    for x in &r.risk.reasons {
+        v.push((format!("+{}", x.weight), x.text.clone()));
+    }
+    v.push(("Attack-board list".into(), r.attack_match.map(|a| format!("matches {}", a.name)).unwrap_or_else(|| "no match".into())));
+    out.push(("VERDICT".into(), v));
+    if let Some(u) = &r.usb {
+        let d = &u.device;
+        let mut rows = vec![
+            ("Speed".into(), u.speed.label()),
+            ("bcdUSB".into(), ids::bcd(d.bcd_usb)),
+            ("bDeviceClass".into(), format!("{:02X} {}", d.class, ids::class_name(d.class))),
+            ("bDeviceSubClass".into(), format!("{:02X}", d.subclass)),
+            ("bDeviceProtocol".into(), format!("{:02X}", d.protocol)),
+            ("bMaxPacketSize0".into(), format!("{} B", d.max_packet0)),
+            ("idVendor".into(), hex(d.vid)),
+            ("idProduct".into(), hex(d.pid)),
+            ("bcdDevice".into(), ids::bcd(d.bcd_device)),
+            ("Port".into(), u.port.to_string()),
+            ("Address".into(), u.address.to_string()),
+            ("Hub".into(), u.hub_path.clone()),
+        ];
+        for (i, s) in &u.strings {
+            rows.push((format!("String {i}"), format!("\"{s}\"")));
+        }
+        rows.push(("Device descriptor".into(), hexbytes(&u.device_raw, 64)));
+        rows.push(("Configuration descriptor".into(), hexbytes(&u.config_raw, 4096)));
+        out.push(("USB DEVICE".into(), rows));
+        if let Some(c) = &u.config {
+            for i in &c.interfaces {
+                let mut rows = vec![
+                    ("Class".into(), format!("{:02X}/{:02X}/{:02X} {}", i.class, i.subclass, i.protocol, ids::interface_triple(i.class, i.subclass, i.protocol).unwrap_or(ids::class_name(i.class)))),
+                    ("iInterface".into(), i.name.clone().map(|n| format!("\"{n}\"")).unwrap_or_else(|| "-".into())),
+                ];
+                for e in &i.endpoints {
+                    let kind = match e.attributes & 3 { 0 => "control", 1 => "isochronous", 2 => "bulk", _ => "interrupt" };
+                    rows.push((format!("Endpoint 0x{:02X}", e.address), format!("{} {} · {} B · interval {}", if e.dir_in() { "IN" } else { "OUT" }, kind, e.max_packet, e.interval)));
+                }
+                if let Some(rd) = &i.report_descriptor {
+                    rows.push(("HID report descriptor".into(), hexbytes(rd, 4096)));
+                }
+                for (k, cs) in i.class_specific.iter().enumerate() {
+                    rows.push((format!("Class-specific {k}"), hexbytes(cs, 256)));
+                }
+                out.push((format!("INTERFACE {} · ALT {}", i.number, i.alt), rows));
+            }
+            if !c.anomalies.is_empty() {
+                out.push(("DESCRIPTOR ANOMALIES".into(), c.anomalies.iter().enumerate().map(|(k, a)| (format!("#{}", k + 1), a.clone())).collect()));
+            }
+        }
+    }
+    for h in &r.hid {
+        out.push((
+            format!("HID · {}", h.usage_name()),
+            vec![
+                ("Usage".into(), format!("page {:04X} usage {:04X}", h.usage_page, h.usage)),
+                ("Report lengths".into(), format!("in {} · out {} · feature {}", h.input_len, h.output_len, h.feature_len)),
+                ("Buttons / values".into(), format!("in {}/{} · out {}/{} · feature {}/{}", h.input_buttons, h.input_values, h.output_buttons, h.output_values, h.feature_buttons, h.feature_values)),
+                ("LED output".into(), h.has_led_output.to_string()),
+                ("Key usages".into(), h.key_usage_range.map(|(a, b)| format!("{a:02X}..{b:02X}")).unwrap_or_else(|| "-".into())),
+                ("HID strings".into(), format!("{} / {} / {}", opt(&h.manufacturer), opt(&h.product), opt(&h.serial))),
+                ("Path".into(), h.path.clone()),
+            ],
+        ));
+    }
+    for d in &r.disks {
+        let mut rows = vec![
+            ("Identity".into(), [d.vendor.clone(), d.product.clone(), d.revision.clone()].into_iter().flatten().collect::<Vec<_>>().join(" · ")),
+            ("Serial".into(), opt(&d.serial)),
+            ("Size".into(), d.size.map(crate::win::human_bytes).unwrap_or_else(|| "-".into())),
+            ("Removable".into(), d.removable.map(|b| b.to_string()).unwrap_or_else(|| "-".into())),
+            ("Disk number".into(), d.disk_number.map(|n| n.to_string()).unwrap_or_else(|| "-".into())),
+            ("Path".into(), d.path.clone()),
+        ];
+        for vol in &d.volumes {
+            rows.push((
+                format!("Volume {}", vol.mount_points.first().cloned().unwrap_or_default()),
+                format!("{} · \"{}\" · serial {} · {} free of {}", opt(&vol.filesystem), opt(&vol.label), vol.serial.map(|s| format!("{s:08X}")).unwrap_or_else(|| "-".into()), vol.free.map(crate::win::human_bytes).unwrap_or_else(|| "-".into()), vol.total.map(crate::win::human_bytes).unwrap_or_else(|| "-".into())),
+            ));
+        }
+        out.push(("DISK".into(), rows));
+    }
+    for n in &r.nets {
+        out.push(("NETWORK".into(), vec![("Name".into(), n.friendly.clone()), ("Description".into(), n.description.clone()), ("MAC".into(), n.mac.clone()), ("IPv4".into(), format!("{:?}", n.ipv4)), ("Gateways".into(), format!("{:?}", n.gateways))]));
+    }
+    if !r.ports.is_empty() {
+        out.push(("SERIAL PORTS".into(), r.ports.iter().map(|(i, p)| (p.clone(), i.clone())).collect()));
+    }
+    for n in r.nodes.iter() {
+        let mut rows: Vec<(String, String)> = n.props.iter().map(|p| (p.name.clone(), p.value.replace('\n', " | "))).collect();
+        for (c, path) in &n.interface_paths {
+            rows.push((format!("Interface {}", c.label()), path.clone()));
+        }
+        out.push((format!("WINDOWS · {}", n.description.chars().take(48).collect::<String>()), rows));
+    }
+    out
+}
+
+/// The Dump tab: every section, filtered by the Ctrl+F box (name or value, any case).
+fn dump(cx: &mut Cx, ui: &mut Ui, p: &Painter, a: Rect, r: &DeviceReport, query: &mut String, focus: &mut bool) -> f32 {
+    let mut c = Col { x: a.min.x + 24.0, y: a.min.y + 16.0, w: a.width() - 48.0 };
+    let boxr = Rect::from_min_size(pos2(c.x, c.y), vec2((c.w * 0.5).min(420.0), 28.0));
+    let resp = ui.put(boxr, egui::TextEdit::singleline(query).hint_text("Find in this device (Ctrl+F)").font(uif(13.0)));
+    if *focus {
+        resp.request_focus();
+        *focus = false;
+    }
+    if resp.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+        query.clear();
+    }
+    let q = query.trim().to_lowercase();
+    let sections = dump_sections(r);
+    let hit = |s: &str| q.is_empty() || s.to_lowercase().contains(&q);
+    let matches: usize = if q.is_empty() { 0 } else { sections.iter().map(|(_, rows)| rows.iter().filter(|(k, v)| hit(k) || hit(v)).count()).sum() };
+    if !q.is_empty() {
+        p.text(pos2(boxr.max.x + 12.0, boxr.center().y), Align2::LEFT_CENTER, format!("{matches} match{}", if matches == 1 { "" } else { "es" }), monof(11.0), if matches == 0 { VERM } else { T3 });
+    }
+    c.y += 44.0;
+    for (title, rows) in &sections {
+        let title_hit = !q.is_empty() && hit(title);
+        let shown: Vec<&(String, String)> = rows.iter().filter(|(k, v)| title_hit || hit(k) || hit(v)).collect();
+        if shown.is_empty() {
+            continue;
+        }
+        sec(cx, p, &mut c, title, None);
+        let longest = shown.iter().map(|(k, _)| widgets::text_w(cx.ctx, k, uif(12.0))).fold(0.0f32, f32::max);
+        let label_w = (longest + 16.0).clamp(132.0, (c.w * 0.4).max(132.0));
+        for (k, v) in shown {
+            let (resp, h) = widgets::kv(cx, ui, p, pos2(c.x, c.y), c.w, label_w, k, v, T1, ("dump", title, k));
+            if !q.is_empty() && (hit(k) || hit(v)) {
+                p.rect_filled(Rect::from_min_size(pos2(c.x - 10.0, c.y), vec2(3.0, h)), 0.0, AMBER);
+            }
+            if resp.clicked() {
+                widgets::copy(cx.ctx, v.clone());
+            }
+            c.y += h;
+        }
+        c.y += 20.0;
+    }
+    if !q.is_empty() && matches == 0 {
+        p.text(pos2(c.x, c.y), Align2::LEFT_TOP, "Nothing about this device matches.", uif(13.0), T3);
+        c.y += 24.0;
     }
     c.y - a.min.y
 }

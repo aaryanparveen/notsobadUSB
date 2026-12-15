@@ -82,16 +82,25 @@ fn open(instance: &str) -> Result<DevInfo, String> {
 
 const INVALID_HANDLE_VALUE: isize = -1;
 
-/// True if a process with this ID is still running.
-fn process_alive(pid: u32) -> bool {
-    use windows_sys::Win32::System::Threading::{GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
+/// Creation time of a running process (None if it is not running).
+fn process_start(pid: u32) -> Option<u64> {
+    use windows_sys::Win32::Foundation::FILETIME;
+    use windows_sys::Win32::System::Threading::{GetExitCodeProcess, GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
     let h = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
     if h.is_null() {
-        return false;
+        return None;
     }
     let h = crate::win::Handle(h);
     let mut code = 0u32;
-    unsafe { GetExitCodeProcess(h.0, &mut code) != 0 && code == 259 /* STILL_ACTIVE */ }
+    if unsafe { GetExitCodeProcess(h.0, &mut code) } == 0 || code != 259 {
+        return None; // not STILL_ACTIVE
+    }
+    let z = FILETIME { dwLowDateTime: 0, dwHighDateTime: 0 };
+    let (mut c, mut e, mut k, mut u) = (z, z, z, z);
+    if unsafe { GetProcessTimes(h.0, &mut c, &mut e, &mut k, &mut u) } == 0 {
+        return None;
+    }
+    Some(((c.dwHighDateTime as u64) << 32) | c.dwLowDateTime as u64)
 }
 
 fn last() -> u32 {
@@ -102,9 +111,13 @@ fn last() -> u32 {
 /// stays persistently disabled, so it never runs; it is uninstalled when found.
 pub fn recover(log: Log) {
     let Some(k) = reg::open(RECORD, false) else { return };
-    // A capture that is running right now is not a leftover: its helper owns it.
-    if k.dword("Pid").is_some_and(process_alive) {
-        return;
+    // A capture that is running right now is not a leftover: its helper owns it. Same PID and
+    // same start time (a recycled PID belongs to some other process).
+    let start = k.sz("PidStart").and_then(|s| s.parse::<u64>().ok());
+    if let (Some(pid), Some(start)) = (k.dword("Pid"), start) {
+        if process_start(pid) == Some(start) {
+            return;
+        }
     }
     let Some(instance) = k.sz("Instance") else {
         drop(k);
@@ -475,6 +488,7 @@ pub fn session(instance: &str, fingerprint: &str, out: &Out, stop: &std::sync::a
     rec.set_sz("Instance", instance).map_err(|e| format!("record: error {e}"))?;
     rec.set_sz("Phase", "Arming").map_err(|e| format!("record: error {e}"))?;
     let _ = rec.set_dword("Pid", std::process::id());
+    let _ = rec.set_sz("PidStart", &process_start(std::process::id()).map(|t| t.to_string()).unwrap_or_default());
     rec.flush();
 
     let mut report = Vec::new();
@@ -502,7 +516,9 @@ pub fn session(instance: &str, fingerprint: &str, out: &Out, stop: &std::sync::a
             return Err("no HID interface to read (only keyboards and mice are captured so far)".into());
         }
         out.line("STATUS", "capturing: whatever it sends is shown here and reaches nothing else");
-        let (tx, rx) = std::sync::mpsc::channel::<(usize, Vec<u8>)>();
+        // Bounded: if a device floods, its readers wait (the device is simply not read faster);
+        // memory never grows without limit. The capture keeps running.
+        let (tx, rx) = std::sync::mpsc::sync_channel::<(usize, Vec<u8>)>(4096);
         let mut threads = Vec::new();
         for (idx, hif) in hids.iter().enumerate() {
             let tx = tx.clone();
@@ -533,6 +549,7 @@ pub fn session(instance: &str, fingerprint: &str, out: &Out, stop: &std::sync::a
         let mut decoders: Vec<super::hidcap::KeyDecoder> = hids.iter().map(|_| Default::default()).collect();
         let (mut moves, mut mx, mut my, mut last_mouse, mut clicks) = (0u32, 0i32, 0i32, 0u64, 0u32);
         let mut keys = 0u32;
+        let (mut burst_start, mut burst_count, mut burst_dropped) = (0u64, 0u32, 0u32);
         // Runs until you stop it (the app closes our stdin) or the device is really gone. No time
         // or volume limit: the app caps what it keeps on screen.
         let end_reason = loop {
@@ -548,7 +565,20 @@ pub fn session(instance: &str, fingerprint: &str, out: &Out, stop: &std::sync::a
                     if is_kb {
                         for t in decoders[idx].feed(payload) {
                             keys += 1;
-                            out.line("KEY", &t);
+                            // More than 500 keys in a second: summarise instead of streaming each.
+                            let now = crate::win::tick_ms();
+                            if now - burst_start >= 1_000 {
+                                if burst_dropped > 0 {
+                                    out.line("RAW", &format!("{burst_dropped} more keys in that second (too fast to show one by one)"));
+                                }
+                                (burst_start, burst_count, burst_dropped) = (now, 0, 0);
+                            }
+                            burst_count += 1;
+                            if burst_count <= 500 {
+                                out.line("KEY", &t);
+                            } else {
+                                burst_dropped += 1;
+                            }
                         }
                     } else if is_mouse {
                         if let Some((b, dx, dy)) = super::hidcap::mouse(payload) {

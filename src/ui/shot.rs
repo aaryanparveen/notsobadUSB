@@ -34,6 +34,8 @@ pub struct Dev {
     pub size: (u32, u32),
     /// Start with the dock folded (`--fold`).
     pub fold: bool,
+    /// Pre-filled Dump search (`--find <text>`).
+    pub find: String,
     frames: u32,
     stable: u32,
     asked: bool,
@@ -45,7 +47,7 @@ pub fn parse(args: &[String]) -> Option<Result<Dev, String>> {
     if !args.iter().any(|a| a == "--shot" || a == "--demo") {
         return None;
     }
-    let mut d = Dev { out: None, demo: false, view: View::Main, tab: Tab::Overview, size: (1280, 800), fold: false, frames: 0, stable: 0, asked: false, started: std::time::Instant::now() };
+    let mut d = Dev { out: None, demo: false, view: View::Main, tab: Tab::Overview, size: (1280, 800), fold: false, find: String::new(), frames: 0, stable: 0, asked: false, started: std::time::Instant::now() };
     let mut it = args.iter();
     while let Some(a) = it.next() {
         let mut val = || it.next().cloned().ok_or(format!("{a} needs a value"));
@@ -56,11 +58,15 @@ pub fn parse(args: &[String]) -> Option<Result<Dev, String>> {
             })),
             "--demo" => d.demo = true,
             "--fold" => d.fold = true,
-            "--view" | "--tab" | "--size" => {
+            "--view" | "--tab" | "--size" | "--find" => {
                 let v = match val() {
                     Ok(v) => v.to_ascii_lowercase(),
                     Err(e) => return Some(Err(e)),
                 };
+                if a == "--find" {
+                    d.find = v;
+                    continue;
+                }
                 let ok = match a.as_str() {
                     "--view" => match v.as_str() {
                         "main" => Some(d.view = View::Main),
@@ -78,6 +84,7 @@ pub fn parse(args: &[String]) -> Option<Result<Dev, String>> {
                         "driver" => Some(d.tab = Tab::Driver),
                         "storage" => Some(d.tab = Tab::Storage),
                         "properties" => Some(d.tab = Tab::Properties),
+                        "dump" => Some(d.tab = Tab::Dump),
                         _ => None,
                     },
                     _ => v

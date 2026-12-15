@@ -34,6 +34,7 @@ pub enum Tab {
     Driver,
     Storage,
     Properties,
+    Dump,
 }
 
 /// One frame's read of the shield: the engine's atomics, or fixed values in the demo.
@@ -100,6 +101,9 @@ pub struct App {
     pub gfx: Gfx,
     pub settings: Settings,
     pub tab: Tab,
+    /// Ctrl+F text for the Dump tab, and whether its box should take focus this frame.
+    pub dump_query: String,
+    pub dump_focus: bool,
     pub new_only: bool,
     pub show_settings: bool,
     quitting: bool,
@@ -149,6 +153,8 @@ impl App {
             gfx: Gfx::default(),
             settings,
             tab: Tab::Overview,
+            dump_query: String::new(),
+            dump_focus: false,
             new_only: false,
             show_settings: false,
             quitting: false,
@@ -181,6 +187,8 @@ impl App {
             gfx: Gfx::default(),
             settings,
             tab: dev.tab,
+            dump_query: dev.find.clone(),
+            dump_focus: false,
             new_only: false,
             show_settings: dev.view == shot::View::Settings,
             quitting: false,
