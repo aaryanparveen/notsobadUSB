@@ -716,12 +716,10 @@ impl CaptureView {
                 let t = clean_text(text, MAX_NOTE_CHARS);
                 let inc = kind == "INCOMPLETE" || t.contains("incomplete: ");
                 if inc {
-                    let lower = t.to_lowercase();
-                    if lower.starts_with("keystrokes")
-                        || lower.starts_with("suspicious rollover")
-                        || lower.contains("stopped unexpectedly")
-                        || (lower.starts_with("interface") && lower.contains("reader"))
-                    {
+                    // Only the helper's own fixed beginnings mark a keystroke gap (device
+                    // text never comes first); anything else stays an incomplete listing, so
+                    // a misfiled line can only add a warning, never remove one.
+                    if keystroke_gap(&t) {
                         if self.keys_incomplete.is_none() {
                             self.keys_incomplete = Some(t.clone());
                         }
@@ -790,6 +788,18 @@ impl CaptureView {
             self.notes_dropped += 1;
         }
     }
+}
+
+/// An INCOMPLETE line the capture's keyboard path wrote: "keystrokes ...", "suspicious
+/// rollover...", or "interface <n> pipe <hex> reader ..." (a HID pipe reader that stopped).
+fn keystroke_gap(t: &str) -> bool {
+    if t.starts_with("keystrokes ") || t.starts_with("suspicious rollover") {
+        return true;
+    }
+    let w: Vec<&str> = t.split(' ').take(5).collect();
+    matches!(w.as_slice(), ["interface", n, "pipe", h, "reader"]
+        if !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())
+            && h.len() == 2 && h.bytes().all(|b| b.is_ascii_hexdigit()))
 }
 
 impl CapDisk {
@@ -1734,6 +1744,25 @@ mod capture_tests {
 
     /// Two mass-storage interfaces each have a LUN 0: interface 1's clean unit must not replace
     /// interface 0's failing one, nor its AVOK clear interface 0's file of the same name.
+    #[test]
+    fn keystroke_gaps_are_told_by_their_fixed_start_only() {
+        assert!(super::keystroke_gap(
+            "keystrokes not decodable: report id 3, 9 bytes (interface 0)"
+        ));
+        assert!(super::keystroke_gap("suspicious rollover: interface 1"));
+        assert!(super::keystroke_gap(
+            "interface 0 pipe 81 reader stopped unexpectedly (error 31)"
+        ));
+        // Device text later in a storage line can't move it into the keystroke bucket.
+        assert!(!super::keystroke_gap(
+            "unit 0: listing cut short: keystrokes stopped unexpectedly reader"
+        ));
+        assert!(!super::keystroke_gap(
+            "storage (interface 0) reader stopped unexpectedly"
+        ));
+        assert!(!super::keystroke_gap("interface x pipe 81 reader"));
+    }
+
     #[test]
     fn units_on_two_interfaces_do_not_collide() {
         let a = 0u16; // interface 0, LUN 0
