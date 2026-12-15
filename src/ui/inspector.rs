@@ -115,49 +115,101 @@ pub fn show(app: &mut App, ctx: &Context, ui: &mut Ui, r: Rect) {
         }
     }
 
-    // ---- decide bar for devices the quarantine gate is holding
+    // ---- approval card for devices the quarantine gate is holding
     let mut content_top = ty + 40.0;
     if let Some(rep) = report.as_ref().filter(|r| r.driverless && r.present && app.model.gate.enabled) {
-        let bar = Rect::from_min_size(pos2(r.min.x, ty + 40.0), vec2(r.width(), 64.0));
-        p.rect_filled(bar, 0.0, AMBER_FIELD);
-        app.gfx.icon(ctx, &p, pos2(bar.min.x + 24.0, bar.min.y + 12.0), "lock", 1.0, AMBER, 2);
-        p.text(pos2(bar.min.x + 44.0, bar.min.y + 18.0), Align2::LEFT_CENTER, "Held by the quarantine gate: no driver loaded. Decide:", uif(13.0), T1);
-        let ifs: Vec<u8> = rep.usb.as_ref().and_then(|u| u.config.as_ref()).map(|c| c.interfaces.iter().map(|i| i.class).collect()).unwrap_or_default();
-        let dev_class = rep.usb.as_ref().map(|u| u.device.class).unwrap_or(0);
-        let has = |c: u8| ifs.contains(&c) || dev_class == c;
-        let mut btns: Vec<(&str, crate::gate::Mode, bool)> = Vec::new();
-        if has(0x08) {
-            btns.push(("Allow read-only storage", crate::gate::Mode::StorageReadOnly, false));
-        }
-        if has(0x03) {
-            btns.push(("Allow keyboard/mouse only", crate::gate::Mode::HidOnly, false));
-        }
-        btns.push(("Allow once", crate::gate::Mode::Full, false));
-        if rep.serial_is_unique {
-            btns.push(("Allow always", crate::gate::Mode::Full, true));
-        }
-        let mut x = bar.min.x + 24.0;
+        let dev_id = app.model.selected.clone().unwrap_or_else(|| rep.instance.clone());
+        let outcome = app.model.gate_outcome.as_ref().filter(|(d, _, _)| *d == dev_id).cloned();
         let busy = app.model.gate_busy;
-        let mut clicked = None;
-        for (i, (label, mode, always)) in btns.iter().enumerate() {
-            let w = widgets::button_w(ctx, label, false, true);
-            let br = Rect::from_min_size(pos2(x, bar.min.y + 30.0), vec2(w, 28.0));
-            let kind = if i == 0 { Btn::Primary } else if *mode == crate::gate::Mode::Full { Btn::Danger } else { Btn::Secondary };
+        if app.model.gate_dismissed.contains(&dev_id) && !busy {
+            // Collapsed: kept blocked this session.
+            let bar = Rect::from_min_size(pos2(r.min.x, ty + 40.0), vec2(r.width(), 40.0));
+            p.rect_filled(bar, 0.0, ASH_FIELD);
+            app.gfx.icon(ctx, &p, pos2(bar.min.x + 24.0, bar.min.y + 12.0), "lock", 1.0, T3, 2);
+            p.text(pos2(bar.min.x + 44.0, bar.center().y), Align2::LEFT_CENTER, "Kept blocked: no driver, nothing can reach this device.", uif(13.0), T2);
+            let w = widgets::button_w(ctx, "Decide again", false, true);
+            let br = Rect::from_min_size(pos2(bar.max.x - 16.0 - w, bar.min.y + 6.0), vec2(w, 28.0));
             let mut cx = Cx { ctx, gfx: &mut app.gfx };
-            if widgets::button(&mut cx, ui, &p, br, label, None, kind, ("gate", i)).clicked() && !busy {
-                clicked = Some((*mode, *always));
+            if widgets::button(&mut cx, ui, &p, br, "Decide again", None, Btn::Ghost, "gate-again").clicked() {
+                app.model.gate_dismissed.remove(&dev_id);
             }
-            x = br.max.x + 8.0;
+            content_top += 40.0;
+        } else {
+            let level = rep.risk.level;
+            let (field, accent) = match level {
+                crate::device::risk::Level::Danger => (VERM_FIELD, VERM),
+                crate::device::risk::Level::Clean => (AMBER_FIELD, AMBER),
+                _ => (AMBER_FIELD, AMBER),
+            };
+            let bar = Rect::from_min_size(pos2(r.min.x, ty + 40.0), vec2(r.width(), 112.0));
+            p.rect_filled(bar, 0.0, field);
+            p.rect_filled(Rect::from_min_size(bar.min, vec2(3.0, bar.height())), 0.0, accent);
+            app.gfx.icon(ctx, &p, pos2(bar.min.x + 24.0, bar.min.y + 12.0), "lock", 1.0, accent, 2);
+            let head = p.text(pos2(bar.min.x + 44.0, bar.min.y + 18.0), Align2::LEFT_CENTER, "Waiting for your OK · no driver loaded", uif(14.0), T1);
+            p.text(pos2(head.max.x + 12.0, bar.min.y + 18.0), Align2::LEFT_CENTER, format!("{} · {}", level.label(), rep.risk.summary), uif(13.0), accent);
+            let claims = format!(
+                "Says it is: {} by {}  ·  {}  ·  functions: {}",
+                rep.claimed_product.as_deref().unwrap_or("(no name)"),
+                rep.claimed_manufacturer.as_deref().unwrap_or("(no maker)"),
+                rep.vid_pid(),
+                crate::gate::functions_summary(rep)
+            );
+            widgets::clip(ctx, &p, pos2(bar.min.x + 44.0, bar.min.y + 34.0), &claims, uif(12.0), T2, bar.width() - 60.0);
+            let status: Option<(String, Color32)> = if busy && app.model.gate_inflight.as_deref() == Some(dev_id.as_str()) {
+                Some(("Waiting for the admin prompt, then the helper's own confirmation…".into(), T2))
+            } else {
+                outcome.map(|(_, ok, msg)| (if ok { format!("Done: {msg}") } else { format!("Not allowed: {msg}") }, if ok { MINT } else { VERM }))
+            };
+            if let Some((t, c)) = status {
+                widgets::clip(ctx, &p, pos2(bar.min.x + 44.0, bar.min.y + 52.0), &t, uif(12.0), c, bar.width() - 60.0);
+            } else {
+                widgets::clip(ctx, &p, pos2(bar.min.x + 44.0, bar.min.y + 52.0), "Allow only what you expect this device to be. Doing nothing keeps it blocked.", uif(12.0), T3, bar.width() - 60.0);
+            }
+            let ifs: Vec<u8> = rep.usb.as_ref().and_then(|u| u.config.as_ref()).map(|c| c.interfaces.iter().map(|i| i.class).collect()).unwrap_or_default();
+            let dev_class = rep.usb.as_ref().map(|u| u.device.class).unwrap_or(0);
+            let has = |c: u8| ifs.contains(&c) || dev_class == c;
+            // (label, mode, always); None mode = keep blocked.
+            let mut btns: Vec<(&str, Option<crate::gate::Mode>, bool)> = Vec::new();
+            if has(0x08) {
+                btns.push(("Allow storage, read-only", Some(crate::gate::Mode::StorageReadOnly), false));
+            }
+            if has(0x03) {
+                btns.push(("Allow keyboard/mouse only", Some(crate::gate::Mode::HidOnly), false));
+            }
+            btns.push(("Allow everything once", Some(crate::gate::Mode::Full), false));
+            if rep.serial_is_unique {
+                btns.push(("Allow always", Some(crate::gate::Mode::Full), true));
+            }
+            btns.push(("Keep blocked", None, false));
+            let mut x = bar.min.x + 44.0;
+            let mut clicked = None;
+            for (i, (label, mode, always)) in btns.iter().enumerate() {
+                let w = widgets::button_w(ctx, label, false, true);
+                let br = Rect::from_min_size(pos2(x, bar.min.y + 72.0), vec2(w, 28.0));
+                let kind = match mode {
+                    None => Btn::Ghost,
+                    Some(crate::gate::Mode::Full) => Btn::Danger,
+                    _ if i == 0 => Btn::Primary,
+                    _ => Btn::Secondary,
+                };
+                let mut cx = Cx { ctx, gfx: &mut app.gfx };
+                if widgets::button(&mut cx, ui, &p, br, label, None, kind, ("gate", i)).clicked() && !busy {
+                    clicked = Some((*mode, *always));
+                }
+                x = br.max.x + 8.0;
+            }
+            match clicked {
+                Some((Some(mode), always)) => {
+                    let fp = crate::gate::fingerprint(rep);
+                    app.gate_approve(&rep.instance.clone(), mode, always, &fp);
+                }
+                Some((None, _)) => {
+                    app.model.gate_dismissed.insert(dev_id);
+                }
+                None => {}
+            }
+            content_top += 112.0;
         }
-        if busy {
-            p.text(pos2(x + 8.0, bar.min.y + 44.0), Align2::LEFT_CENTER, "waiting for the admin prompt…", uif(12.0), T2);
-        }
-        if let Some((mode, always)) = clicked {
-            let id = rep.instance.clone();
-            let fp = crate::gate::fingerprint(&rep);
-            app.gate_approve(&id, mode, always, &fp);
-        }
-        content_top += 64.0;
     }
 
     // ---- content

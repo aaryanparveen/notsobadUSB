@@ -105,17 +105,7 @@ impl App {
         let action = action.to_string();
         std::thread::spawn(move || {
             use crate::gate::elevate::*;
-            // enable: install the helper in the same elevation, then run from the installed
-            //   (admin-only) copy; it is removed again if the gate does not end up on.
-            // approve: the installed copy (re-installed first if this app is a newer build).
-            // disable: this exe, so it can remove the helper (nothing persists while off).
-            let (installed, args) = match action.as_str() {
-                "enable" => (false, args.replacen("--gate ", "--gate install-then ", 1)),
-                "approve" if installed_matches().is_some() => (true, args),
-                "approve" => (false, args.replacen("--gate ", "--gate install-then ", 1)),
-                _ => (false, args),
-            };
-            let (ok, message) = match run_elevated(installed, &args) {
+            let (ok, message) = match elevation_for(&action, &args).and_then(|(exe, args)| run_elevated(&exe, &args)) {
                 Ok(EXIT_OK) => (true, match action.as_str() {
                     "enable" => "on · Windows enforcement verified by self-test".to_string(),
                     "disable" => "off · previous policy restored · helper removed".to_string(),
@@ -136,6 +126,10 @@ impl App {
             return;
         }
         let args = format!("--gate approve \"{id}\" {} {} {fingerprint}", mode.arg(), if always { "always" } else { "once" });
+        if !self.model.gate_busy {
+            self.model.gate_inflight = Some(id.to_string());
+            self.model.gate_outcome = None;
+        }
         self.gate_run("approve", args);
     }
 
@@ -364,6 +358,22 @@ impl eframe::App for App {
         self.was_takeover = takeover;
         if takeover {
             self.alarm();
+        }
+
+        // A device the quarantine gate is holding: bring the window forward once and show
+        // its card. The held device has no driver, so it cannot type into the window.
+        if self.model.gate.enabled {
+            let waiting = self.model.devices.iter().find(|d| {
+                d.present && !self.model.gate_announced.contains(&d.id) && d.report.as_ref().map(|r| r.driverless).unwrap_or(false)
+            });
+            if let Some(id) = waiting.map(|d| d.id.clone()) {
+                self.model.gate_announced.insert(id.clone());
+                self.model.selected = Some(id);
+                tray::show_main();
+                ctx.send_viewport_cmd(ViewportCommand::Visible(true));
+                ctx.send_viewport_cmd(ViewportCommand::Minimized(false));
+                ctx.send_viewport_cmd(ViewportCommand::Focus);
+            }
         }
 
         // Close → tray (unless quitting from the tray menu). Never close during a hold.

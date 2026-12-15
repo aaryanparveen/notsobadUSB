@@ -197,6 +197,19 @@ pub fn fingerprint(r: &crate::device::DeviceReport) -> String {
     format!("{h:016x}")
 }
 
+/// What the device says it is, function by function (from its configuration descriptor).
+pub fn functions_summary(r: &crate::device::DeviceReport) -> String {
+    let Some(c) = r.usb.as_ref().and_then(|u| u.config.as_ref()) else { return "unknown (descriptors unreadable)".into() };
+    let mut v: Vec<String> = c
+        .interfaces
+        .iter()
+        .filter(|i| i.alt == 0)
+        .map(|i| crate::device::ids::interface_triple(i.class, i.subclass, i.protocol).unwrap_or(crate::device::ids::class_name(i.class)).to_string())
+        .collect();
+    v.dedup();
+    v.join(", ")
+}
+
 /// True when this process runs elevated (high integrity, admin token).
 pub fn is_elevated() -> bool {
     unsafe { windows_sys::Win32::UI::Shell::IsUserAnAdmin() != 0 }

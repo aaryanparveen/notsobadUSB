@@ -127,8 +127,24 @@ pub fn integrity() -> Result<(), String> {
     Ok(())
 }
 
-fn record_hash() {
-    gate_set("PolicyHash", &policy_hash());
+/// Records the hash of the policy as we wrote it. Only while the gate is on or changing: the
+/// standalone self-test (gate off) must not create our HKLM key.
+pub(crate) fn record_hash() {
+    if phase() != Phase::Off {
+        gate_set("PolicyHash", &policy_hash());
+    }
+}
+
+/// Records a self-test outcome for the status line (only while the gate exists).
+pub(crate) fn record_self_test(result: &Result<String, String>) {
+    if phase() == Phase::Off {
+        return;
+    }
+    let ts = crate::win::local_timestamp();
+    gate_set("SelfTest", &match result {
+        Ok(_) => format!("PASS {ts}"),
+        Err(e) => format!("FAIL {ts}: {e}"),
+    });
 }
 
 // ------------------------------------------------------------------ plan

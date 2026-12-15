@@ -178,12 +178,14 @@ struct Entries {
 fn add_entries(e: &Entries) -> Result<(), String> {
     reg::append_list(&list_path("DenyDeviceIDs"), &e.deny).map_err(|x| format!("deny list: error {x}"))?;
     reg::append_list(&list_path(ALLOW_IDS), &e.allow).map_err(|x| format!("allow list: error {x}"))?;
+    super::policy::record_hash();
     Ok(())
 }
 
 fn remove_entries(e: &Entries) {
     let _ = reg::remove_from_list(&list_path("DenyDeviceIDs"), &e.deny);
     let _ = reg::remove_from_list(&list_path(ALLOW_IDS), &e.allow);
+    super::policy::record_hash();
 }
 
 /// Runs the probes against whatever policy is in place. `full` adds the removable probes
@@ -233,7 +235,9 @@ pub fn run_probes(full: bool, log: Log) -> Result<String, String> {
 
 /// The real gate policy is in place (called by enable and the service at boot).
 pub fn run(log: Log) -> Result<String, String> {
-    run_probes(true, log)
+    let r = run_probes(true, log);
+    super::policy::record_self_test(&r);
+    r
 }
 
 /// Standalone check with a MINIMAL policy (deny only the probe IDs, allowlist only the

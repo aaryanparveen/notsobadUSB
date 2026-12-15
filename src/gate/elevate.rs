@@ -47,8 +47,32 @@ pub fn gate_log_path() -> std::path::PathBuf {
 
 /// Runs this exe elevated with `args` (UAC prompt) and waits. Returns its exit code;
 /// `Err` if the user declined the UAC prompt or it could not start.
-pub fn run_elevated(installed: bool, args: &str) -> Result<u32, String> {
-    let exe = if installed { installed_matches().ok_or("the installed helper is missing or out of date")? } else { std::env::current_exe().map_err(|e| e.to_string())? };
+/// The installed helper, whatever its build (enough for turning the gate off).
+pub fn installed_exe() -> Option<std::path::PathBuf> {
+    let exe = super::service::existing_install_dir()?.join("notsobadusb.exe");
+    exe.is_file().then_some(exe)
+}
+
+/// Which binary to elevate for a gate action, and with what arguments:
+/// - enable: nothing is installed while the gate is off, so this app's exe installs the
+///   helper and runs `enable` from the installed (admin-only) copy in the same elevation.
+/// - approve: the installed copy (re-installed first if this app is a newer build).
+/// - disable: the installed copy, which removes itself; this exe only if it is missing.
+pub fn elevation_for(action: &str, args: &str) -> Result<(std::path::PathBuf, String), String> {
+    let me = std::env::current_exe().map_err(|e| e.to_string())?;
+    let install_then = || args.replacen("--gate ", "--gate install-then ", 1);
+    Ok(match action {
+        "enable" => (me, install_then()),
+        "approve" => match installed_matches() {
+            Some(p) => (p, args.to_string()),
+            None => (me, install_then()),
+        },
+        "disable" => (installed_exe().unwrap_or(me), args.to_string()),
+        _ => (me, args.to_string()),
+    })
+}
+
+pub fn run_elevated(exe: &std::path::Path, args: &str) -> Result<u32, String> {
     let file = wide(&exe.display().to_string());
     let params = wide(args);
     let verb = wide("runas");
@@ -231,8 +255,8 @@ pub fn cli(args: &[String]) -> u32 {
             }
             code
         }
-        // Off: allowed from the app's own exe (it restores state and removes the helper,
-        // which a running installed copy could not delete).
+        // Off: normally from the installed copy (removes itself after exit); also from the
+        // app's exe, so a missing helper never blocks turning the gate off.
         "disable" | "uninstall" => {
             log_line("disable requested");
             if let Err(e) = policy::disable(&mut log) {
@@ -320,7 +344,7 @@ pub fn cli(args: &[String]) -> u32 {
                 r.vendor_label,
                 r.claimed_manufacturer.as_deref().unwrap_or("-"),
                 r.claimed_product.as_deref().unwrap_or("-"),
-                interface_summary(&r),
+                super::functions_summary(&r),
                 r.risk.level.label(),
                 r.risk.summary,
                 mode.label(),
@@ -349,14 +373,3 @@ pub fn cli(args: &[String]) -> u32 {
     }
 }
 
-fn interface_summary(r: &crate::device::DeviceReport) -> String {
-    let Some(c) = r.usb.as_ref().and_then(|u| u.config.as_ref()) else { return "unknown (descriptors unreadable)".into() };
-    let mut v: Vec<String> = c
-        .interfaces
-        .iter()
-        .filter(|i| i.alt == 0)
-        .map(|i| crate::device::ids::interface_triple(i.class, i.subclass, i.protocol).unwrap_or(crate::device::ids::class_name(i.class)).to_string())
-        .collect();
-    v.dedup();
-    v.join(", ")
-}

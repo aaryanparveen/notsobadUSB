@@ -230,16 +230,30 @@ pub fn remove_all() -> Result<(), String> {
         return Ok(());
     }
     if running_from_install_dir() {
-        use windows_sys::Win32::Storage::FileSystem::{MOVEFILE_DELAY_UNTIL_REBOOT, MoveFileExW};
+        // A running exe cannot delete itself: everything else goes now, and System32's
+        // cmd.exe removes the folder two seconds after this process exits. The path is
+        // Program Files' (known-folder) plus a fixed name, no outside input.
         if let Ok(rd) = std::fs::read_dir(&dir) {
             for e in rd.flatten() {
-                if std::fs::remove_file(e.path()).is_err() {
-                    unsafe { MoveFileExW(wide(&e.path().to_string_lossy()).as_ptr(), std::ptr::null(), MOVEFILE_DELAY_UNTIL_REBOOT) };
-                }
+                let _ = std::fs::remove_file(e.path());
             }
         }
-        unsafe { MoveFileExW(wide(&dir.to_string_lossy()).as_ptr(), std::ptr::null(), MOVEFILE_DELAY_UNTIL_REBOOT) };
-        return Err(format!("{} is removed at the next restart (the installed copy cannot delete itself while running)", dir.display()));
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        const DETACHED_PROCESS: u32 = 0x0000_0008;
+        let sys = super::system32();
+        let ping = sys.join("PING.EXE");
+        let cmdline = format!("/d /s /c \"\"{}\" -n 3 127.0.0.1 >nul & rd /s /q \"{}\"\"", ping.display(), dir.display());
+        return match std::process::Command::new(sys.join("cmd.exe")).raw_arg(cmdline).creation_flags(CREATE_NO_WINDOW | DETACHED_PROCESS).spawn() {
+            Ok(_) => Ok(()),
+            Err(e) => {
+                use windows_sys::Win32::Storage::FileSystem::{MOVEFILE_DELAY_UNTIL_REBOOT, MoveFileExW};
+                for p in [dir.join("notsobadusb.exe"), dir.clone()] {
+                    unsafe { MoveFileExW(wide(&p.to_string_lossy()).as_ptr(), std::ptr::null(), MOVEFILE_DELAY_UNTIL_REBOOT) };
+                }
+                Err(format!("could not start the folder cleanup ({e}); {} is removed at the next restart", dir.display()))
+            }
+        };
     }
     // The stopped service process can hold its image for a moment.
     for _ in 0..20 {
@@ -282,10 +296,47 @@ unsafe extern "system" fn service_main(_argc: u32, _argv: *mut windows_sys::core
     unsafe { STATUS_HANDLE = RegisterServiceCtrlHandlerExW(n.as_ptr(), Some(handler), std::ptr::null()) };
     report(SERVICE_RUNNING);
     let mut log = |s: &str| super::elevate::log_line(&format!("service: {s}"));
+    use super::policy::{self, Phase};
+    // Finish a change a crash interrupted (restores the previous policy).
+    let _ = policy::recover(&mut log);
+    if policy::phase() == Phase::Off {
+        // Left over from a crash while the gate is off: unregister so it does not come back
+        // at the next boot. The app offers to remove the files.
+        log("gate is off: unregistering the left-over service");
+        delete_self();
+        report(SERVICE_STOPPED);
+        return;
+    }
+    let started = crate::win::tick_ms();
+    let mut boot_test_done = false;
+    let mut integrity_err: Option<String> = None;
+    let mut last_integrity = 0u64;
     while !STOP.load(Ordering::Acquire) {
         // Poll cheaply: one CfgMgr lookup per one-time approval every 3 s.
-        for root in super::policy::unplugged_once() {
-            super::policy::revoke_once(&root, &mut log);
+        for root in policy::unplugged_once() {
+            policy::revoke_once(&root, &mut log);
+        }
+        let now = crate::win::tick_ms();
+        // Windows updates can change enforcement: prove it again after every boot, once the
+        // system has settled.
+        if !boot_test_done && now - started > 90_000 && policy::phase() == Phase::On {
+            boot_test_done = true;
+            match super::selftest::run(&mut log) {
+                Ok(m) => log(&format!("boot self-test PASS: {m}")),
+                Err(e) => log(&format!("boot self-test FAIL: {e}")),
+            }
+        }
+        // Tamper evidence: log when the policy stops (or starts again) matching what we wrote.
+        if now - last_integrity > 60_000 && policy::phase() == Phase::On {
+            last_integrity = now;
+            let cur = policy::integrity().err();
+            if cur != integrity_err {
+                match &cur {
+                    Some(e) => log(&format!("INTEGRITY: {e}")),
+                    None => log("integrity restored"),
+                }
+                integrity_err = cur;
+            }
         }
         for _ in 0..30 {
             if STOP.load(Ordering::Acquire) {
@@ -295,6 +346,17 @@ unsafe extern "system" fn service_main(_argc: u32, _argv: *mut windows_sys::core
         }
     }
     report(SERVICE_STOPPED);
+}
+
+fn delete_self() {
+    unsafe {
+        let m = Sc(OpenSCManagerW(std::ptr::null(), std::ptr::null(), SC_MANAGER_CONNECT));
+        let n = wide(SERVICE_NAME);
+        let s = Sc(OpenServiceW(m.0, n.as_ptr(), 0x0001_0000 /* DELETE */));
+        if !s.0.is_null() {
+            DeleteService(s.0);
+        }
+    }
 }
 
 /// Entry point for `--service` (called by the SCM).

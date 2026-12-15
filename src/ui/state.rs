@@ -150,6 +150,14 @@ pub struct Model {
     /// Slipped keys that arrived before their hold's BlockStart event.
     pub pending_slipped: Vec<KeyEvent>,
     pub gate_busy: bool,
+    pub gate_polled: u64,
+    /// Devices the user chose to keep blocked this session (the card collapses).
+    pub gate_dismissed: BTreeSet<String>,
+    /// Devices already announced (window brought forward once per device).
+    pub gate_announced: BTreeSet<String>,
+    /// The device an approval is running for, and the last outcome per device.
+    pub gate_inflight: Option<String>,
+    pub gate_outcome: Option<(String, bool, String)>,
     req_tx: Sender<(String, Behaviour)>,
     res_rx: Receiver<(String, Arc<DeviceReport>)>,
 }
@@ -188,6 +196,11 @@ impl Model {
             gate: crate::gate::state(),
             pending_slipped: Vec::new(),
             gate_busy: false,
+            gate_polled: 0,
+            gate_dismissed: BTreeSet::new(),
+            gate_announced: BTreeSet::new(),
+            gate_inflight: None,
+            gate_outcome: None,
             req_tx,
             res_rx,
         };
@@ -237,6 +250,11 @@ impl Model {
             }
         }
         let now = tick_ms();
+        // Gate status follows outside changes too (boot self-test, tamper, helper cleanup).
+        if !self.gate_busy && now.saturating_sub(self.gate_polled) >= 3_000 {
+            self.gate_polled = now;
+            self.gate = crate::gate::state();
+        }
         let mut todo = Vec::new();
         for d in self.devices.iter_mut() {
             if d.inspecting || !d.present {
@@ -486,6 +504,11 @@ impl Model {
                 let (icon, tone) = if *ok { (RowIcon::Check, 3) } else { (RowIcon::Warn, 1) };
                 self.push_row(&s, icon, format!("Gate · {action}"), message.clone(), tone);
                 self.gate_busy = false;
+                if action == "approve" {
+                    if let Some(dev) = self.gate_inflight.take() {
+                        self.gate_outcome = Some((dev, *ok, message.clone()));
+                    }
+                }
                 self.gate = crate::gate::state();
                 for d in self.devices.iter_mut().filter(|d| d.present) {
                     d.dirty_since = Some(tick_ms());
