@@ -236,6 +236,10 @@ pub struct Shared {
     /// The current code together with the held keyboards it was issued for. Code and set
     /// change together under this lock; `unlock_code` is only the hook's lock-free copy.
     pub code_set: Mutex<Option<(u32, Vec<String>)>>,
+    /// Digits typed in the current unlock attempt (0..=5), for the takeover's code fill.
+    pub code_typed: AtomicU32,
+    /// Wrong attempts against the current code.
+    pub code_misses: AtomicU32,
 }
 
 impl Shared {
@@ -266,6 +270,8 @@ impl Shared {
             held_keyboards: AtomicU32::new(0),
             unlock_code: AtomicU32::new(0),
             code_set: Mutex::new(None),
+            code_typed: AtomicU32::new(0),
+            code_misses: AtomicU32::new(0),
         }
     }
 
@@ -305,6 +311,8 @@ impl Shared {
         }
         let code = random_code();
         *slot = Some((code, set));
+        self.code_typed.store(0, Relaxed);
+        self.code_misses.store(0, Relaxed);
         self.unlock_code.store(code, Release);
         code
     }

@@ -65,12 +65,15 @@ struct Detector {
     code_buf: [u8; 6],
     code_len: usize,
     last_digit_us: u64,
+    /// Wrong 6-digit attempts against the current code.
     digits_total: u32,
+    /// The code the attempt counters belong to; a new code resets them.
+    last_want: u32,
 }
 
 impl Detector {
     const fn new() -> Self {
-        Detector { downs: [0; RING], n_downs: 0, head: 0, dwells: [0; 8], n_dwells: 0, dhead: 0, down_at: [0; 256], code_buf: [0; 6], code_len: 0, last_digit_us: 0, digits_total: 0 }
+        Detector { downs: [0; RING], n_downs: 0, head: 0, dwells: [0; 8], n_dwells: 0, dhead: 0, down_at: [0; 256], code_buf: [0; 6], code_len: 0, last_digit_us: 0, digits_total: 0, last_want: 0 }
     }
     fn reset_timing(&mut self) {
         self.n_downs = 0;
@@ -186,11 +189,17 @@ unsafe extern "system" fn hook_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -
         if want != 0 && !injected && shared.keyboard_held() {
             DET.with(|d| {
                 let mut d = d.borrow_mut();
+                if d.last_want != want {
+                    d.last_want = want;
+                    d.code_len = 0;
+                    d.digits_total = 0;
+                }
                 if up {
                     return;
                 }
                 if vk == 0x1B {
                     d.code_len = 0; // Esc clears the entry
+                    shared.code_typed.store(0, Relaxed);
                     return;
                 }
                 let Some(n) = digit(k.vkCode) else { return };
@@ -198,31 +207,31 @@ unsafe extern "system" fn hook_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -
                 if d.last_digit_us != 0 && t.saturating_sub(d.last_digit_us) < 30_000 {
                     d.last_digit_us = t;
                     d.code_len = 0;
+                    shared.code_typed.store(0, Relaxed);
                     return;
                 }
                 d.last_digit_us = t;
-                d.digits_total += 1;
-                if d.code_len == 6 {
-                    d.code_buf.copy_within(1..6, 0);
-                    d.code_len = 5;
-                }
                 let i = d.code_len;
                 d.code_buf[i] = n;
                 d.code_len += 1;
-                if d.code_len == 6 {
-                    let got = d.code_buf.iter().fold(0u32, |a, &x| a * 10 + x as u32);
-                    if got == want % 1_000_000 {
-                        d.code_len = 0;
-                        d.digits_total = 0;
-                        send(Event::CodeAccepted(want));
-                        return;
-                    }
+                shared.code_typed.store(d.code_len as u32 % 6, Relaxed);
+                if d.code_len < 6 {
+                    return;
                 }
-                if d.digits_total > 40 {
-                    // Void the code for good (not just reset a counter); the bus locks the
-                    // workstation and issues a new one, so guessing progress is lost.
+                // A full 6-digit attempt.
+                d.code_len = 0;
+                let got = d.code_buf.iter().fold(0u32, |a, &x| a * 10 + x as u32);
+                if got == want % 1_000_000 {
                     d.digits_total = 0;
-                    d.code_len = 0;
+                    send(Event::CodeAccepted(want));
+                    return;
+                }
+                // Three wrong attempts void the code for good (not just reset a counter); the
+                // bus issues a new one and locks the workstation, so guessing progress is lost.
+                d.digits_total += 1;
+                shared.code_misses.store(d.digits_total, Relaxed);
+                if d.digits_total >= 3 {
+                    d.digits_total = 0;
                     shared.unlock_code.store(0, Release);
                     send(Event::CodeExhausted);
                 }

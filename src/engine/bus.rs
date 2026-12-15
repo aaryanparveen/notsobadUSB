@@ -228,7 +228,7 @@ pub fn spawn(engine: Engine, rx: Receiver<Event>, ui: Sender<Stamped>, wake: Box
                     Event::CodeExhausted => {
                         let c = shared.rotate_code();
                         lock_ws(&mut last_lock);
-                        outgoing.push(Event::LockWorkstation { why: "too many wrong unlock digits; new code issued" });
+                        outgoing.push(Event::LockWorkstation { why: "three wrong unlock attempts; new code issued" });
                         if c != 0 {
                             outgoing.push(Event::UnlockCode(c));
                         }
