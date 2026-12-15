@@ -172,6 +172,19 @@ pub fn cli(args: &[String]) -> u32 {
                 }
             }
         }
+        "selftest" => {
+            log_line("standalone self-test requested");
+            match super::selftest::standalone(&mut log) {
+                Ok(m) => {
+                    console(&format!("RESULT: PASS: {m}"));
+                    EXIT_OK
+                }
+                Err(e) => {
+                    console(&format!("RESULT: FAIL: {e}"));
+                    EXIT_ERROR
+                }
+            }
+        }
         "disable" => {
             log_line("disable requested");
             let r = policy::disable(&mut log);
