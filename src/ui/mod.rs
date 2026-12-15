@@ -7,6 +7,7 @@ pub mod dock;
 pub mod gfx;
 pub mod inspector;
 pub mod packets;
+pub mod pcap;
 pub mod pixdata;
 pub mod png;
 pub mod rail;
@@ -127,6 +128,10 @@ pub struct App {
     pub packet_filter: String,
     pub packet_sel: Option<u64>,
     pub packet_cache: packets::PacketCache,
+    /// Device selected last frame (a click on the left switches the packet view to it).
+    pub packet_last_sel: Option<String>,
+    /// Where the last pcap was saved, or why it wasn't.
+    pub packet_note: Option<String>,
     /// Packet list share of the packet view (the rest is the detail pane); dragged.
     pub packet_split: f32,
     /// Height of the live capture panel in the inspector; dragged (small = collapsed).
@@ -190,6 +195,8 @@ impl App {
             packet_filter: String::new(),
             packet_sel: None,
             packet_cache: Default::default(),
+            packet_last_sel: None,
+            packet_note: None,
             packet_split: 0.56,
             cap_h: 168.0,
             capture_ended: Default::default(),
@@ -241,6 +248,8 @@ impl App {
             packet_filter: String::new(),
             packet_sel: None,
             packet_cache: Default::default(),
+            packet_last_sel: None,
+            packet_note: None,
             packet_split: 0.56,
             cap_h: 168.0,
             capture_ended: Default::default(),

@@ -100,9 +100,69 @@ fn packet(app: &App, no: u64) -> Option<&Packet> {
         .filter(|p| p.no == no)
 }
 
+/// Writes the shown packets to Downloads\notsobadusb-<time>.pcap and opens the folder.
+fn save_pcap(app: &App) -> String {
+    let shown: Vec<&Packet> = app
+        .packet_cache
+        .matched
+        .iter()
+        .filter_map(|n| packet(app, *n))
+        .collect();
+    let now_epoch = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_micros() as i128)
+        .unwrap_or(0);
+    let offset = now_epoch - crate::gate::capture::qpc_us() as i128;
+    let bytes = super::pcap::build(&shown, offset);
+    let dir = downloads();
+    let name = format!(
+        "notsobadusb-{}.pcap",
+        crate::win::local_timestamp().replace([':', '.'], "-")
+    );
+    match std::fs::write(dir.join(&name), bytes) {
+        Ok(()) => {
+            super::open_folder(&dir);
+            format!("saved {} packets to Downloads\\{name}", shown.len())
+        }
+        Err(e) => format!("could not save: {e}"),
+    }
+}
+
+fn downloads() -> std::path::PathBuf {
+    use windows_sys::Win32::System::Com::CoTaskMemFree;
+    use windows_sys::Win32::UI::Shell::{FOLDERID_Downloads, SHGetKnownFolderPath};
+    let mut p: windows_sys::core::PWSTR = std::ptr::null_mut();
+    let hr = unsafe { SHGetKnownFolderPath(&FOLDERID_Downloads, 0, std::ptr::null_mut(), &mut p) };
+    let path = if hr >= 0 && !p.is_null() {
+        unsafe { crate::win::from_wide_ptr(p, 1024) }
+    } else {
+        String::new()
+    };
+    if !p.is_null() {
+        unsafe { CoTaskMemFree(p as *const core::ffi::c_void) };
+    }
+    if path.is_empty() {
+        std::env::temp_dir()
+    } else {
+        std::path::PathBuf::from(path)
+    }
+}
+
 pub fn show(app: &mut App, ctx: &Context, ui: &mut Ui, r: Rect) {
     let p = ui.painter().clone();
     p.rect_filled(r, 0.0, GROUND);
+    // Picking a device on the left shows its packets.
+    if app.model.selected != app.packet_last_sel {
+        if app.packet_last_sel.is_some() || app.model.selected.is_some() {
+            app.packet_scope_all = app.model.selected.is_none();
+        }
+        app.packet_last_sel = app.model.selected.clone();
+    }
+    // Esc: back to the device view (nothing is saved anywhere).
+    if ctx.input(|i| i.key_pressed(egui::Key::Escape)) && !ctx.wants_keyboard_input() {
+        app.show_packets = false;
+        return;
+    }
     refresh_cache(app);
 
     // ---- toolbar
@@ -198,7 +258,36 @@ pub fn show(app: &mut App, ctx: &Context, ui: &mut Ui, r: Rect) {
             app.packet_cache = PacketCache::default();
             app.packet_sel = None;
         }
-        x = cl.max.x + 16.0;
+        x = cl.max.x + 8.0;
+    }
+    {
+        let mut cx = Cx {
+            ctx,
+            gfx: &mut app.gfx,
+        };
+        let label = "Save .pcap";
+        let w = widgets::button_w(ctx, label, false, true);
+        let sr = Rect::from_min_size(pos2(x, y), vec2(w, 28.0));
+        let n = app.packet_cache.matched.len();
+        if widgets::button(
+            &mut cx,
+            ui,
+            &p,
+            sr,
+            label,
+            None,
+            Btn::Secondary,
+            "pcap-save",
+        )
+        .on_hover_text(
+            "Saves the packets shown here as a Wireshark file (USBPcap format) in Downloads",
+        )
+        .clicked()
+            && n > 0
+        {
+            app.packet_note = Some(save_pcap(app));
+        }
+        x = sr.max.x + 16.0;
     }
     let fw = (bar.max.x - x - 260.0).clamp(160.0, 420.0);
     let fr = Rect::from_min_size(pos2(x, y), vec2(fw, 28.0));
@@ -225,6 +314,15 @@ pub fn show(app: &mut App, ctx: &Context, ui: &mut Ui, r: Rect) {
         monof(11.0),
         if live > 0 { AMBER } else { T3 },
     );
+    if let Some(note) = &app.packet_note {
+        p.text(
+            pos2(bar.max.x - 56.0, bar.max.y - 8.0),
+            Align2::RIGHT_BOTTOM,
+            note,
+            uif(11.0),
+            T3,
+        );
+    }
     // Close: back to the device view.
     let xr = Rect::from_center_size(pos2(bar.max.x - 26.0, bar.center().y), vec2(28.0, 28.0));
     let xresp = widgets::hit(ui, xr, "pcap-close").on_hover_text("Back to the device view");

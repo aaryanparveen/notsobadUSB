@@ -131,7 +131,11 @@ pub fn string_descriptor(d: &[u8]) -> Option<String> {
     if d.len() < 2 || d[1] != 0x03 {
         return None;
     }
+    // bLength is device-supplied: below 2 means no text (and never a reversed slice).
     let n = (d[0] as usize).min(d.len());
+    if n < 2 {
+        return None;
+    }
     let units: Vec<u16> = d[2..n]
         .chunks_exact(2)
         .map(|c| u16::from_le_bytes([c[0], c[1]]))

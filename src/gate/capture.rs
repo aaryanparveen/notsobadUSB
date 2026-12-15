@@ -116,32 +116,66 @@ fn last() -> u32 {
 
 /// Removes a stale allow entry and record left by a crash mid-experiment. The devnode itself
 /// stays persistently disabled, so it never runs; it is uninstalled when found.
+/// The crash record of one capture: its own key per device, so captures of several devices
+/// at once never share (or delete) each other's record.
+fn record_path(instance: &str) -> String {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in instance.to_uppercase().bytes() {
+        h ^= b as u64;
+        h = h.wrapping_mul(0x0100_0000_01b3);
+    }
+    format!(r"{RECORD}\{h:016x}")
+}
+
+/// Repairs captures that were interrupted (crash, power loss): for each record whose helper
+/// is no longer running, removes its allow entry and uninstalls the device (it is re-detected
+/// and blocked again). Records of captures that are running right now are left alone.
 pub fn recover(log: Log) {
-    let Some(k) = reg::open(RECORD, false) else {
+    let Some(root) = reg::open(RECORD, false) else {
         return;
     };
-    // A capture that is running right now is not a leftover: its helper owns it. Same PID and
-    // same start time (a recycled PID belongs to some other process).
-    let start = k.sz("PidStart").and_then(|s| s.parse::<u64>().ok());
-    if let (Some(pid), Some(start)) = (k.dword("Pid"), start) {
-        if process_start(pid) == Some(start) {
-            return;
+    let mut paths: Vec<String> = root
+        .subkeys()
+        .into_iter()
+        .map(|k| format!(r"{RECORD}\{k}"))
+        .collect();
+    // A record from before per-device records lived in the Capture key itself.
+    if root.sz("Instance").is_some() {
+        paths.push(RECORD.to_string());
+    }
+    drop(root);
+    for path in paths {
+        let Some(k) = reg::open(&path, false) else {
+            continue;
+        };
+        // Same PID and same start time = still running (a recycled PID is some other process).
+        let start = k.sz("PidStart").and_then(|s| s.parse::<u64>().ok());
+        if let (Some(pid), Some(start)) = (k.dword("Pid"), start) {
+            if process_start(pid) == Some(start) {
+                continue;
+            }
+        }
+        let instance = k.sz("Instance");
+        drop(k);
+        if let Some(instance) = instance {
+            log(&format!(
+                "capture was interrupted: removing its allow entry for {instance}"
+            ));
+            let _ = remove_allows(&[instance.clone()]);
+            if let Some(dn) = cfg::locate(&instance, true) {
+                unsafe { CM_Uninstall_DevNode(dn, 0) };
+            }
+        }
+        if path == RECORD {
+            for v in ["Instance", "Phase", "Pid", "PidStart"] {
+                if let Some(k) = reg::open(RECORD, true) {
+                    k.delete_value(v);
+                }
+            }
+        } else {
+            reg::delete_tree(&path);
         }
     }
-    let Some(instance) = k.sz("Instance") else {
-        drop(k);
-        reg::delete_tree(RECORD);
-        return;
-    };
-    drop(k);
-    log(&format!(
-        "capture test was interrupted: removing its allow entry for {instance}"
-    ));
-    let _ = remove_allows(&[instance.clone()]);
-    if let Some(dn) = cfg::locate(&instance, true) {
-        unsafe { CM_Uninstall_DevNode(dn, 0) };
-    }
-    reg::delete_tree(RECORD);
 }
 
 /// E3a, E1, E2, E3b: switch the held device off, bind WinUSB to it with the instance
@@ -432,18 +466,26 @@ pub fn test(instance: &str, log: Log) -> Result<String, String> {
     let mut report: Vec<String> = Vec::new();
 
     // Record first, flushed: a crash from here on is repaired by recover().
-    let rec = reg::create(RECORD).map_err(|e| format!("record: error {e}"))?;
+    let rec_path = record_path(instance);
+    let rec = reg::create(&rec_path).map_err(|e| format!("record: error {e}"))?;
     rec.set_sz("Instance", instance)
         .map_err(|e| format!("record: error {e}"))?;
     rec.set_sz("Phase", "Arming")
         .map_err(|e| format!("record: error {e}"))?;
+    let _ = rec.set_dword("Pid", std::process::id());
+    let _ = rec.set_sz(
+        "PidStart",
+        &process_start(std::process::id())
+            .map(|t| t.to_string())
+            .unwrap_or_default(),
+    );
     rec.flush();
 
     let result = bind(instance, dn, &rec, &mut report, log);
 
     let teardown = teardown(instance, parent);
     report.push(teardown);
-    reg::delete_tree(RECORD);
+    reg::delete_tree(&rec_path);
     let _ = GATE_KEY;
     for l in &report {
         log(l);
@@ -796,7 +838,8 @@ pub fn session(
     }
     let mut parent = 0u32;
     unsafe { CM_Get_Parent(&mut parent, dn, 0) };
-    let rec = reg::create(RECORD).map_err(|e| format!("record: error {e}"))?;
+    let rec_path = record_path(instance);
+    let rec = reg::create(&rec_path).map_err(|e| format!("record: error {e}"))?;
     rec.set_sz("Instance", instance)
         .map_err(|e| format!("record: error {e}"))?;
     rec.set_sz("Phase", "Arming")
@@ -813,7 +856,7 @@ pub fn session(
     let mut report = Vec::new();
     let guard = super::lock(120_000);
     if guard.busy() {
-        reg::delete_tree(RECORD);
+        reg::delete_tree(&rec_path);
         return Err("another gate change is running; try again in a minute".into());
     }
     let result = (move || -> Result<String, String> {
@@ -994,6 +1037,6 @@ pub fn session(
     let _g = super::lock(120_000);
     let t = teardown(instance, parent);
     out.line("STATUS", &t);
-    reg::delete_tree(RECORD);
+    reg::delete_tree(&rec_path);
     result.map(|m| format!("{m}. {t}"))
 }
