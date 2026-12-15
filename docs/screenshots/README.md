@@ -10,6 +10,7 @@ cargo build
 .\target\x86_64-pc-windows-msvc\debug\notsobadusb.exe --shot docs/screenshots/capture.png --demo --view capture
 .\target\x86_64-pc-windows-msvc\debug\notsobadusb.exe --shot docs/screenshots/storage.png --demo --view stick --tab storage --fold
 .\target\x86_64-pc-windows-msvc\debug\notsobadusb.exe --shot docs/screenshots/files.png --demo --view stick --tab files --fold
+.\target\x86_64-pc-windows-msvc\debug\notsobadusb.exe --shot docs/screenshots/file.png --demo --view file --tab files --fold
 .\target\x86_64-pc-windows-msvc\debug\notsobadusb.exe --shot docs/screenshots/packets.png --demo --view packets
 ```
 
