@@ -279,72 +279,9 @@ pub fn tab(
     if v.volume.is_none() || !vols.iter().any(|(l, i, _, _)| Some((*l, *i)) == v.volume) {
         v.volume = vols.first().map(|(l, i, _, _)| (*l, *i));
     }
-    let mut x = x0;
-    for (l, i, text, hidden) in &vols {
-        let label = if *hidden {
-            format!("HIDDEN · {text}")
-        } else {
-            text.clone()
-        };
-        let bw = widgets::text_w(cx.ctx, &label, monof(11.5)) + 20.0;
-        if x + bw > x0 + w {
-            x = x0;
-            y += 30.0;
-        }
-        let r = Rect::from_min_size(pos2(x, y), vec2(bw, 24.0));
-        let on = v.volume == Some((*l, *i));
-        let resp = ui.interact(r, ui.id().with(("vol", l, i)), Sense::click());
-        p.rect_filled(r, 0.0, if on { RAISED } else { PANEL });
-        if on || resp.hovered() {
-            p.rect_stroke(
-                r,
-                0.0,
-                egui::Stroke::new(1.0, if *hidden { AMBER } else { T2 }),
-                egui::StrokeKind::Inside,
-            );
-        }
-        p.text(
-            r.center(),
-            Align2::CENTER_CENTER,
-            &label,
-            monof(11.5),
-            if *hidden {
-                AMBER
-            } else if on {
-                T1
-            } else {
-                T2
-            },
-        );
-        if resp.clicked() {
-            v.volume = Some((*l, *i));
-            v.dir.clear();
-            v.selected = None;
-        }
-        x += bw + 8.0;
-    }
-    // Defender only runs when you ask: this button scans every file of the stick shown.
-    if let Some((unit, _)) = v.volume {
-        let can = cap.live && !cap.sandbox && !cap.av_units_pending.contains(&unit);
-        let label = "Scan with Defender";
-        let tw = widgets::text_w(cx.ctx, label, monof(12.0));
-        let (c, _) = link(
-            ui,
-            p,
-            pos2(x0 + w - tw, y + 3.0),
-            label,
-            if can { T2 } else { T3 },
-            "scan-unit",
-        );
-        if c && can {
-            v.want = Some(FileAction::ScanUnit(unit));
-        }
-    }
-    y += 34.0;
     let Some(vol) = v.volume else {
-        return y - a.min.y;
+        return 40.0;
     };
-    progress(cx, p, x0, w, &mut y, cap, id, vol.0);
 
     // ---- index for this volume
     let files: &[CapFile] = &cap.files;
@@ -366,14 +303,12 @@ pub fn tab(
         cx.ctx
             .request_repaint_after(std::time::Duration::from_millis(1000));
     }
-    // ---- a file opened: its detail view takes the rest of the tab, below the volumes
-    if let Some(open) = v.open.clone() {
-        if let Some(i) = files
+    let open_i = v.open.clone().and_then(|o| {
+        files
             .iter()
-            .position(|f| (f.unit, f.volume) == vol && f.path == open)
-        {
-            return detail(cx, ui, p, a, y, cap, v, vol, i);
-        }
+            .position(|f| (f.unit, f.volume) == vol && f.path == o)
+    });
+    if open_i.is_none() {
         v.open = None;
     }
     let scope = (v.volume, v.dir.clone(), v.query.clone());
@@ -382,99 +317,244 @@ pub fn tab(
         v.anchor = None;
         v.sel_scope = scope;
     }
-    let idx = v.index.as_ref().expect("built above");
+    let can_read = cap.live && !cap.sandbox;
+    let mut action: Option<FileAction> = None;
 
-    // ---- breadcrumb, switches, search
-    let mut bx = x0;
-    let (c0, w0) = link(
-        ui,
-        p,
-        pos2(bx, y),
-        "\\",
-        if v.dir.is_empty() { T1 } else { T2 },
-        "crumb-root",
+    // ---- one toolbar: [◂] volume ▾  \path\  ...  find · view ▾ · scan
+    // (while files are selected, the right side holds what can be done with them)
+    let mid = y + 13.0;
+    let mut lx = x0;
+    let mut back = false;
+    if open_i.is_some() {
+        let (b, bw) = link(ui, p, pos2(lx, mid - 9.0), "◂", T1, "file-back");
+        back = b;
+        lx += bw + 14.0;
+    }
+    // The volume: a menu when there are several (hidden partitions marked).
+    let label_of = |t: &str, hidden: bool| {
+        if hidden {
+            format!("hidden · {t}")
+        } else {
+            t.to_string()
+        }
+    };
+    let cur = vols
+        .iter()
+        .find(|x| Some((x.0, x.1)) == v.volume)
+        .map(|x| (label_of(&x.2, x.3), x.3))
+        .unwrap_or_default();
+    let many = vols.len() > 1;
+    let chip_text = if many {
+        format!("{}  ▾", cur.0)
+    } else {
+        cur.0.clone()
+    };
+    let cw = widgets::text_w(cx.ctx, &chip_text, monof(12.0)) + 20.0;
+    let chip = Rect::from_min_size(pos2(lx, mid - 13.0), vec2(cw, 26.0));
+    let resp = ui.interact(chip, ui.id().with("vol-menu"), Sense::click());
+    p.rect_filled(chip, 0.0, if resp.hovered() && many { RAISED } else { PANEL });
+    p.text(
+        chip.center(),
+        Align2::CENTER_CENTER,
+        &chip_text,
+        monof(12.0),
+        if cur.1 { AMBER } else { T1 },
     );
-    if c0 {
+    let mut pick: Option<(u16, usize)> = None;
+    if many {
+        egui::Popup::menu(&resp).show(|ui| {
+            ui.set_min_width(cw.max(220.0));
+            for (l, i, text, hidden) in &vols {
+                let on = v.volume == Some((*l, *i));
+                let t = egui::RichText::new(label_of(text, *hidden))
+                    .font(monof(12.0))
+                    .color(if *hidden { AMBER } else { T1 });
+                if ui.selectable_label(on, t).clicked() {
+                    pick = Some((*l, *i));
+                }
+            }
+        });
+    }
+    lx = chip.max.x + 10.0;
+    // Hidden partitions are worth seeing at once: a hint when one isn't the volume shown.
+    let hidden_other: Vec<(u16, usize)> = vols
+        .iter()
+        .filter(|x| x.3 && Some((x.0, x.1)) != v.volume)
+        .map(|x| (x.0, x.1))
+        .collect();
+    if !hidden_other.is_empty() {
+        let t = format!("+{} hidden", hidden_other.len());
+        let (c, hw) = link(ui, p, pos2(lx, mid - 9.0), &t, AMBER, "vol-hidden");
+        if c {
+            pick = hidden_other.first().copied();
+        }
+        lx += hw + 14.0;
+    }
+    if let Some(nv) = pick {
+        v.volume = Some(nv);
         v.dir.clear();
+        v.open = None;
         v.selected = None;
     }
-    bx += w0 + 6.0;
-    let parts: Vec<String> = v
-        .dir
-        .split('\\')
-        .filter(|s| !s.is_empty())
-        .map(String::from)
-        .collect();
+
+    // Right side, right to left.
+    let mut rx = x0 + w;
+    let mut right_link = |ui: &mut Ui, label: &str, color: egui::Color32, id: &str| -> bool {
+        let tw = widgets::text_w(cx.ctx, label, monof(12.0));
+        rx -= tw;
+        let (c, _) = link(ui, p, pos2(rx, mid - 9.0), label, color, id);
+        rx -= 18.0;
+        c
+    };
+    if let Some(i) = open_i {
+        let f = &files[i];
+        if !f.dir {
+            let can = can_read && !f.deleted;
+            let col = if can { T2 } else { T3 };
+            if right_link(ui, "Scan with Defender", col, "d-scan") && can {
+                action = Some(FileAction::Scan(vec![f.path.clone()]));
+            }
+            if right_link(ui, "Export…", col, "d-export") && can {
+                action = Some(FileAction::Export(vec![f.path.clone()]));
+            }
+        }
+    } else if !v.sel.is_empty() {
+        let picked: Vec<String> = v.sel.iter().cloned().collect();
+        let col = if can_read { T2 } else { T3 };
+        if right_link(ui, "Clear", T2, "s-clear") {
+            v.sel.clear();
+        }
+        if right_link(ui, "Scan with Defender", col, "s-scan") && can_read {
+            action = Some(FileAction::Scan(picked.clone()));
+        }
+        if right_link(ui, "Export…", col, "s-export") && can_read {
+            action = Some(FileAction::Export(picked));
+        }
+        let t = format!("{} selected", v.sel.len());
+        let tw = widgets::text_w(cx.ctx, &t, uif(12.5));
+        rx -= tw;
+        p.text(pos2(rx, mid), Align2::LEFT_CENTER, &t, uif(12.5), MINT);
+        rx -= 18.0;
+    } else {
+        // The whole stick, only when you ask.
+        let unit = vol.0;
+        let can = can_read && !cap.av_units_pending.contains(&unit);
+        if right_link(ui, "Scan with Defender", if can { T2 } else { T3 }, "scan-unit") && can {
+            action = Some(FileAction::ScanUnit(unit));
+        }
+        // View ▾: what to show.
+        let vt = "View ▾";
+        let vw = widgets::text_w(cx.ctx, vt, monof(12.0));
+        rx -= vw;
+        let vr = Rect::from_min_size(pos2(rx, mid - 9.0), vec2(vw, 18.0));
+        let vresp = ui.interact(vr, ui.id().with("view-menu"), Sense::click());
+        p.text(
+            vr.left_center(),
+            Align2::LEFT_CENTER,
+            vt,
+            monof(12.0),
+            if vresp.hovered() { T1 } else { T2 },
+        );
+        egui::Popup::menu(&vresp)
+            .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+            .show(|ui| {
+                ui.set_min_width(170.0);
+                let mut show_hidden = !v.hide_hidden;
+                let mut show_deleted = !v.hide_deleted;
+                ui.checkbox(&mut show_hidden, "Hidden and system");
+                ui.checkbox(&mut show_deleted, "Deleted");
+                v.hide_hidden = !show_hidden;
+                v.hide_deleted = !show_deleted;
+            });
+        rx -= 18.0;
+        // Find, anywhere on the volume.
+        let sw = 200.0;
+        rx -= sw;
+        let sr = Rect::from_min_size(pos2(rx, mid - 13.0), vec2(sw, 26.0));
+        let te = ui.put(
+            sr,
+            egui::TextEdit::singleline(&mut v.query)
+                .hint_text("Find (Ctrl+F)")
+                .font(monof(12.0))
+                .frame(true),
+        );
+        if v.focus {
+            te.request_focus();
+            v.focus = false;
+        }
+        rx -= 16.0;
+    }
+
+    // The path, in what room is left (leading folders give way to "…").
+    let mut crumbs: Vec<(String, String)> = vec![("\\".into(), String::new())];
     let mut acc = String::new();
-    for (n, part) in parts.iter().enumerate() {
+    for part in v.dir.split('\\').filter(|s| !s.is_empty()) {
         acc.push('\\');
         acc.push_str(part);
         let shown = super::inspector::shown_path(&format!("\\{part}"));
-        let shown = shown.trim_start_matches('\\');
-        let (c, wd) = link(
-            ui,
-            p,
-            pos2(bx, y),
-            shown,
-            if n + 1 == parts.len() { T1 } else { T2 },
-            ("crumb", n),
-        );
+        crumbs.push((format!("{}\\", shown.trim_start_matches('\\')), acc.clone()));
+    }
+    let file_name = open_i.map(|i| {
+        let f = &files[i];
+        let n = super::inspector::shown_path(&format!("\\{}", leaf(&f.path)));
+        (n.trim_start_matches('\\').to_string(), risky(f))
+    });
+    let room = (rx - lx).max(40.0);
+    let fw = file_name
+        .as_ref()
+        .map(|(n, _)| widgets::text_w(cx.ctx, n, ui_strong(13.0)) + 6.0)
+        .unwrap_or(0.0);
+    let widths: Vec<f32> = crumbs
+        .iter()
+        .map(|(t, _)| widgets::text_w(cx.ctx, t, monof(12.0)) + 4.0)
+        .collect();
+    let mut first = 0;
+    let ell = widgets::text_w(cx.ctx, "…\\", monof(12.0)) + 4.0;
+    while first + 1 < crumbs.len()
+        && widths[first..].iter().sum::<f32>() + fw + if first > 0 { ell } else { 0.0 } > room
+    {
+        first += 1;
+    }
+    let mut bx = lx;
+    if first > 0 {
+        p.text(pos2(bx, mid), Align2::LEFT_CENTER, "…\\", monof(12.0), T3);
+        bx += ell;
+    }
+    let last_dir = crumbs.len() - 1;
+    for (n, (t, target)) in crumbs.iter().enumerate().skip(first) {
+        let here = n == last_dir && file_name.is_none();
+        let (c, cw) = link(ui, p, pos2(bx, mid - 9.0), t, if here { T1 } else { T2 }, ("crumb", n));
         if c {
-            v.dir = acc.clone();
+            v.dir = target.clone();
+            v.open = None;
             v.selected = None;
+            v.query.clear();
         }
-        bx += wd + 4.0;
-        p.text(
-            pos2(bx, y + 9.0),
-            Align2::LEFT_CENTER,
-            "\\",
-            monof(12.0),
-            T3,
+        bx += cw + 4.0;
+    }
+    if let Some((n, bad)) = &file_name {
+        widgets::clip(
+            cx.ctx,
+            p,
+            pos2(bx + 2.0, mid - 9.0),
+            n,
+            ui_strong(13.0),
+            if *bad { VERM } else { T1 },
+            (rx - bx).max(20.0),
         );
-        bx += 10.0;
     }
-    // Switches and search at the right.
-    let sw = 220.0;
-    let sr = Rect::from_min_size(pos2(x0 + w - sw, y - 4.0), vec2(sw, 26.0));
-    let te = ui.put(
-        sr,
-        egui::TextEdit::singleline(&mut v.query)
-            .hint_text("Find on this volume (Ctrl+F)")
-            .font(monof(12.0))
-            .frame(true),
-    );
-    if v.focus {
-        te.request_focus();
-        v.focus = false;
+    y += 36.0;
+    if action.is_some() {
+        v.want = action.take();
     }
-    let mut tx = sr.min.x - 12.0;
-    for (label, flag) in [("hidden", 0u8), ("deleted", 1u8)] {
-        let on = if flag == 0 {
-            !v.hide_hidden
-        } else {
-            !v.hide_deleted
-        };
-        let text = format!("{} {label}", if on { "■" } else { "□" });
-        let tw = widgets::text_w(cx.ctx, &text, monof(11.5));
-        let r = Rect::from_min_size(pos2(tx - tw, y), vec2(tw, 18.0));
-        let resp = ui.interact(r, ui.id().with(("sw", flag)), Sense::click());
-        p.text(
-            r.left_center(),
-            Align2::LEFT_CENTER,
-            &text,
-            monof(11.5),
-            if resp.hovered() { T1 } else { T2 },
-        );
-        if resp.clicked() {
-            if flag == 0 {
-                v.hide_hidden = !v.hide_hidden;
-            } else {
-                v.hide_deleted = !v.hide_deleted;
-            }
-        }
-        tx -= tw + 16.0;
+    if back {
+        v.open = None;
+        return y - a.min.y;
     }
-    y += 30.0;
+    if let (Some(i), Some(_)) = (open_i, v.open.as_ref()) {
+        return detail(cx, ui, p, a, y, cap, v, vol, i);
+    }
+    let idx = v.index.as_ref().expect("built above");
 
     // ---- the rows: this folder, or every match on the volume
     let q = v.query.trim().to_lowercase();
@@ -547,56 +627,6 @@ pub fn tab(
             v.sel.clear();
         }
     }
-    let can_read = cap.live && !cap.sandbox;
-    let mut action: Option<FileAction> = None;
-    if !v.sel.is_empty() {
-        let r = Rect::from_min_size(pos2(x0, y - 2.0), vec2(w, 26.0));
-        p.rect_filled(r, 0.0, RAISED);
-        p.rect_filled(Rect::from_min_size(r.min, vec2(2.0, r.height())), 0.0, MINT);
-        let mut bx = x0 + 12.0;
-        let t = format!("{} selected", v.sel.len());
-        p.text(
-            pos2(bx, r.center().y),
-            Align2::LEFT_CENTER,
-            &t,
-            uif(12.5),
-            T1,
-        );
-        bx += widgets::text_w(cx.ctx, &t, uif(12.5)) + 22.0;
-        let picked: Vec<String> = v.sel.iter().cloned().collect();
-        for (label, what) in [
-            ("Export…", 0u8),
-            ("Scan with Defender", 1u8),
-            ("Clear", 2u8),
-        ] {
-            let col = if what < 2 && !can_read { T3 } else { T2 };
-            let (c, lw) = link(ui, p, pos2(bx, r.min.y + 4.0), label, col, ("selbar", what));
-            if c {
-                match what {
-                    0 if can_read => action = Some(FileAction::Export(picked.clone())),
-                    1 if can_read => action = Some(FileAction::Scan(picked.clone())),
-                    2 => v.sel.clear(),
-                    _ => {}
-                }
-            }
-            bx += lw + 18.0;
-        }
-        if !can_read {
-            p.text(
-                pos2(x0 + w - 8.0, r.center().y),
-                Align2::RIGHT_CENTER,
-                if cap.sandbox {
-                    "not in sandbox runs"
-                } else {
-                    "capture again to read files"
-                },
-                uif(11.5),
-                T3,
-            );
-        }
-        y += 30.0;
-    }
-
     // Column header (click to sort).
     let (cw_size, cw_mod, cw_attr) = (84.0, 124.0, 56.0);
     let cx_attr = x0 + w - cw_attr;
@@ -874,6 +904,9 @@ pub fn tab(
     if action.is_some() {
         v.want = action;
     }
+    // Exports and Defender, once there is something to say: under the list, out of the way.
+    y += 8.0;
+    progress(cx, p, x0, w, &mut y, cap, id, vol.0);
     if let Some(d) = enter {
         v.dir = d;
         v.query.clear();
@@ -1269,58 +1302,20 @@ fn detail(
     let f = &files[i];
     let x0 = a.min.x + 24.0;
     let w = (a.width() - 48.0).max(300.0);
-    // Back.
-    let (back, bw) = link(ui, p, pos2(x0, top), "◂ back", T2, "file-back");
+    // Esc or Backspace goes back (the toolbar has ◂, the name and the actions).
     let typing = cx.ctx.wants_keyboard_input();
-    if back
-        || (!typing
-            && cx
-                .ctx
-                .input(|i| i.key_pressed(egui::Key::Escape) || i.key_pressed(egui::Key::Backspace)))
+    if !typing
+        && cx
+            .ctx
+            .input(|i| i.key_pressed(egui::Key::Escape) || i.key_pressed(egui::Key::Backspace))
     {
         v.open = None;
         return 40.0;
     }
     let name = leaf(&f.path);
-    let shown = super::inspector::shown_path(&format!("\\{name}"));
-    let bad = risky(f);
-    // Export and scan, at the right of the header.
-    if !f.dir {
-        let can = cap.live && !cap.sandbox && !f.deleted;
-        let mut ax = x0 + w;
-        for (label, what) in [("Scan with Defender", 1u8), ("Export…", 0u8)] {
-            let tw = widgets::text_w(cx.ctx, label, monof(12.0));
-            ax -= tw;
-            let (c, _) = link(
-                ui,
-                p,
-                pos2(ax, top),
-                label,
-                if can { T2 } else { T3 },
-                ("dact", what),
-            );
-            if c && can {
-                v.want = Some(if what == 0 {
-                    FileAction::Export(vec![f.path.clone()])
-                } else {
-                    FileAction::Scan(vec![f.path.clone()])
-                });
-            }
-            ax -= 22.0;
-        }
-    }
-    widgets::clip(
-        cx.ctx,
-        p,
-        pos2(x0 + bw + 18.0, top - 1.0),
-        shown.trim_start_matches('\\'),
-        ui_strong(15.0),
-        if bad { VERM } else { T1 },
-        w - bw - 40.0,
-    );
-    let mut y = top + 30.0;
+    let mut y = top;
     p.rect_filled(Rect::from_min_size(pos2(x0, y), vec2(w, 1.0)), 0.0, RULE);
-    y += 12.0;
+    y += 14.0;
 
     // Columns: properties | content.
     let lw = (w * 0.38).clamp(280.0, 420.0);

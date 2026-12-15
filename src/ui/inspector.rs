@@ -441,6 +441,8 @@ pub fn show(app: &mut App, ctx: &Context, ui: &mut Ui, r: Rect) {
         }
         content_top += 44.0;
     }
+    // The capture's own bar is folded into the gate's when both show.
+    let mut merged_cap = false;
     // ---- approval card for devices the quarantine gate is holding
     let sel_off = app
         .model
@@ -507,18 +509,15 @@ pub fn show(app: &mut App, ctx: &Context, ui: &mut Ui, r: Rect) {
             }
             content_top += 40.0;
         } else {
-            let level = rep.risk.level;
-            // Calm: the device is held and safe while it waits. The lock is green.
-            let (field, accent) = (PANEL, MINT);
-            // One line: what it is waiting for, then the choices. Everything else about the
-            // device (functions, IDs, names, verdict) is shown once, elsewhere on this page.
+            // One calm bar: what is going on at the left (held, and a capture if one runs),
+            // the actions at the right. The ways to allow it are one menu.
             const CARD_H: f32 = 48.0;
             let bar = Rect::from_min_size(pos2(r.min.x, content_top), vec2(r.width(), CARD_H));
-            p.rect_filled(bar, 0.0, field);
+            p.rect_filled(bar, 0.0, PANEL);
             p.rect_filled(
                 Rect::from_min_size(bar.min, vec2(3.0, bar.height())),
                 0.0,
-                accent,
+                MINT,
             );
             app.gfx.icon(
                 ctx,
@@ -526,7 +525,7 @@ pub fn show(app: &mut App, ctx: &Context, ui: &mut Ui, r: Rect) {
                 pos2(bar.min.x + 24.0, bar.center().y - 6.0),
                 "lock",
                 1.0,
-                accent,
+                MINT,
                 2,
             );
             let head = p.text(
@@ -536,7 +535,6 @@ pub fn show(app: &mut App, ctx: &Context, ui: &mut Ui, r: Rect) {
                 ui_strong(14.0),
                 T1,
             );
-            let _ = level;
             let ifs: Vec<u8> = rep
                 .usb
                 .as_ref()
@@ -577,44 +575,78 @@ pub fn show(app: &mut App, ctx: &Context, ui: &mut Ui, r: Rect) {
             if rep.serial_is_unique {
                 btns.push(("Allow all always", Some(crate::gate::Mode::Full), true, if hid { "Everything, its keyboard included, whenever this exact device is plugged in." } else { "Everything, whenever this exact device is plugged in." }));
             }
-            btns.push(("Keep blocked", None, false, "Hides this card."));
-            let mut x = head.max.x + 20.0;
-            let mut clicked = None;
+            btns.push(("Keep blocked", None, false, "Hides this bar."));
             let by = bar.min.y + 10.0;
-            for (i, (label, mode, always, tip)) in btns.iter().enumerate() {
+            let mut clicked = None;
+            let cap_now = app
+                .model
+                .device(&dev_id)
+                .and_then(|d| d.capture.as_ref())
+                .map(|c| {
+                    let storage = !c.disks.is_empty() && c.keys == 0;
+                    (
+                        c.live,
+                        c.sandbox,
+                        c.failed,
+                        if storage {
+                            format!("{} files", c.files.iter().filter(|f| !f.dir).count())
+                        } else {
+                            format!("{} keys", c.keys)
+                        },
+                        c.status.clone(),
+                    )
+                });
+            merged_cap = cap_now.is_some();
+            // Actions, right to left.
+            let mut x = bar.max.x - 16.0;
+            let mut put = |app: &mut super::App, label: &str, kind: Btn, id: &str| {
                 let w = widgets::button_w(ctx, label, false, true);
+                x -= w;
                 let br = Rect::from_min_size(pos2(x, by), vec2(w, 28.0));
-                let kind = match mode {
-                    None => Btn::Ghost,
-                    Some(crate::gate::Mode::Full) => Btn::Danger,
-                    _ if i == 0 => Btn::Primary,
-                    _ => Btn::Secondary,
-                };
+                x -= 8.0;
                 let mut cx = Cx {
                     ctx,
                     gfx: &mut app.gfx,
                 };
-                if widgets::button(&mut cx, ui, &p, br, label, None, kind, ("gate", i))
-                    .on_hover_text(*tip)
-                    .clicked()
-                    && !busy
-                {
-                    clicked = Some((*mode, *always));
+                widgets::button(&mut cx, ui, &p, br, label, None, kind, id)
+            };
+            if let Some((live, _, _, _, _)) = &cap_now {
+                let (label, kind) = if *live {
+                    ("Stop", Btn::Primary)
+                } else {
+                    ("Clear", Btn::Ghost)
+                };
+                if put(app, label, kind, "cap-btn").clicked() {
+                    if *live {
+                        app.capture_stop(&dev_id);
+                    } else if let Some(d) = app.model.device_mut(&dev_id) {
+                        d.capture = None;
+                    }
                 }
-                x = br.max.x + 8.0;
-            }
-            // Capture: watch what it tries to do under WinUSB, with no real driver ever loaded.
-            {
-                let label = "Capture";
-                let w = widgets::button_w(ctx, label, false, true);
-                let br = Rect::from_min_size(pos2(x, by), vec2(w, 28.0));
-                let mut cx = Cx {
-                    ctx,
-                    gfx: &mut app.gfx,
-                };
+                if put(app, "Export", Btn::Ghost, "cap-export")
+                    .on_hover_text("Saves a report (JSON), its packets (.pcap) and what it typed (.txt) where you choose. Nothing else keeps them.")
+                    .clicked()
+                {
+                    app.ask_save(super::SaveFor::Report(dev_id.clone()));
+                }
+            } else {
+                // Sandbox (fourth layer, off by default): its real drivers, in a throwaway VM.
+                if app.settings.sandbox && app.sandbox_ready {
+                    let running = app.capture_procs.contains_key(&rep.instance);
+                    if put(app, "Sandbox", Btn::Secondary, "gate-sandbox")
+                        .on_hover_text("Hands it to a throwaway Linux VM: its real drivers load there, and what it types, stores and sends shows up here. Windows never gets its drivers. Stop removes the VM.")
+                        .clicked()
+                        && !busy
+                        && !running
+                    {
+                        let fp = crate::gate::fingerprint(rep);
+                        app.sandbox_start(&rep.instance.clone(), &fp);
+                    }
+                }
+                // Capture: watch what it tries to do under WinUSB, no real driver ever loaded.
                 let busy_cap = app.capture_procs.contains_key(&rep.instance);
-                if widgets::button(&mut cx, ui, &p, br, label, None, Btn::Secondary, "gate-capture")
-                    .on_hover_text("Puts Microsoft's WinUSB driver on it in place of its own and shows what it types. Nothing it sends reaches Windows. Stop puts it back.")
+                if put(app, "Capture", Btn::Secondary, "gate-capture")
+                    .on_hover_text("Puts Microsoft's WinUSB driver on it in place of its own and shows what it does. Nothing it sends reaches Windows. Stop puts it back.")
                     .clicked()
                     && !busy
                     && !busy_cap
@@ -622,29 +654,71 @@ pub fn show(app: &mut App, ctx: &Context, ui: &mut Ui, r: Rect) {
                     let fp = crate::gate::fingerprint(rep);
                     app.capture_start(&rep.instance.clone(), &fp);
                 }
-                x = br.max.x + 8.0;
             }
-            // Sandbox (fourth layer, off by default): the device gets its real drivers, in a
-            // throwaway VM.
-            if app.settings.sandbox && app.sandbox_ready {
-                let label = "Sandbox";
-                let w = widgets::button_w(ctx, label, false, true);
-                let br = Rect::from_min_size(pos2(x, by), vec2(w, 28.0));
-                let mut cx = Cx {
-                    ctx,
-                    gfx: &mut app.gfx,
-                };
-                let running = app.capture_procs.contains_key(&rep.instance);
-                if widgets::button(&mut cx, ui, &p, br, label, None, Btn::Secondary, "gate-sandbox")
-                    .on_hover_text("Hands it to a throwaway Linux VM: its real drivers load there, and what it types, stores and sends shows up here. Windows never gets its drivers. Stop removes the VM.")
-                    .clicked()
-                    && !busy
-                    && !running
-                {
-                    let fp = crate::gate::fingerprint(rep);
-                    app.sandbox_start(&rep.instance.clone(), &fp);
+            // Allow ▾: every way to let it in, and Keep blocked.
+            let allow = put(app, "Allow ▾", Btn::Secondary, "gate-allow");
+            egui::Popup::menu(&allow).show(|ui| {
+                ui.set_min_width(220.0);
+                for (label, mode, always, tip) in &btns {
+                    let danger = matches!(mode, Some(crate::gate::Mode::Full));
+                    let text = egui::RichText::new(*label).color(if danger { VERM } else { T1 });
+                    if mode.is_none() {
+                        ui.separator();
+                    }
+                    if ui
+                        .add_enabled(!busy, egui::Button::new(text))
+                        .on_hover_text(*tip)
+                        .clicked()
+                    {
+                        clicked = Some((*mode, *always));
+                    }
                 }
-                x = br.max.x + 8.0;
+            });
+            let actions_x = x;
+            // Left: the capture (click to show or fold its log), then any status.
+            let mut lx = head.max.x + 16.0;
+            if let Some((live, sandbox, failed, count, status)) = &cap_now {
+                let folded = app.cap_h < 60.0;
+                let what = match (sandbox, live) {
+                    (true, true) => "in the sandbox",
+                    (true, false) => "sandbox run ended",
+                    (false, true) => "capturing",
+                    (false, false) => "capture ended",
+                };
+                let t = format!("{} {what} · {count}", if folded { "▸" } else { "▾" });
+                let tw = widgets::text_w(ctx, &t, uif(12.5));
+                let tr = Rect::from_min_size(pos2(lx, bar.center().y - 10.0), vec2(tw, 20.0));
+                let resp = widgets::hit(ui, tr, "cap-fold").on_hover_text(if folded {
+                    "Show what it did"
+                } else {
+                    "Fold it"
+                });
+                p.text(
+                    tr.left_center(),
+                    Align2::LEFT_CENTER,
+                    &t,
+                    uif(12.5),
+                    if *failed {
+                        VERM
+                    } else if resp.hovered() {
+                        T1
+                    } else {
+                        T2
+                    },
+                );
+                if resp.clicked() {
+                    app.cap_h = if folded { 168.0 } else { 40.0 };
+                }
+                lx = tr.max.x + 12.0;
+                widgets::clip(
+                    ctx,
+                    &p,
+                    pos2(lx, bar.center().y - 8.0),
+                    status,
+                    uif(12.0),
+                    if *failed { VERM } else { T3 },
+                    (actions_x - lx - 16.0).max(0.0),
+                );
             }
             // A status only while busy or after a result.
             let status: Option<(String, Color32)> =
@@ -662,15 +736,15 @@ pub fn show(app: &mut App, ctx: &Context, ui: &mut Ui, r: Rect) {
                         )
                     })
                 };
-            if let Some((t, c)) = status {
+            if let (Some((t, c)), None) = (status, &cap_now) {
                 widgets::clip(
                     ctx,
                     &p,
-                    pos2(x + 8.0, by + 6.0),
+                    pos2(lx, bar.center().y - 8.0),
                     &t,
                     uif(12.0),
                     c,
-                    (bar.max.x - x - 24.0).max(40.0),
+                    (actions_x - lx - 16.0).max(0.0),
                 );
             }
             match clicked {
@@ -699,12 +773,15 @@ pub fn show(app: &mut App, ctx: &Context, ui: &mut Ui, r: Rect) {
         .as_deref()
         .and_then(|id| app.model.device(id))
         .and_then(|d| d.capture.clone());
-    if let Some(c) = cap {
-        // Height is dragged by its bottom edge; at the minimum it is just its header bar.
+    if let Some(c) = cap.filter(|_| !merged_cap || app.cap_h >= 60.0) {
+        // Height is dragged by its bottom edge; at the minimum it is just its header bar. Under
+        // the gate's bar it has no header of its own (that bar says it and holds its buttons).
         let max_h = ((r.max.y - content_top) * 0.75).max(80.0);
         let cap_h = app.cap_h.clamp(40.0, max_h);
         let collapsed = cap_h < 60.0;
-        let bar = Rect::from_min_size(pos2(r.min.x, content_top), vec2(r.width(), cap_h));
+        let head_h = if merged_cap { 0.0 } else { 40.0 };
+        let bar_h = cap_h - 40.0 + head_h + if merged_cap { 12.0 } else { 0.0 };
+        let bar = Rect::from_min_size(pos2(r.min.x, content_top), vec2(r.width(), bar_h));
         let accent = if c.failed {
             VERM
         } else if c.live {
@@ -713,76 +790,81 @@ pub fn show(app: &mut App, ctx: &Context, ui: &mut Ui, r: Rect) {
             MINT
         };
         p.rect_filled(bar, 0.0, PANEL);
+        // Under the gate's bar it continues that bar (same green edge); alone it has its own.
         p.rect_filled(
             Rect::from_min_size(bar.min, vec2(3.0, bar.height())),
             0.0,
-            accent,
-        );
-        // The arrow folds the panel to its header and opens it again.
-        let ar = Rect::from_center_size(pos2(bar.min.x + 16.0, bar.min.y + 20.0), vec2(20.0, 24.0));
-        let aresp = widgets::hit(ui, ar, "cap-fold").on_hover_text(if collapsed {
-            "Show it"
-        } else {
-            "Fold it"
-        });
-        p.text(
-            ar.center(),
-            Align2::CENTER_CENTER,
-            if collapsed { "▸" } else { "▾" },
-            monof(13.0),
-            if aresp.hovered() { T1 } else { T2 },
-        );
-        if aresp.clicked() {
-            app.cap_h = if collapsed { 168.0 } else { 40.0 };
-        }
-        let head = p.text(
-            pos2(bar.min.x + 30.0, bar.min.y + 20.0),
-            Align2::LEFT_CENTER,
-            match (c.sandbox, c.live) {
-                (true, true) => "In the sandbox",
-                (true, false) => "Sandbox",
-                (false, true) => "Capturing",
-                (false, false) => "Capture",
-            },
-            ui_strong(14.0),
-            T1,
+            if merged_cap { MINT } else { accent },
         );
         let storage = !c.disks.is_empty() && c.keys == 0;
-        p.text(
-            pos2(head.max.x + 12.0, bar.min.y + 20.0),
-            Align2::LEFT_CENTER,
-            if storage {
-                format!("{} files", c.files.iter().filter(|f| !f.dir).count())
+        // The arrow folds the panel to its header and opens it again.
+        if !merged_cap {
+            let ar =
+                Rect::from_center_size(pos2(bar.min.x + 16.0, bar.min.y + 20.0), vec2(20.0, 24.0));
+            let aresp = widgets::hit(ui, ar, "cap-fold").on_hover_text(if collapsed {
+                "Show it"
             } else {
-                format!("{} keys", c.keys)
-            },
-            monof(11.0),
-            T3,
-        );
-        widgets::clip(
-            ctx,
-            &p,
-            pos2(head.max.x + 90.0, bar.min.y + 13.0),
-            &c.status,
-            uif(12.0),
-            if c.failed { VERM } else { T2 },
-            (bar.max.x - head.max.x - 300.0).max(60.0),
-        );
-        let (label, kind) = if c.live {
-            ("Stop", Btn::Primary)
-        } else {
-            ("Clear", Btn::Ghost)
-        };
-        let w = widgets::button_w(ctx, label, false, true);
-        let br = Rect::from_min_size(pos2(bar.max.x - 16.0 - w, bar.min.y + 6.0), vec2(w, 28.0));
-        // Export: the verdict, what it did, its packets and what it typed, where you choose.
-        let ew = widgets::button_w(ctx, "Export", false, true);
-        let er = Rect::from_min_size(pos2(br.min.x - 8.0 - ew, bar.min.y + 6.0), vec2(ew, 28.0));
-        let mut cx = Cx {
-            ctx,
-            gfx: &mut app.gfx,
-        };
-        if widgets::button(&mut cx, ui, &p, er, "Export", None, Btn::Ghost, "cap-export")
+                "Fold it"
+            });
+            p.text(
+                ar.center(),
+                Align2::CENTER_CENTER,
+                if collapsed { "▸" } else { "▾" },
+                monof(13.0),
+                if aresp.hovered() { T1 } else { T2 },
+            );
+            if aresp.clicked() {
+                app.cap_h = if collapsed { 168.0 } else { 40.0 };
+            }
+            let head = p.text(
+                pos2(bar.min.x + 30.0, bar.min.y + 20.0),
+                Align2::LEFT_CENTER,
+                match (c.sandbox, c.live) {
+                    (true, true) => "In the sandbox",
+                    (true, false) => "Sandbox",
+                    (false, true) => "Capturing",
+                    (false, false) => "Capture",
+                },
+                ui_strong(14.0),
+                T1,
+            );
+            p.text(
+                pos2(head.max.x + 12.0, bar.min.y + 20.0),
+                Align2::LEFT_CENTER,
+                if storage {
+                    format!("{} files", c.files.iter().filter(|f| !f.dir).count())
+                } else {
+                    format!("{} keys", c.keys)
+                },
+                monof(11.0),
+                T3,
+            );
+            widgets::clip(
+                ctx,
+                &p,
+                pos2(head.max.x + 90.0, bar.min.y + 13.0),
+                &c.status,
+                uif(12.0),
+                if c.failed { VERM } else { T2 },
+                (bar.max.x - head.max.x - 300.0).max(60.0),
+            );
+            let (label, kind) = if c.live {
+                ("Stop", Btn::Primary)
+            } else {
+                ("Clear", Btn::Ghost)
+            };
+            let w = widgets::button_w(ctx, label, false, true);
+            let br =
+                Rect::from_min_size(pos2(bar.max.x - 16.0 - w, bar.min.y + 6.0), vec2(w, 28.0));
+            // Export: the verdict, what it did, its packets and what it typed, where you choose.
+            let ew = widgets::button_w(ctx, "Export", false, true);
+            let er =
+                Rect::from_min_size(pos2(br.min.x - 8.0 - ew, bar.min.y + 6.0), vec2(ew, 28.0));
+            let mut cx = Cx {
+                ctx,
+                gfx: &mut app.gfx,
+            };
+            if widgets::button(&mut cx, ui, &p, er, "Export", None, Btn::Ghost, "cap-export")
             .on_hover_text("Saves a report (JSON), its packets (.pcap) and what it typed (.txt) where you choose. Nothing else keeps them.")
             .clicked()
         {
@@ -790,23 +872,24 @@ pub fn show(app: &mut App, ctx: &Context, ui: &mut Ui, r: Rect) {
                 app.ask_save(super::SaveFor::Report(id));
             }
         }
-        let mut cx = Cx {
-            ctx,
-            gfx: &mut app.gfx,
-        };
-        if widgets::button(&mut cx, ui, &p, br, label, None, kind, "cap-btn").clicked() {
-            if c.live {
-                if let Some(id) = app.model.selected.clone() {
-                    app.capture_stop(&id);
-                }
-            } else if let Some(id) = app.model.selected.clone() {
-                if let Some(d) = app.model.device_mut(&id) {
-                    d.capture = None;
+            let mut cx = Cx {
+                ctx,
+                gfx: &mut app.gfx,
+            };
+            if widgets::button(&mut cx, ui, &p, br, label, None, kind, "cap-btn").clicked() {
+                if c.live {
+                    if let Some(id) = app.model.selected.clone() {
+                        app.capture_stop(&id);
+                    }
+                } else if let Some(id) = app.model.selected.clone() {
+                    if let Some(d) = app.model.device_mut(&id) {
+                        d.capture = None;
+                    }
                 }
             }
         }
         // What it typed: the last lines, monospace, special keys in brackets.
-        let tb_h = cap_h - 52.0;
+        let tb_h = bar_h - head_h - 12.0;
         let keep = ((tb_h - 16.0) / 18.0).floor().max(1.0) as usize;
         let shown: String = if storage {
             storage_summary(&c)
@@ -843,7 +926,7 @@ pub fn show(app: &mut App, ctx: &Context, ui: &mut Ui, r: Rect) {
             }
         };
         let tb = Rect::from_min_size(
-            pos2(bar.min.x + 24.0, bar.min.y + 40.0),
+            pos2(bar.min.x + 24.0, bar.min.y + head_h.max(6.0)),
             vec2(bar.width() - 48.0, tb_h.max(0.0)),
         );
         if !collapsed && tb_h > 20.0 {
@@ -886,7 +969,8 @@ pub fn show(app: &mut App, ctx: &Context, ui: &mut Ui, r: Rect) {
             .interact(grip, ui.id().with("cap-grip"), Sense::click_and_drag())
             .on_hover_cursor(egui::CursorIcon::ResizeVertical);
         if g.dragged() {
-            app.cap_h = (cap_h + g.drag_delta().y).clamp(40.0, max_h);
+            app.cap_h =
+                (cap_h + g.drag_delta().y).clamp(if merged_cap { 60.0 } else { 40.0 }, max_h);
         }
         if g.double_clicked() {
             app.cap_h = if collapsed { 168.0 } else { 40.0 };
@@ -903,7 +987,7 @@ pub fn show(app: &mut App, ctx: &Context, ui: &mut Ui, r: Rect) {
                 RULE_STRONG
             },
         );
-        content_top += cap_h;
+        content_top += bar_h;
     }
 
     // ---- content
