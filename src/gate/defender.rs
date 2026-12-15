@@ -87,11 +87,21 @@ pub fn scan_verdict(code: Option<i32>, text: &str, hits: usize) -> Result<(), St
     }
 }
 
+/// [`scan_verdict`] for a report that may not have been read whole: a report cut short can
+/// hide detections after the cut, so it never counts as a scan (its detections still do).
+pub fn report_verdict(code: Option<i32>, text: &str, hits: usize, cut: bool) -> Result<(), String> {
+    if cut {
+        return Err("MpCmdRun's report was too large to read whole".into());
+    }
+    scan_verdict(code, text, hits)
+}
+
 /// How a bounded run of a program ended.
 #[derive(Debug)]
 pub enum Run {
-    /// It exited by itself: its exit code and (at most [`MAX_REPORT_BYTES`] of) its output.
-    Exited(Option<i32>, Vec<u8>),
+    /// It exited by itself: its exit code, (at most `max_out` bytes of) its output, and whether
+    /// that is less than all it printed (more than `max_out`, or the pipe never closed).
+    Exited(Option<i32>, Vec<u8>, bool),
     /// It ran past the time limit and was killed.
     TimedOut,
     /// The stop flag was set (before it started, or while it ran; it was killed).
@@ -101,8 +111,14 @@ pub enum Run {
 }
 
 /// Runs `cmd` (stdout captured, stdin and stderr closed) for at most `timeout`, polling `stop`;
-/// it is killed when either ends it. Not started at all when `stop` is already set.
-pub fn run_bounded(mut cmd: std::process::Command, timeout: Duration, stop: &AtomicBool) -> Run {
+/// it is killed when either ends it. Not started at all when `stop` is already set. At most
+/// `max_out` bytes of its output are kept; the rest is read and dropped, and reported.
+pub fn run_bounded(
+    mut cmd: std::process::Command,
+    timeout: Duration,
+    stop: &AtomicBool,
+    max_out: u64,
+) -> Run {
     use std::process::Stdio;
     if stop.load(Ordering::Acquire) {
         return Run::Stopped;
@@ -117,13 +133,17 @@ pub fn run_bounded(mut cmd: std::process::Command, timeout: Duration, stop: &Ato
         Err(e) => return Run::NotStarted(e.to_string()),
     };
     // The output is read on its own thread (a full pipe would stall the program), capped.
-    let (tx, rx) = std::sync::mpsc::channel::<Vec<u8>>();
+    let (tx, rx) = std::sync::mpsc::channel::<(Vec<u8>, bool)>();
     if let Some(mut so) = child.stdout.take() {
         std::thread::spawn(move || {
             let mut buf = Vec::new();
-            let _ = so.by_ref().take(MAX_REPORT_BYTES).read_to_end(&mut buf);
-            let _ = std::io::copy(&mut so, &mut std::io::sink());
-            let _ = tx.send(buf);
+            let _ = so.by_ref().take(max_out.saturating_add(1)).read_to_end(&mut buf);
+            let mut cut = buf.len() as u64 > max_out;
+            buf.truncate(max_out as usize);
+            if std::io::copy(&mut so, &mut std::io::sink()).unwrap_or(0) > 0 {
+                cut = true;
+            }
+            let _ = tx.send((buf, cut));
         });
     }
     let t0 = Instant::now();
@@ -135,9 +155,11 @@ pub fn run_bounded(mut cmd: std::process::Command, timeout: Duration, stop: &Ato
         match child.try_wait() {
             Ok(Some(status)) => {
                 // Whatever is still in the pipe arrives promptly; a handle inherited by a
-                // grandchild must not hold this up forever.
-                let out = rx.recv_timeout(Duration::from_secs(5)).unwrap_or_default();
-                return Run::Exited(status.code(), out);
+                // grandchild must not hold this up forever (and then nothing counts as read).
+                let (out, cut) = rx
+                    .recv_timeout(Duration::from_secs(5))
+                    .unwrap_or((Vec::new(), true));
+                return Run::Exited(status.code(), out, cut);
             }
             Ok(None) => {}
             Err(e) => {
@@ -396,11 +418,11 @@ pub fn scan_unit(d: &mut dyn Blocks, unit: u16, out: &Out, stop: &AtomicBool) {
             &ds,
             "-DisableRemediation",
         ]);
-        match run_bounded(cmd, SCAN_TIMEOUT, stop) {
-            Run::Exited(code, stdout) => {
+        match run_bounded(cmd, SCAN_TIMEOUT, stop, MAX_REPORT_BYTES) {
+            Run::Exited(code, stdout, cut) => {
                 let text = String::from_utf8_lossy(&stdout);
                 let found = parse_report(&text);
-                match scan_verdict(code, &text, found.len()) {
+                match report_verdict(code, &text, found.len(), cut) {
                     Ok(()) => scan_ran = true,
                     Err(e) => why = e,
                 }
@@ -560,6 +582,50 @@ Resources               : 2 total\r\n\
         assert!(scan_verdict(None, clean, 0).is_err());
     }
 
+    /// A report longer than what is kept: a detection past the cut must not leave the files
+    /// it names looking clean.
+    #[test]
+    fn a_report_cut_short_is_not_a_scan() {
+        let mut text = String::from("Scan starting...\r\nScan finished.\r\nScanning C:\\scan-ab found 1 threats.\r\n");
+        // Padding Defender could print (one long line per resource, say), then the threat.
+        while text.len() < 64 * 1024 {
+            text.push_str("    file                : C:\\scan-ab\\f00001.txt (padding)\r\n");
+        }
+        text.push_str("Threat                  : Trojan:Win32/Late\r\n    file                : C:\\scan-ab\\f00002.exe\r\n");
+        let cap = 32 * 1024;
+        let kept = &text[..cap];
+        // What was kept parses as a finished scan with nothing found...
+        assert!(parse_report(kept).is_empty());
+        assert_eq!(scan_verdict(Some(0), kept, 0), Ok(()));
+        // ...but cut short, it is not a scan.
+        assert!(report_verdict(Some(0), kept, 0, true).is_err());
+        assert!(report_verdict(Some(2), kept, 0, true).is_err());
+        // Read whole, the late threat is there.
+        assert_eq!(parse_report(&text).len(), 1);
+        assert_eq!(report_verdict(Some(2), &text, 1, false), Ok(()));
+    }
+
+    #[test]
+    fn output_past_the_cap_is_reported_as_cut() {
+        let stop = AtomicBool::new(false);
+        // A directory listing (well over 64 bytes), 64 bytes kept.
+        let etc = crate::win::system32().join("drivers").join("etc");
+        let dir = format!("dir {}", etc.display());
+        match run_bounded(cmd(&["/c", &dir]), Duration::from_secs(30), &stop, 64) {
+            Run::Exited(_, out, cut) => {
+                assert_eq!(out.len(), 64);
+                assert!(cut);
+            }
+            other => panic!("{other:?}"),
+        }
+        match run_bounded(cmd(&["/c", "echo", "hi"]), Duration::from_secs(30), &stop, 64) {
+            Run::Exited(Some(0), out, cut) => {
+                assert!(!cut, "{out:?}");
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
     #[test]
     fn neutral_names_keep_only_a_safe_extension() {
         assert_eq!(neutral_name(1, r"\a\invoice.pdf.exe"), "f00001.exe");
@@ -601,12 +667,18 @@ Resources               : 2 total\r\n\
             cmd(&["/c", "ping", "-n", "20", "127.0.0.1"]),
             Duration::from_secs(1),
             &stop,
+            MAX_REPORT_BYTES,
         );
         assert!(matches!(r, Run::TimedOut), "{r:?}");
         assert!(t0.elapsed() < Duration::from_secs(10));
         // A quick one finishes with its output.
-        match run_bounded(cmd(&["/c", "echo", "Scan finished."]), Duration::from_secs(30), &stop) {
-            Run::Exited(Some(0), out) => {
+        match run_bounded(
+            cmd(&["/c", "echo", "Scan finished."]),
+            Duration::from_secs(30),
+            &stop,
+            MAX_REPORT_BYTES,
+        ) {
+            Run::Exited(Some(0), out, false) => {
                 assert!(String::from_utf8_lossy(&out).contains("Scan finished."))
             }
             other => panic!("{other:?}"),
@@ -617,7 +689,12 @@ Resources               : 2 total\r\n\
     fn a_stop_kills_the_run_or_keeps_it_from_starting() {
         let stop = AtomicBool::new(true);
         assert!(matches!(
-            run_bounded(cmd(&["/c", "echo", "x"]), Duration::from_secs(30), &stop),
+            run_bounded(
+                cmd(&["/c", "echo", "x"]),
+                Duration::from_secs(30),
+                &stop,
+                MAX_REPORT_BYTES
+            ),
             Run::Stopped
         ));
         let stop = std::sync::Arc::new(AtomicBool::new(false));
@@ -631,6 +708,7 @@ Resources               : 2 total\r\n\
             cmd(&["/c", "ping", "-n", "20", "127.0.0.1"]),
             Duration::from_secs(60),
             &stop,
+            MAX_REPORT_BYTES,
         );
         t.join().unwrap();
         assert!(matches!(r, Run::Stopped), "{r:?}");
