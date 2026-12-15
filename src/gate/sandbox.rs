@@ -750,7 +750,9 @@ pub fn session(
 
 /// What the VM may say: observations of the device. It can never end the run (DONE) or
 /// speak as the helper: its STATUS lines are marked as its own, its ERRORs become notes.
-const FROM_VM: [&str; 17] = [
+const FROM_VM: [&str; 19] = [
+    "VMETA",
+    "GAP",
     "RAW",
     "PCAPEND",
     "KEY",

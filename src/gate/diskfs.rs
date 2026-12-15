@@ -41,6 +41,8 @@ pub struct Limits {
     pub max_depth: usize,
     /// Most bytes read from the device; once spent the scan stops with a note.
     pub max_read_bytes: u64,
+    /// The current time in Unix seconds, for the "odd-time" future check; None skips it.
+    pub now_unix: Option<i64>,
 }
 
 impl Default for Limits {
@@ -49,6 +51,7 @@ impl Default for Limits {
             max_entries: 5000,
             max_depth: 16,
             max_read_bytes: 64 << 20,
+            now_unix: None,
         }
     }
 }
@@ -70,6 +73,11 @@ pub struct Volume {
     /// "FAT12", "FAT16", "FAT32", "exFAT", "NTFS" or "unknown".
     pub fs: &'static str,
     pub label: Option<String>,
+    /// Windows would give this partition no drive letter (hidden/OEM type, GPT attributes,
+    /// or a type it never mounts); the reason is in `meta` under "Hidden".
+    pub hidden: bool,
+    /// Ordered (name, value) pairs for people: partition-table and file-system details.
+    pub meta: Vec<(&'static str, String)>,
 }
 
 /// One file or directory.
@@ -85,8 +93,18 @@ pub struct Entry {
     pub system: bool,
     /// "YYYY-MM-DD HH:MM": local time on FAT/exFAT, UTC on NTFS.
     pub modified: Option<String>,
+    /// Same format as `modified`.
+    pub created: Option<String>,
+    /// Same format as `modified`; FAT keeps only a date: "YYYY-MM-DD".
+    pub accessed: Option<String>,
+    /// Letters for the attributes set, in this order: R(ead-only) H(idden) S(ystem) A(rchive)
+    /// D(irectory) C(ompressed) E(ncrypted) T(emporary) O(ffline) P (reparse point) L (sparse).
+    pub attrs: String,
+    /// A deleted directory entry or MFT record (see FLAG_DELETED); never extracted.
+    pub deleted: bool,
     /// See [`flags_for`]; the walkers may add [`FLAG_FAT_AMBIGUOUS`],
-    /// [`FLAG_HIDDEN_IN_METAFILE`] and [`FLAG_INDEX_ONLY`].
+    /// [`FLAG_HIDDEN_IN_METAFILE`], [`FLAG_INDEX_ONLY`], [`FLAG_HIDDEN_PARTITION`],
+    /// [`FLAG_ADS`], [`FLAG_ZONE_ID`], [`FLAG_DELETED`] and [`FLAG_ODD_TIME`].
     pub flags: Vec<&'static str>,
 }
 
@@ -102,6 +120,27 @@ pub enum Found {
     /// it concerns, or before any volume for device and partition-table reasons), always next
     /// to an "incomplete: " note with the details.
     Incomplete(String),
+    /// Space outside every partition, or after a file system's end inside its partition.
+    Gap(Gap),
+}
+
+/// Space where data can hide outside the file systems.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Gap {
+    /// First block, in device blocks.
+    pub start_lba: u64,
+    /// Length, in device blocks.
+    pub sectors: u64,
+    /// "unallocated" (between partitions), "before-first-partition" (after the table area),
+    /// "after-last-partition", "volume-slack" (between a file system's end and its
+    /// partition's end) or "outside-gpt-usable". Partition-table gaps are reported from 1 MiB
+    /// up, volume slack at any size.
+    pub kind: &'static str,
+    /// A sampled byte was not zero (the partition table's own structures excluded).
+    pub nonzero: bool,
+    /// Bytes sampled: the first and last 64 KiB and one 64 KiB block per 8 MiB, at most 4 MiB
+    /// per gap and 16 MiB per scan.
+    pub sampled_bytes: u64,
 }
 
 /// The reasons carried by [`Found::Incomplete`].
@@ -155,6 +194,12 @@ pub mod reason {
     pub const EXTRACT_SKIPPED: &str = "file data not extracted";
     /// The NTFS root directory index could not be fully cross-checked.
     pub const ROOT_INDEX: &str = "NTFS root index not fully checked";
+    /// An MFT record had more than 16 alternate data streams; the rest were not listed.
+    pub const ADS_CAP: &str = "alternate data streams capped";
+    /// More than 1000 deleted entries; the rest were not listed.
+    pub const DELETED_CAP: &str = "deleted entries capped";
+    /// A gap could not be sampled as planned (the 16 MiB sampling cap was reached).
+    pub const GAP_NOT_SAMPLED: &str = "gap not fully sampled";
 }
 
 /// Prefix of every [`Found::Note`] that means the listing is incomplete.
@@ -169,6 +214,18 @@ pub const FLAG_FAT_AMBIGUOUS: &str = "fat-ambiguous";
 pub const FLAG_HIDDEN_IN_METAFILE: &str = "hidden-in-metafile";
 /// Flag on names in the NTFS root directory index ($I30) that no MFT record places in the root.
 pub const FLAG_INDEX_ONLY: &str = "index-only";
+/// Flag on every entry of a partition Windows would give no drive letter.
+pub const FLAG_HIDDEN_PARTITION: &str = "hidden-partition";
+/// Flag on an NTFS alternate data stream (listed as `\dir\file:stream`).
+pub const FLAG_ADS: &str = "ads";
+/// Flag on a Zone.Identifier stream (the mark-of-the-web), instead of FLAG_ADS.
+pub const FLAG_ZONE_ID: &str = "zone-id";
+/// Flag on a deleted directory entry or MFT record.
+pub const FLAG_DELETED: &str = "deleted";
+/// Flag on timestamps that were probably set by hand: NTFS times before 1980, any time more
+/// than a day after `Limits::now_unix`, or an NTFS creation time more than a day after the
+/// modification time.
+pub const FLAG_ODD_TIME: &str = "odd-time";
 
 /// Largest single `Blocks::read` request, in bytes (at least one block).
 pub const READ_CHUNK_BYTES: u64 = 64 * 1024;
@@ -218,6 +275,8 @@ const NTFS_ROOT: u64 = 5;
 const NTFS_FIRST_USER: u64 = 24;
 const NTFS_EXTEND: u64 = 11;
 const MAX_LINKS: usize = 64;
+const MAX_STREAMS: usize = 16;
+const MAX_DELETED: usize = 1000;
 const MAX_INDEX_NODES: usize = 4096;
 const MAX_INDEX_DEPTH: usize = 32;
 /// Cluster counts where FAT readers disagree on FAT12 vs FAT16 (generous around 4085..4087).
@@ -299,18 +358,45 @@ fn run_scan<'a>(
         vol: 0,
         gaps: HashSet::new(),
         dedupe: None,
-        extra_flag: None,
+        extra_flags: Vec::new(),
+        now: limits.now_unix,
+        deleted: 0,
+        vol_meta: Vec::new(),
+        fs_bytes: None,
+        sampled: 0,
         ex,
     };
-    let parts = partitions(&mut ctx);
+    let (parts, layout) = partitions(&mut ctx);
+    for (start, len, kind) in table_gaps(total, bs, &parts, &layout) {
+        sample_gap(&mut ctx, start, len, kind, &layout.structures);
+    }
     ctx.flush(emit);
     for (i, p) in parts.iter().enumerate() {
         ctx.vol = i;
+        ctx.vol_meta.clear();
+        ctx.fs_bytes = None;
+        if p.hidden.is_some() {
+            ctx.extra_flags.push(FLAG_HIDDEN_PARTITION);
+        }
         let (fs, label) = if ctx.disk.dead() {
             ("unknown", None)
         } else {
             walk_volume(&mut ctx, p)
         };
+        ctx.extra_flags.clear();
+        let mut meta = p.meta.clone();
+        if let Some(why) = &p.hidden {
+            meta.push(("Hidden", why.clone()));
+        }
+        meta.append(&mut ctx.vol_meta);
+        let mut slack = None;
+        if let Some(fs_bytes) = ctx.fs_bytes {
+            let fs_blocks = fs_bytes.div_ceil(bs);
+            meta.push(("File system size", size_vs(fs_blocks, p.sectors)));
+            if fs_blocks < p.sectors {
+                slack = Some((p.start + fs_blocks, p.sectors - fs_blocks));
+            }
+        }
         emit(Found::Volume(Volume {
             index: i,
             start_lba: p.start,
@@ -320,7 +406,12 @@ fn run_scan<'a>(
             part_name: p.name.clone(),
             fs,
             label: label.and_then(tidy_label),
+            hidden: p.hidden.is_some(),
+            meta,
         }));
+        if let Some((start, len)) = slack {
+            sample_gap(&mut ctx, start, len, "volume-slack", &[]);
+        }
         ctx.flush(emit);
     }
     if ctx.disk.exhausted {
@@ -515,13 +606,6 @@ fn days_in_month(y: i64, m: u32) -> u32 {
     }
 }
 
-fn fmt_dt(y: i64, mo: u32, d: u32, h: u32, mi: u32) -> Option<String> {
-    if !(1..=12).contains(&mo) || d == 0 || d > days_in_month(y, mo) || h > 23 || mi > 59 {
-        return None;
-    }
-    Some(format!("{y:04}-{mo:02}-{d:02} {h:02}:{mi:02}"))
-}
-
 /// Days since 1970-01-01 to (year, month, day), proleptic Gregorian (H. Hinnant's algorithm).
 fn civil_from_days(z: i64) -> (i64, u32, u32) {
     let z = z + 719_468;
@@ -536,37 +620,77 @@ fn civil_from_days(z: i64) -> (i64, u32, u32) {
     (y + i64::from(m <= 2), m as u32, d as u32)
 }
 
-/// FAT/exFAT packed date and time (local time, 2-second resolution).
-fn fat_datetime(date: u16, time: u16) -> Option<String> {
+/// (year, month, day) to days since 1970-01-01; the inverse of `civil_from_days`.
+fn days_from_civil(y: i64, m: u32, d: u32) -> i64 {
+    let y = if m <= 2 { y - 1 } else { y };
+    let era = if y >= 0 { y } else { y - 399 } / 400;
+    let yoe = y - era * 400; // 0..=399
+    let m = i64::from(m);
+    let mp = if m > 2 { m - 3 } else { m + 9 }; // March is 0
+    let doy = (153 * mp + 2) / 5 + i64::from(d) - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146_097 + doe - 719_468
+}
+
+/// Unix seconds for a civil date and time; None when a field is out of range.
+fn unix_time(y: i64, mo: u32, d: u32, h: u32, mi: u32, s: u32) -> Option<i64> {
+    if !(1..=12).contains(&mo) || d == 0 || d > days_in_month(y, mo) || h > 23 || mi > 59 || s > 59
+    {
+        return None;
+    }
+    Some(days_from_civil(y, mo, d) * 86_400 + i64::from(h * 3600 + mi * 60 + s))
+}
+
+/// "YYYY-MM-DD HH:MM" for years 1..=9999.
+fn fmt_unix(t: i64) -> Option<String> {
+    let (y, m, d) = civil_from_days(t.div_euclid(86_400));
+    let r = t.rem_euclid(86_400);
+    (1..=9999)
+        .contains(&y)
+        .then(|| format!("{y:04}-{m:02}-{d:02} {:02}:{:02}", r / 3600, r % 3600 / 60))
+}
+
+/// "YYYY-MM-DD".
+fn fmt_date(t: i64) -> Option<String> {
+    fmt_unix(t).and_then(|s| s.get(..10).map(str::to_string))
+}
+
+/// FAT/exFAT packed date and time (local time, 2-second resolution) as seconds since 1970,
+/// reading the local time as if it were UTC.
+fn fat_unix(date: u16, time: u16) -> Option<i64> {
     if date == 0 {
         return None;
     }
-    fmt_dt(
+    unix_time(
         1980 + i64::from(date >> 9),
         u32::from((date >> 5) & 0x0F),
         u32::from(date & 0x1F),
         u32::from(time >> 11),
         u32::from((time >> 5) & 0x3F),
+        (u32::from(time & 0x1F) * 2).min(59),
     )
 }
 
-fn exfat_datetime(ts: u32) -> Option<String> {
-    fat_datetime((ts >> 16) as u16, ts as u16)
+fn exfat_unix(ts: u32) -> Option<i64> {
+    fat_unix((ts >> 16) as u16, ts as u16)
 }
 
-/// NTFS FILETIME (100 ns ticks since 1601-01-01 UTC).
-fn filetime(ft: u64) -> Option<String> {
-    if ft == 0 {
-        return None;
-    }
-    let secs = ft / 10_000_000;
-    let days = (secs / 86_400) as i64 - 134_774; // 1601-01-01 .. 1970-01-01
-    let rem = secs % 86_400;
-    let (y, m, d) = civil_from_days(days);
-    if y > 9999 {
-        return None;
-    }
-    fmt_dt(y, m, d, (rem / 3600) as u32, ((rem % 3600) / 60) as u32)
+/// NTFS FILETIME (100 ns ticks since 1601-01-01 UTC) as Unix seconds.
+fn filetime_unix(ft: u64) -> Option<i64> {
+    (ft != 0).then(|| (ft / 10_000_000) as i64 - 11_644_473_600)
+}
+
+/// 1980-01-01 00:00 UTC.
+const UNIX_1980: i64 = 315_532_800;
+
+/// Timestamps that were probably set by hand: NTFS times before 1980, any time more than a day
+/// in the future, or an NTFS creation time more than a day after the modification time.
+fn odd_time(created: Option<i64>, modified: Option<i64>, now: Option<i64>, ntfs: bool) -> bool {
+    const DAY: i64 = 86_400;
+    let times = || [created, modified].into_iter().flatten();
+    (ntfs && times().any(|t| t < UNIX_1980))
+        || now.is_some_and(|n| times().any(|t| t > n.saturating_add(DAY)))
+        || (ntfs && matches!((created, modified), (Some(c), Some(m)) if c > m.saturating_add(DAY)))
 }
 
 // ------------------------------------------------------------------------------------------
@@ -795,8 +919,17 @@ struct Ctx<'a> {
     gaps: HashSet<&'static str>,
     /// While set, entries whose (path, size, dir) was already emitted are dropped.
     dedupe: Option<HashSet<(String, u64, bool)>>,
-    /// While set, added to every entry's flags.
-    extra_flag: Option<&'static str>,
+    /// Added to every entry's flags (hidden partition, ambiguous FAT width).
+    extra_flags: Vec<&'static str>,
+    /// Limits::now_unix, for the odd-time check.
+    now: Option<i64>,
+    /// Deleted entries listed so far (their own cap, MAX_DELETED).
+    deleted: usize,
+    /// The current volume's file-system details and size in bytes, set by its walker.
+    vol_meta: Vec<(&'static str, String)>,
+    fs_bytes: Option<u64>,
+    /// Bytes sampled from gaps so far.
+    sampled: u64,
     /// extract(): the caller's filter and sink, and what has been streamed.
     ex: Option<Extractor<'a>>,
 }
@@ -814,10 +947,11 @@ struct Extractor<'a> {
 #[derive(Clone, Copy)]
 enum FileData<'c> {
     Clusters(Span<'c>),
-    /// The unnamed $DATA of an MFT record.
+    /// The unnamed $DATA of an MFT record, or the named stream.
     Mft {
         vol: &'c NtfsVol,
         rec: u64,
+        stream: Option<&'c str>,
     },
 }
 
@@ -896,8 +1030,8 @@ impl Ctx<'_> {
         if self.full() {
             return;
         }
-        if let Some(f) = self.extra_flag {
-            if !e.flags.contains(&f) {
+        for f in &self.extra_flags {
+            if !e.flags.contains(f) {
                 e.flags.push(f);
             }
         }
@@ -926,6 +1060,32 @@ impl Ctx<'_> {
         }
     }
 
+    /// Emits a deleted entry: never extracted, counted against MAX_DELETED, not max_entries.
+    fn push_deleted(&mut self, mut e: Entry) {
+        if self.deleted >= MAX_DELETED {
+            if self.deleted == MAX_DELETED {
+                self.deleted += 1;
+                self.gap(
+                    reason::DELETED_CAP,
+                    format!("more than {MAX_DELETED} deleted entries; the rest are not listed"),
+                );
+            }
+            return;
+        }
+        for f in &self.extra_flags {
+            if !e.flags.contains(f) {
+                e.flags.push(f);
+            }
+        }
+        if let Some(seen) = &mut self.dedupe {
+            if !seen.insert((e.path.clone(), e.size, e.dir)) {
+                return;
+            }
+        }
+        self.deleted += 1;
+        self.out.push(Found::Entry(e));
+    }
+
     fn flush(&mut self, emit: &mut dyn FnMut(Found)) {
         for f in self.out.drain(..) {
             emit(f);
@@ -933,27 +1093,73 @@ impl Ctx<'_> {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn make_entry(
-    volume: usize,
-    parent: &str,
-    name: &str,
+/// What an Entry says about a file apart from where it is.
+#[derive(Clone, Copy, Default)]
+struct FileMeta {
     dir: bool,
     size: u64,
-    hidden: bool,
-    system: bool,
-    modified: Option<String>,
-    depth: usize,
-) -> Entry {
+    /// Windows FILE_ATTRIBUTE_* bits (FAT and exFAT use the same low bits).
+    attrs: u32,
+    created: Option<i64>,
+    modified: Option<i64>,
+    accessed: Option<i64>,
+    /// FAT keeps only a date for the last access.
+    access_date_only: bool,
+    deleted: bool,
+    ntfs: bool,
+}
+
+/// Attribute letters in a fixed order: R H S A D C E T O P L.
+fn attr_letters(a: u32, dir: bool) -> String {
+    const BITS: [(u32, char); 11] = [
+        (0x0001, 'R'),
+        (0x0002, 'H'),
+        (0x0004, 'S'),
+        (0x0020, 'A'),
+        (0x0010, 'D'),
+        (0x0800, 'C'),
+        (0x4000, 'E'),
+        (0x0100, 'T'),
+        (0x1000, 'O'),
+        (0x0400, 'P'),
+        (0x0200, 'L'),
+    ];
+    let a = if dir { a | 0x10 } else { a };
+    BITS.iter()
+        .filter(|(b, _)| a & b != 0)
+        .map(|(_, c)| *c)
+        .collect()
+}
+
+/// The Entry for a file at `path` (last component `name`), `depth` levels below the root.
+fn entry_at(ctx: &Ctx, path: String, name: &str, depth: usize, m: &FileMeta) -> Entry {
+    let hidden = m.attrs & 0x02 != 0;
+    let system = m.attrs & 0x04 != 0;
+    let mut flags = flags_for(name, m.dir, hidden, system, depth == 1);
+    if m.deleted {
+        flags.push(FLAG_DELETED);
+    }
+    if odd_time(m.created, m.modified, ctx.now, m.ntfs) {
+        flags.push(FLAG_ODD_TIME);
+    }
+    let accessed = if m.access_date_only {
+        m.accessed.and_then(fmt_date)
+    } else {
+        m.accessed.and_then(fmt_unix)
+    };
     Entry {
-        volume,
-        path: format!("{parent}\\{name}"),
-        dir,
-        size,
+        volume: ctx.vol,
+        path,
+        dir: m.dir,
+        size: m.size,
         hidden,
         system,
-        modified,
-        flags: flags_for(name, dir, hidden, system, depth == 1),
+        modified: m.modified.and_then(fmt_unix),
+        created: m.created.and_then(fmt_unix),
+        accessed,
+        attrs: attr_letters(m.attrs, m.dir),
+        deleted: m.deleted,
+        flags,
     }
 }
 
@@ -966,26 +1172,51 @@ struct Part {
     scheme: &'static str,
     ptype: String,
     name: Option<String>,
+    /// Why Windows would give this partition no drive letter, when it would not.
+    hidden: Option<String>,
+    meta: Vec<(&'static str, String)>,
 }
 
-fn partitions(ctx: &mut Ctx) -> Vec<Part> {
+impl Part {
+    fn new(start: u64, sectors: u64, scheme: &'static str, ptype: String) -> Part {
+        Part {
+            start,
+            sectors,
+            scheme,
+            ptype,
+            name: None,
+            hidden: None,
+            meta: Vec::new(),
+        }
+    }
+}
+
+/// The partition table's shape, used to find space outside every partition.
+#[derive(Default)]
+struct Layout {
+    /// A partition table (MBR or GPT) was found; a superfloppy has none.
+    table: bool,
+    /// Sectors (start, count) holding the table itself: MBR, EBRs, GPT headers and entries.
+    structures: Vec<(u64, u64)>,
+    /// GPT: the first and last usable LBA.
+    usable: Option<(u64, u64)>,
+}
+
+fn partitions(ctx: &mut Ctx) -> (Vec<Part>, Layout) {
+    let mut layout = Layout::default();
     let s0 = match ctx.disk.read_at(0, 512) {
         Ok(v) => v,
         Err(e) => {
             ctx.gap_read(format!("cannot read LBA 0: {e}"));
-            return Vec::new();
+            return (Vec::new(), layout);
         }
     };
     let sig = has_sig(&s0);
     if sig && detect_fs(&s0).is_some() {
-        return vec![Part {
-            start: 0,
-            sectors: ctx.disk.total,
-            scheme: "none",
-            ptype: "superfloppy".into(),
-            name: None,
-        }];
+        let p = Part::new(0, ctx.disk.total, "none", "superfloppy".into());
+        return (vec![p], layout);
     }
+    layout.structures.push((0, 1));
     let protective = sig && (0..4).any(|i| byte(&s0, 446 + 16 * i + 4) == 0xEE);
     let gpt_only = !sig
         && ctx.disk.total > 1
@@ -994,8 +1225,9 @@ fn partitions(ctx: &mut Ctx) -> Vec<Part> {
         if gpt_only {
             ctx.note("LBA 0 has no boot signature, but LBA 1 holds a GPT header");
         }
-        if let Some(parts) = gpt(ctx) {
-            return parts;
+        if let Some(parts) = gpt(ctx, &mut layout) {
+            layout.table = true;
+            return (parts, layout);
         }
         ctx.gap(
             reason::GPT_UNUSABLE,
@@ -1003,7 +1235,9 @@ fn partitions(ctx: &mut Ctx) -> Vec<Part> {
         );
     }
     if sig {
-        return mbr(ctx, &s0);
+        layout.table = true;
+        let parts = mbr(ctx, &s0, &mut layout);
+        return (parts, layout);
     }
     if s0.iter().all(|&b| b == 0) {
         ctx.note("LBA 0 is blank: no partition table or file system");
@@ -1013,19 +1247,12 @@ fn partitions(ctx: &mut Ctx) -> Vec<Part> {
             "no partition table or file system recognised at LBA 0",
         );
     }
-    Vec::new()
+    (Vec::new(), layout)
 }
 
-fn add_part(
-    ctx: &mut Ctx,
-    parts: &mut Vec<Part>,
-    start: u64,
-    len: u64,
-    scheme: &'static str,
-    ptype: String,
-    name: Option<String>,
-) {
+fn add_part(ctx: &mut Ctx, parts: &mut Vec<Part>, mut p: Part) {
     let total = ctx.disk.total;
+    let (start, len, scheme) = (p.start, p.sectors, p.scheme);
     if parts.len() >= MAX_PARTS {
         ctx.gap(
             reason::PARTITION_SKIPPED,
@@ -1041,12 +1268,15 @@ fn add_part(
         return;
     }
     if start == 0 || start >= total {
-        ctx.gap(reason::PARTITION_SKIPPED, format!(
-            "{scheme} partition at LBA {start} lies outside the device ({total} blocks); skipped"
-        ));
+        ctx.gap(
+            reason::PARTITION_SKIPPED,
+            format!(
+                "{scheme} partition at LBA {start} lies outside the device ({total} blocks); skipped"
+            ),
+        );
         return;
     }
-    if parts.iter().any(|p| p.start == start) {
+    if parts.iter().any(|q| q.start == start) {
         ctx.gap(
             reason::PARTITION_SKIPPED,
             format!("{scheme} partition at LBA {start} duplicates an earlier one; skipped"),
@@ -1054,22 +1284,14 @@ fn add_part(
         return;
     }
     let max = total - start;
-    let len = if len > max {
+    if len > max {
         ctx.gap(
             reason::PARTITION_SKIPPED,
             format!("{scheme} partition at LBA {start} runs past the end of the device; clamped"),
         );
-        max
-    } else {
-        len
-    };
-    parts.push(Part {
-        start,
-        sectors: len,
-        scheme,
-        ptype,
-        name,
-    });
+        p.sectors = max;
+    }
+    parts.push(p);
 }
 
 struct MbrEnt {
@@ -1104,24 +1326,72 @@ fn mbr_type_name(t: u8) -> String {
         0x0B => "FAT32",
         0x0C => "FAT32 LBA",
         0x11 | 0x14 | 0x16 | 0x1E => "hidden FAT12/16",
+        0x12 => "Compaq diagnostics (OEM)",
         0x17 => "hidden NTFS/exFAT",
         0x1B | 0x1C => "hidden FAT32",
         0x27 => "Windows RE",
+        0x42 => "Windows LDM (dynamic disk)",
         0x82 => "Linux swap",
         0x83 => "Linux",
+        0x84 => "hibernation (OEM)",
         0x85 => "Linux extended",
         0x8E => "Linux LVM",
         0xA5 => "FreeBSD",
         0xA6 => "OpenBSD",
         0xAF => "HFS+",
+        0xDE => "Dell utility (OEM)",
         0xEE => "GPT protective",
         0xEF => "EFI System",
+        0xFE => "OEM (LANstep)",
         _ => "unknown",
     };
     format!("0x{t:02X} {n}")
 }
 
-fn mbr(ctx: &mut Ctx, s0: &[u8]) -> Vec<Part> {
+/// Why Windows gives an MBR partition of type `t` no drive letter, if it does not: hidden and
+/// OEM types, and any type other than the FAT and NTFS/exFAT ones it mounts.
+fn mbr_hidden(t: u8) -> Option<String> {
+    const HIDDEN: &[u8] = &[
+        0x11, 0x12, 0x14, 0x16, 0x17, 0x1B, 0x1C, 0x1E, 0x27, 0x42, 0x84, 0xDE, 0xFE,
+    ];
+    const LETTERED: &[u8] = &[0x01, 0x04, 0x06, 0x07, 0x0B, 0x0C, 0x0E];
+    if HIDDEN.contains(&t) {
+        Some(format!("hidden/OEM partition type {}", mbr_type_name(t)))
+    } else if !LETTERED.contains(&t) {
+        Some(format!(
+            "partition type {} gets no drive letter in Windows",
+            mbr_type_name(t)
+        ))
+    } else {
+        None
+    }
+}
+
+fn boot_indicator(s: u8) -> String {
+    match s {
+        0x80 => "0x80 (active)".into(),
+        0x00 => "0x00 (inactive)".into(),
+        x => format!("0x{x:02X} (invalid)"),
+    }
+}
+
+fn mbr_part(start: u64, e: &MbrEnt, disk_sig: &str, logical: bool) -> Part {
+    let mut ptype = mbr_type_name(e.ty);
+    if logical {
+        ptype.push_str(" (logical)");
+    }
+    let mut p = Part::new(start, e.len, "MBR", ptype.clone());
+    p.hidden = mbr_hidden(e.ty);
+    p.meta = vec![
+        ("Disk signature", disk_sig.to_string()),
+        ("Boot indicator", boot_indicator(e.status)),
+        ("Partition type", ptype),
+    ];
+    p
+}
+
+fn mbr(ctx: &mut Ctx, s0: &[u8], layout: &mut Layout) -> Vec<Part> {
+    let disk_sig = format!("{:08X}", u32_at(s0, 440));
     let mut parts = Vec::new();
     for i in 0..4 {
         let e = mbr_entry(s0, i);
@@ -1136,17 +1406,9 @@ fn mbr(ctx: &mut Ctx, s0: &[u8]) -> Vec<Part> {
             ));
         }
         if is_extended(e.ty) {
-            walk_ebr(ctx, e.start, &mut parts);
+            walk_ebr(ctx, e.start, &disk_sig, &mut parts, layout);
         } else {
-            add_part(
-                ctx,
-                &mut parts,
-                e.start,
-                e.len,
-                "MBR",
-                mbr_type_name(e.ty),
-                None,
-            );
+            add_part(ctx, &mut parts, mbr_part(e.start, &e, &disk_sig, false));
         }
     }
     if parts.is_empty() {
@@ -1155,7 +1417,13 @@ fn mbr(ctx: &mut Ctx, s0: &[u8]) -> Vec<Part> {
     parts
 }
 
-fn walk_ebr(ctx: &mut Ctx, ext_start: u64, parts: &mut Vec<Part>) {
+fn walk_ebr(
+    ctx: &mut Ctx,
+    ext_start: u64,
+    disk_sig: &str,
+    parts: &mut Vec<Part>,
+    layout: &mut Layout,
+) {
     let mut seen = HashSet::new();
     let mut ebr = ext_start;
     for _ in 0..MAX_LOGICAL {
@@ -1190,18 +1458,11 @@ fn walk_ebr(ctx: &mut Ctx, ext_start: u64, parts: &mut Vec<Part>) {
             );
             return;
         }
+        layout.structures.push((ebr, 1));
         let l = mbr_entry(&s, 0);
         if l.ty != 0 && !is_extended(l.ty) {
             match ebr.checked_add(l.start) {
-                Some(st) => add_part(
-                    ctx,
-                    parts,
-                    st,
-                    l.len,
-                    "MBR",
-                    format!("{} (logical)", mbr_type_name(l.ty)),
-                    None,
-                ),
+                Some(st) => add_part(ctx, parts, mbr_part(st, &l, disk_sig, true)),
                 None => ctx.gap(
                     reason::PARTITION_SKIPPED,
                     "logical partition start overflows",
@@ -1223,11 +1484,10 @@ fn walk_ebr(ctx: &mut Ctx, ext_start: u64, parts: &mut Vec<Part>) {
     );
 }
 
+const BASIC_DATA_GUID: &str = "EBD0A0A2-B9E5-4433-87C0-68B6B72699C7";
+
 const GPT_TYPES: &[(&str, &str)] = &[
-    (
-        "EBD0A0A2-B9E5-4433-87C0-68B6B72699C7",
-        "Microsoft basic data",
-    ),
+    (BASIC_DATA_GUID, "Microsoft basic data"),
     ("C12A7328-F81F-11D2-BA4B-00A0C93EC93B", "EFI System"),
     ("E3C9E316-0B5C-4DB8-817D-F92DF00215AE", "Microsoft reserved"),
     ("DE94BBA4-06D1-4D40-A16A-BFD50179D6AC", "Windows recovery"),
@@ -1266,12 +1526,60 @@ fn gpt_type_name(g: &[u8]) -> String {
     }
 }
 
+/// GPT attribute bits: 0-2 are defined by UEFI, 60-63 by Microsoft for basic data partitions.
+const GPT_ATTRS: [(u32, &str); 7] = [
+    (0, "platform required"),
+    (1, "EFI ignore"),
+    (2, "legacy BIOS bootable"),
+    (60, "read-only"),
+    (61, "shadow copy"),
+    (62, "hidden"),
+    (63, "no drive letter"),
+];
+
+fn gpt_attrs(a: u64) -> String {
+    let set: Vec<&str> = GPT_ATTRS
+        .iter()
+        .filter(|(b, _)| a >> b & 1 == 1)
+        .map(|(_, n)| *n)
+        .collect();
+    if set.is_empty() {
+        format!("0x{a:016X}")
+    } else {
+        format!("0x{a:016X} ({})", set.join(", "))
+    }
+}
+
+/// Why Windows gives a GPT partition no drive letter, if it does not: any type other than
+/// Microsoft basic data, or the platform-required, EFI-ignore, hidden or no-drive-letter bits.
+fn gpt_hidden(ty: &[u8], a: u64) -> Option<String> {
+    let mut why = Vec::new();
+    if guid_str(ty) != BASIC_DATA_GUID {
+        why.push(format!(
+            "type {} gets no drive letter in Windows",
+            gpt_type_name(ty)
+        ));
+    }
+    let bits: Vec<&str> = [0u32, 1, 62, 63]
+        .iter()
+        .filter(|b| a >> **b & 1 == 1)
+        .filter_map(|b| GPT_ATTRS.iter().find(|(x, _)| x == b).map(|(_, n)| *n))
+        .collect();
+    if !bits.is_empty() {
+        why.push(format!("attributes: {}", bits.join(", ")));
+    }
+    (!why.is_empty()).then(|| why.join("; "))
+}
+
 struct GptHdr {
     entries_lba: u64,
     count: u32,
     esize: u32,
     entries_crc: u32,
     crc_ok: bool,
+    first_usable: u64,
+    last_usable: u64,
+    disk_guid: [u8; 16],
 }
 
 fn gpt_header(ctx: &mut Ctx, lba: u64) -> Result<GptHdr, String> {
@@ -1302,12 +1610,16 @@ fn gpt_header(ctx: &mut Ctx, lba: u64) -> Result<GptHdr, String> {
         esize,
         entries_crc: u32_at(&b, 88),
         crc_ok,
+        first_usable: u64_at(&b, 40),
+        last_usable: u64_at(&b, 48),
+        disk_guid: le(&b, 56),
     })
 }
 
 /// None: no usable GPT header at all (the caller falls back to the MBR).
-fn gpt(ctx: &mut Ctx) -> Option<Vec<Part>> {
-    let last = ctx.disk.total - 1;
+fn gpt(ctx: &mut Ctx, layout: &mut Layout) -> Option<Vec<Part>> {
+    let total = ctx.disk.total;
+    let last = total - 1;
     let hdr = match gpt_header(ctx, 1) {
         Ok(h) if h.crc_ok => h,
         primary => {
@@ -1345,6 +1657,18 @@ fn gpt(ctx: &mut Ctx) -> Option<Vec<Part>> {
     }
     let esize = u64::from(hdr.esize);
     let bytes = u64::from(count) * esize; // <= 4 MiB
+    // The table's own sectors: both headers and both entry arrays.
+    let esec = bytes.div_ceil(ctx.disk.bs);
+    layout.structures.extend([
+        (1, 1),
+        (2, esec),
+        (hdr.entries_lba, esec),
+        (last, 1),
+        (last.saturating_sub(esec), esec),
+    ]);
+    if hdr.first_usable <= hdr.last_usable && hdr.first_usable < total {
+        layout.usable = Some((hdr.first_usable, hdr.last_usable.min(last)));
+    }
     let raw = match hdr.entries_lba.checked_mul(ctx.disk.bs) {
         Some(off) => ctx.disk.read_raw(off, bytes),
         None => Err("partition entry LBA overflows".into()),
@@ -1359,6 +1683,7 @@ fn gpt(ctx: &mut Ctx) -> Option<Vec<Part>> {
     if count == hdr.count && crc32(&raw) != hdr.entries_crc {
         ctx.note("GPT partition entry array CRC mismatch (used anyway)");
     }
+    let disk_guid = guid_str(&hdr.disk_guid);
     let mut parts = Vec::new();
     for e in raw.chunks_exact(esize as usize) {
         let ty = slice(e, 0, 16).unwrap_or(&[]);
@@ -1380,20 +1705,202 @@ fn gpt(ctx: &mut Ctx) -> Option<Vec<Part>> {
         } else {
             Some(name)
         };
-        add_part(
-            ctx,
-            &mut parts,
+        let attrs = u64_at(e, 48);
+        let mut p = Part::new(
             first,
             (last - first).saturating_add(1),
             "GPT",
             gpt_type_name(ty),
-            name,
         );
+        p.hidden = gpt_hidden(ty, attrs);
+        p.meta = vec![
+            ("Disk GUID", disk_guid.clone()),
+            ("Partition GUID", guid_str(slice(e, 16, 16).unwrap_or(&[]))),
+            ("Partition type GUID", guid_str(ty)),
+            ("Partition type", gpt_type_name(ty)),
+            (
+                "Partition name",
+                name.as_deref().map_or_else(|| "none".into(), quote),
+            ),
+            ("Attributes", gpt_attrs(attrs)),
+        ];
+        p.name = name;
+        add_part(ctx, &mut parts, p);
     }
     if parts.is_empty() {
         ctx.note("the GPT holds no usable partition");
     }
     Some(parts)
+}
+
+fn quote(s: &str) -> String {
+    format!("\"{s}\"")
+}
+
+// ------------------------------------------------------------------------------------------
+// Gaps: space outside every partition, and slack after a file system
+
+const GAP_MIN_BYTES: u64 = 1 << 20;
+const SAMPLE_BLOCK: u64 = 64 * 1024;
+const SAMPLE_STRIDE: u64 = 8 << 20;
+const SAMPLE_PER_GAP: u64 = 4 << 20;
+const SAMPLE_TOTAL: u64 = 16 << 20;
+
+/// Space outside every partition, as (start, length, kind) in device blocks: stretches of at
+/// least 1 MiB after LBA 0, split where the GPT usable range begins and ends.
+fn table_gaps(
+    total: u64,
+    bs: u64,
+    parts: &[Part],
+    layout: &Layout,
+) -> Vec<(u64, u64, &'static str)> {
+    let mut out = Vec::new();
+    if !layout.table || total < 2 {
+        return out;
+    }
+    let mut cov: Vec<(u64, u64)> = parts
+        .iter()
+        .map(|p| (p.start, p.start.saturating_add(p.sectors).min(total)))
+        .collect();
+    cov.sort_unstable();
+    let first = cov.first().map(|c| c.0);
+    let last = cov.iter().map(|c| c.1).max();
+    let mut cuts = vec![1, total];
+    if let Some((fu, lu)) = layout.usable {
+        cuts.push(fu.clamp(1, total));
+        cuts.push(lu.saturating_add(1).clamp(1, total));
+    }
+    cuts.sort_unstable();
+    cuts.dedup();
+    let kind = |a: u64, b: u64| -> &'static str {
+        if layout.usable.is_some_and(|(fu, lu)| b <= fu || a > lu) {
+            "outside-gpt-usable"
+        } else if first.is_some_and(|f| b <= f) {
+            "before-first-partition"
+        } else if last.is_some_and(|l| a >= l) {
+            "after-last-partition"
+        } else {
+            "unallocated"
+        }
+    };
+    for w in cuts.windows(2) {
+        let (lo, hi) = (w[0], w[1]);
+        let mut cur = lo;
+        for &(s, e) in &cov {
+            if e <= cur {
+                continue;
+            }
+            if s >= hi || cur >= hi {
+                break;
+            }
+            if s > cur {
+                out.push((cur, s - cur, kind(cur, s)));
+            }
+            cur = cur.max(e);
+        }
+        if cur < hi {
+            out.push((cur, hi - cur, kind(cur, hi)));
+        }
+    }
+    out.retain(|(_, len, _)| len.saturating_mul(bs) >= GAP_MIN_BYTES);
+    out
+}
+
+/// Samples a gap (its first and last 64 KiB plus one 64 KiB block per 8 MiB, at most 4 MiB
+/// per gap and 16 MiB per scan, all through the read budget) and reports it. Bytes of the
+/// partition table's own structures (`skip`, in blocks) do not count as data.
+fn sample_gap(ctx: &mut Ctx, start: u64, len: u64, kind: &'static str, skip: &[(u64, u64)]) {
+    let bs = ctx.disk.bs;
+    let (Some(base), Some(bytes)) = (start.checked_mul(bs), len.checked_mul(bs)) else {
+        return;
+    };
+    let mut blocks: Vec<(u64, u64)> = Vec::new();
+    if bytes <= 2 * SAMPLE_BLOCK {
+        let mut o = 0;
+        while o < bytes {
+            let n = (bytes - o).min(SAMPLE_BLOCK);
+            blocks.push((o, n));
+            o += n;
+        }
+    } else {
+        let n = (2 + bytes / SAMPLE_STRIDE).min(SAMPLE_PER_GAP / SAMPLE_BLOCK);
+        let span = u128::from(bytes - SAMPLE_BLOCK);
+        for i in 0..n {
+            let o = (span * u128::from(i) / u128::from(n - 1)) as u64;
+            let o = o - o % bs;
+            if blocks.last().is_none_or(|&(p, l)| o >= p + l) {
+                blocks.push((o, SAMPLE_BLOCK.min(bytes - o)));
+            }
+        }
+    }
+    let (mut nonzero, mut sampled, mut capped) = (false, 0u64, false);
+    for (o, n) in blocks {
+        if ctx.sampled.saturating_add(n) > SAMPLE_TOTAL {
+            capped = true;
+            break;
+        }
+        let Some(at) = base.checked_add(o) else { break };
+        match ctx.disk.read_raw(at, n) {
+            Ok(mut d) => {
+                for &(s, c) in skip {
+                    let (Some(lo), Some(hi)) = (
+                        s.checked_mul(bs),
+                        s.checked_add(c).and_then(|e| e.checked_mul(bs)),
+                    ) else {
+                        continue;
+                    };
+                    let (lo, hi) = (lo.max(at), hi.min(at + n));
+                    if lo < hi {
+                        if let Some(r) = d.get_mut((lo - at) as usize..(hi - at) as usize) {
+                            r.fill(0);
+                        }
+                    }
+                }
+                nonzero |= d.iter().any(|&b| b != 0);
+                sampled += n;
+                ctx.sampled += n;
+            }
+            Err(e) => {
+                ctx.gap_read(format!("{kind} space at LBA {start}: {e}"));
+                break;
+            }
+        }
+    }
+    ctx.out.push(Found::Gap(Gap {
+        start_lba: start,
+        sectors: len,
+        kind,
+        nonzero,
+        sampled_bytes: sampled,
+    }));
+    if nonzero {
+        ctx.note(format!(
+            "data in {kind} space: {len} sectors at LBA {start} are not all zero"
+        ));
+    }
+    if capped {
+        ctx.gap(
+            reason::GAP_NOT_SAMPLED,
+            format!(
+                "{kind} space at LBA {start} sampled only in part: the scan's {} MiB sampling cap was reached",
+                SAMPLE_TOTAL >> 20
+            ),
+        );
+    }
+}
+
+/// How a file system's own size compares with its partition's (both in device blocks).
+fn size_vs(fs: u64, part: u64) -> String {
+    match fs.cmp(&part) {
+        std::cmp::Ordering::Equal => format!("{fs} sectors, the size of the partition"),
+        std::cmp::Ordering::Less => format!(
+            "{fs} sectors; the partition has {part} ({} sectors of slack)",
+            part - fs
+        ),
+        std::cmp::Ordering::Greater => {
+            format!("{fs} sectors, larger than the partition ({part}); its end is cut off")
+        }
+    }
 }
 
 // ------------------------------------------------------------------------------------------
@@ -1699,7 +2206,14 @@ struct FatBpb {
     /// Cluster count from the geometry, before any clamping.
     raw_clusters: u64,
     root_cluster: u32,
+    /// The boot sector's volume label (BS_VolLab), when it has one.
     label: Option<String>,
+    oem: String,
+    serial: Option<u32>,
+    total: u64,
+    media: u8,
+    /// FAT32: sector of the FSInfo structure.
+    fsinfo: u64,
 }
 
 /// Clusters usable when the FAT is read with width `w`: no more than the FAT holds or the width
@@ -1774,9 +2288,12 @@ impl FatBpb {
         if fat_clusters(raw, fat_sz, bps, width) == 0 {
             return None;
         }
-        let lo = if fat32 { 64 } else { 38 };
-        let label = if byte(b, lo + 2) == 0x29 {
-            slice(b, lo + 7, 11)
+        // Extended boot record: drive number, then signature 0x29, serial, label, type.
+        // FAT12/16 put it at 36, FAT32 at 64.
+        let ebr = if fat32 { 64 } else { 36 };
+        let extended = byte(b, ebr + 2) == 0x29;
+        let label = if extended {
+            slice(b, ebr + 7, 11)
                 .map(latin1)
                 .map(|s| s.trim_end().to_string())
                 .filter(|s| !s.is_empty() && s != "NO NAME")
@@ -1795,6 +2312,11 @@ impl FatBpb {
             raw_clusters: raw,
             root_cluster: if fat32 { u32_at(b, 44) } else { 0 },
             label,
+            oem: clean_name(&latin1(slice(b, 3, 8).unwrap_or(&[]))),
+            serial: extended.then(|| u32_at(b, ebr + 3)),
+            total,
+            media,
+            fsinfo: if fat32 { u64::from(u16_at(b, 48)) } else { 0 },
         })
     }
 }
@@ -1845,11 +2367,54 @@ struct FatDirEnt {
     size: u32,
     date: u16,
     time: u16,
+    cdate: u16,
+    ctime: u16,
+    adate: u16,
+    deleted: bool,
+}
+
+impl FatDirEnt {
+    fn from_raw(e: &[u8], name: &str, fat32: bool, deleted: bool) -> FatDirEnt {
+        let hi = if fat32 {
+            u32::from(u16_at(e, 20)) << 16
+        } else {
+            0
+        };
+        FatDirEnt {
+            name: clean_name(name),
+            attr: byte(e, 11),
+            cluster: hi | u32::from(u16_at(e, 26)),
+            size: u32_at(e, 28),
+            date: u16_at(e, 24),
+            time: u16_at(e, 22),
+            cdate: u16_at(e, 16),
+            ctime: u16_at(e, 14),
+            adate: u16_at(e, 18),
+            deleted,
+        }
+    }
+
+    fn meta(&self) -> FileMeta {
+        let dir = self.attr & 0x10 != 0;
+        FileMeta {
+            dir,
+            size: if dir { 0 } else { u64::from(self.size) },
+            attrs: u32::from(self.attr & 0x37),
+            created: fat_unix(self.cdate, self.ctime),
+            modified: fat_unix(self.date, self.time),
+            accessed: fat_unix(self.adate, 0),
+            access_date_only: true,
+            deleted: self.deleted,
+            ntfs: false,
+        }
+    }
 }
 
 #[derive(Default)]
 struct FatDir {
     entries: Vec<FatDirEnt>,
+    /// Deleted entries (0xE5), names recovered where a long name allows.
+    gone: Vec<FatDirEnt>,
     label: Option<String>,
     invalid: usize,
     orphan_lfn: usize,
@@ -1886,23 +2451,91 @@ fn short_name(s: &[u8; 11], case: u8) -> String {
 /// Byte offsets of the 13 UTF-16 characters in a long-name entry.
 const LFN_CHARS: [usize; 13] = [1, 3, 5, 7, 9, 14, 16, 18, 20, 22, 24, 28, 30];
 
-/// Parses up to `cap` entries (the label is still found past the cap).
+fn lfn_units(e: &[u8]) -> [u16; 13] {
+    let mut slot = [0u16; 13];
+    for (k, o) in LFN_CHARS.iter().enumerate() {
+        slot[k] = u16_at(e, *o);
+    }
+    slot
+}
+
+/// A deleted short entry: its first byte is lost (0xE5). When deleted long-name entries with
+/// one checksum precede it, the checksum pins that byte down and the long name comes back;
+/// otherwise the name starts with '?'.
+fn deleted_entry(e: &[u8], lfn: &[[u16; 13]], sum: Option<u8>, fat32: bool) -> Option<FatDirEnt> {
+    let short: [u8; 11] = le(e, 0);
+    let rest = short.get(1..).unwrap_or(&[]);
+    if rest.iter().any(|&c| c < 0x20) || rest == b"          " || rest == b".         " {
+        return None;
+    }
+    let first = sum.filter(|_| !lfn.is_empty()).and_then(|s| {
+        (0x21u8..=0x7E).find(|&c| {
+            let mut t = short;
+            t[0] = c;
+            lfn_checksum(&t) == s
+        })
+    });
+    let first = first.filter(|c| !c.is_ascii_lowercase() && !b"\"*+,./:;<=>?[\\]|".contains(c));
+    let long = first.and_then(|_| {
+        let units: Vec<u16> = lfn
+            .iter()
+            .rev()
+            .flatten()
+            .copied()
+            .take_while(|&u| u != 0 && u != 0xFFFF)
+            .collect();
+        (!units.is_empty()).then(|| String::from_utf16_lossy(&units))
+    });
+    let mut s = short;
+    s[0] = first.unwrap_or(b'?');
+    let name = long.unwrap_or_else(|| short_name(&s, byte(e, 12)));
+    Some(FatDirEnt::from_raw(e, &name, fat32, true))
+}
+
+/// Parses up to `cap` live entries (the label is still found past the cap) and up to
+/// MAX_DELETED deleted ones.
 fn parse_fat_dir(data: &[u8], fat32: bool, cap: usize) -> FatDir {
     let mut d = FatDir::default();
     let mut lfn = [[0u16; 13]; 20];
     let mut lfn_total = 0usize; // slots in the current sequence; 0 = none
     let mut lfn_next = 0usize; // next expected ordinal; 0 = sequence complete
     let mut lfn_sum = 0u8;
+    // Deleted long-name entries (on-disk order) and their common checksum.
+    let mut del: Vec<[u16; 13]> = Vec::new();
+    let mut del_sum: Option<u8> = None;
     for e in data.chunks_exact(32) {
         let b0 = byte(e, 0);
         if b0 == 0 {
             break;
         }
+        let attr = byte(e, 11);
         if b0 == 0xE5 {
             lfn_total = 0;
+            if attr & 0x3F == 0x0F {
+                let s = byte(e, 13);
+                del_sum = match (del.is_empty(), del_sum) {
+                    (true, _) => Some(s),
+                    (false, Some(x)) if x == s => Some(x),
+                    _ => None,
+                };
+                if del.len() < 20 {
+                    del.push(lfn_units(e));
+                } else {
+                    del_sum = None;
+                }
+                continue;
+            }
+            if attr & 0x08 == 0 && d.gone.len() < MAX_DELETED {
+                if let Some(g) = deleted_entry(e, &del, del_sum, fat32) {
+                    d.gone.push(g);
+                }
+            }
+            del.clear();
+            del_sum = None;
             continue;
         }
-        let attr = byte(e, 11);
+        del.clear();
+        del_sum = None;
         if attr & 0x3F == 0x0F {
             let ord = usize::from(b0 & 0x1F);
             if b0 & 0x40 != 0 {
@@ -1924,9 +2557,7 @@ fn parse_fat_dir(data: &[u8], fat32: bool, cap: usize) -> FatDir {
                 continue;
             }
             if let Some(slot) = lfn.get_mut(ord.wrapping_sub(1)) {
-                for (k, o) in LFN_CHARS.iter().enumerate() {
-                    slot[k] = u16_at(e, *o);
-                }
+                *slot = lfn_units(e);
             }
             lfn_next = ord - 1;
             continue;
@@ -1978,19 +2609,7 @@ fn parse_fat_dir(data: &[u8], fat32: bool, cap: usize) -> FatDir {
             Some(n) if !n.is_empty() && n != "." && n != ".." => n,
             _ => short_name(&short, byte(e, 12)),
         };
-        let hi = if fat32 {
-            u32::from(u16_at(e, 20)) << 16
-        } else {
-            0
-        };
-        d.entries.push(FatDirEnt {
-            name: clean_name(&name),
-            attr,
-            cluster: hi | u32::from(u16_at(e, 26)),
-            size: u32_at(e, 28),
-            date: u16_at(e, 24),
-            time: u16_at(e, 22),
-        });
+        d.entries.push(FatDirEnt::from_raw(e, &name, fat32, false));
     }
     d
 }
@@ -2006,7 +2625,7 @@ fn fat_name(w: Width) -> &'static str {
 
 fn walk_fat(ctx: &mut Ctx, bpb: &FatBpb, vol_off: u64) -> Option<String> {
     let raw = bpb.raw_clusters;
-    if let Some(alt) = bpb.alt {
+    let root_label = if let Some(alt) = bpb.alt {
         // Readers disagree on the width here, and the two readings can follow different
         // cluster chains: list both, so neither reading can hide a directory from us.
         ctx.gap(
@@ -2017,34 +2636,84 @@ fn walk_fat(ctx: &mut Ctx, bpb: &FatBpb, vol_off: u64) -> Option<String> {
                 fat_name(alt)
             ),
         );
-        ctx.extra_flag = Some(FLAG_FAT_AMBIGUOUS);
+        ctx.extra_flags.push(FLAG_FAT_AMBIGUOUS);
         ctx.dedupe = Some(HashSet::new());
         let a = walk_fat_as(ctx, bpb, vol_off, bpb.width);
         let b = walk_fat_as(ctx, bpb, vol_off, alt);
-        ctx.extra_flag = None;
+        ctx.extra_flags.retain(|f| *f != FLAG_FAT_AMBIGUOUS);
         ctx.dedupe = None;
-        return a.or(b);
-    }
-    match bpb.width {
-        Width::F32 if raw < 65525 => ctx.note(format!(
-            "FAT32 layout with only {raw} clusters (the spec would call that FAT16); read as FAT32 because sectors-per-FAT16 is 0, as Windows and Linux do"
-        )),
-        Width::F16 if raw >= 65525 => ctx.note(format!(
-            "FAT16 layout with {raw} clusters (the spec would call that FAT32); read as FAT16 because sectors-per-FAT16 is set"
-        )),
-        _ => {}
-    }
-    walk_fat_as(ctx, bpb, vol_off, bpb.width)
+        a.or(b)
+    } else {
+        match bpb.width {
+            Width::F32 if raw < 65525 => ctx.note(format!(
+                "FAT32 layout with only {raw} clusters (the spec would call that FAT16); read as FAT32 because sectors-per-FAT16 is 0, as Windows and Linux do"
+            )),
+            Width::F16 if raw >= 65525 => ctx.note(format!(
+                "FAT16 layout with {raw} clusters (the spec would call that FAT32); read as FAT16 because sectors-per-FAT16 is set"
+            )),
+            _ => {}
+        }
+        walk_fat_as(ctx, bpb, vol_off, bpb.width)
+    };
+    fat_volume_meta(ctx, bpb, vol_off, root_label.as_deref());
+    ctx.fs_bytes = bpb.total.checked_mul(bpb.bps);
+    root_label.or_else(|| bpb.label.clone())
 }
 
-/// Lists the volume reading the FAT with `width`, breadth-first.
+fn fat_volume_meta(ctx: &mut Ctx, bpb: &FatBpb, vol_off: u64, root_label: Option<&str>) {
+    let label = |s: Option<&str>| s.map_or_else(|| "none".to_string(), quote);
+    let mut m = vec![
+        ("OEM name", quote(&bpb.oem)),
+        (
+            "Volume serial",
+            bpb.serial.map_or_else(
+                || "none".into(),
+                |s| format!("{:04X}-{:04X}", s >> 16, s & 0xFFFF),
+            ),
+        ),
+        ("BPB label", label(bpb.label.as_deref())),
+        ("Root label", label(root_label)),
+        ("Bytes per sector", bpb.bps.to_string()),
+        ("Cluster size", format!("{} bytes", bpb.bps * bpb.spc)),
+        ("Reserved sectors", bpb.rsvd.to_string()),
+        ("FATs", bpb.nfats.to_string()),
+        ("FAT size", format!("{} sectors", bpb.fat_sz)),
+        ("Total clusters", bpb.raw_clusters.to_string()),
+        ("Media byte", format!("0x{:02X}", bpb.media)),
+    ];
+    if bpb.width == Width::F32 {
+        let at = bpb
+            .fsinfo
+            .checked_mul(bpb.bps)
+            .and_then(|o| o.checked_add(vol_off))
+            .filter(|_| bpb.fsinfo != 0 && bpb.fsinfo < bpb.rsvd);
+        let free = match at.map(|o| ctx.disk.read_at(o, 512)) {
+            Some(Ok(s)) if u32_at(&s, 0) == 0x4161_5252 && u32_at(&s, 484) == 0x6141_7272 => {
+                match u32_at(&s, 488) {
+                    0xFFFF_FFFF => "unknown".to_string(),
+                    n => format!("{n} (claimed)"),
+                }
+            }
+            Some(Ok(_)) => "no valid FSInfo sector".to_string(),
+            Some(Err(e)) => {
+                ctx.gap_read(format!("cannot read the FSInfo sector: {e}"));
+                "unreadable".to_string()
+            }
+            None => "no FSInfo sector".to_string(),
+        };
+        m.push(("FSInfo free clusters", free));
+    }
+    ctx.vol_meta.extend(m);
+}
+
+/// Lists the volume reading the FAT with `width`, breadth-first; returns the root label.
 fn walk_fat_as(ctx: &mut Ctx, bpb: &FatBpb, vol_off: u64, width: Width) -> Option<String> {
     let Some(fv) = FatVol::new(bpb, vol_off, width) else {
         ctx.gap(
             reason::FS_REJECTED,
             "FAT geometry overflows; volume not listed",
         );
-        return bpb.label.clone();
+        return None;
     };
     let fat32 = width == Width::F32;
     let mut visited = HashSet::new();
@@ -2062,7 +2731,7 @@ fn walk_fat_as(ctx: &mut Ctx, bpb: &FatBpb, vol_off: u64, width: Width) -> Optio
     };
     let dir = parse_fat_dir(&root, fat32, ctx.room());
     drop(root);
-    let label = dir.label.clone().or_else(|| bpb.label.clone());
+    let label = dir.label.clone();
     let mut queue = VecDeque::new();
     fat_list(ctx, &fv.cl, dir, "", 1, &mut visited, &mut queue);
     while let Some(p) = queue.pop_front() {
@@ -2077,7 +2746,7 @@ fn walk_fat_as(ctx: &mut Ctx, bpb: &FatBpb, vol_off: u64, width: Width) -> Optio
     label
 }
 
-/// Emits one directory's entries and queues its subdirectories.
+/// Emits one directory's entries (live first, then deleted) and queues its subdirectories.
 fn fat_list(
     ctx: &mut Ctx,
     cl: &Clus,
@@ -2108,28 +2777,18 @@ fn fat_list(
         if ctx.stop() {
             return;
         }
-        let is_dir = e.attr & 0x10 != 0;
-        let entry = make_entry(
-            ctx.vol,
-            path,
-            &e.name,
-            is_dir,
-            if is_dir { 0 } else { u64::from(e.size) },
-            e.attr & 0x02 != 0,
-            e.attr & 0x04 != 0,
-            fat_datetime(e.date, e.time),
-            depth,
-        );
-        let child = entry.path.clone();
-        let data = (!is_dir).then_some(FileData::Clusters(Span {
+        let m = e.meta();
+        let child = format!("{path}\\{}", e.name);
+        let entry = entry_at(ctx, child.clone(), &e.name, depth, &m);
+        let data = (!m.dir).then_some(FileData::Clusters(Span {
             cl,
             first: e.cluster,
-            len: u64::from(e.size),
-            valid: u64::from(e.size),
+            len: m.size,
+            valid: m.size,
             contiguous: false,
         }));
         ctx.push_file(entry, data);
-        if !is_dir {
+        if !m.dir {
             continue;
         }
         if !cl.valid(e.cluster) {
@@ -2167,6 +2826,19 @@ fn fat_list(
             path: child,
             depth: depth + 1,
         });
+    }
+    for g in dir.gone {
+        if ctx.disk.dead() {
+            return;
+        }
+        let entry = entry_at(
+            ctx,
+            format!("{path}\\{}", g.name),
+            &g.name,
+            depth,
+            &g.meta(),
+        );
+        ctx.push_deleted(entry);
     }
 }
 
@@ -2222,17 +2894,39 @@ fn exfat_geom(b: &[u8], vol_off: u64) -> Result<(Clus, u32), String> {
 struct ExEnt {
     name: String,
     attrs: u16,
+    created: u32,
     modified: u32,
+    accessed: u32,
     first: u32,
     len: u64,
     /// ValidDataLength: bytes past it read as zeros.
     valid: u64,
     nofat: bool,
+    deleted: bool,
+}
+
+impl ExEnt {
+    fn meta(&self) -> FileMeta {
+        let dir = self.attrs & 0x10 != 0;
+        FileMeta {
+            dir,
+            size: if dir { 0 } else { self.len },
+            attrs: u32::from(self.attrs & 0x37),
+            created: exfat_unix(self.created),
+            modified: exfat_unix(self.modified),
+            accessed: exfat_unix(self.accessed),
+            access_date_only: false,
+            deleted: self.deleted,
+            ntfs: false,
+        }
+    }
 }
 
 #[derive(Default)]
 struct ExDir {
     entries: Vec<ExEnt>,
+    /// Deleted entry sets (InUse bits cleared).
+    gone: Vec<ExEnt>,
     label: Option<String>,
     bad_sets: usize,
     bad_csum: usize,
@@ -2254,7 +2948,50 @@ fn ent(data: &[u8], k: usize) -> &[u8] {
         .unwrap_or(&[])
 }
 
-/// Parses up to `cap` entries (the label is still found past the cap).
+/// The File entry at `i` with its `sc` secondaries: a Stream entry of type `stream`, then
+/// File Name entries of type `name_ty`. None when the stream entry or the name is missing.
+fn ex_entry(
+    data: &[u8],
+    i: usize,
+    sc: usize,
+    stream: u8,
+    name_ty: u8,
+    deleted: bool,
+) -> Option<ExEnt> {
+    let e = ent(data, i);
+    let s = ent(data, i + 1);
+    if byte(s, 0) != stream {
+        return None;
+    }
+    let name_len = usize::from(byte(s, 3));
+    let mut units: Vec<u16> = Vec::with_capacity(name_len);
+    for k in 2..=sc {
+        let ne = ent(data, i + k);
+        if byte(ne, 0) != name_ty {
+            break;
+        }
+        units.extend((0..15).map(|j| u16_at(ne, 2 + 2 * j)));
+    }
+    units.truncate(name_len);
+    if units.is_empty() {
+        return None;
+    }
+    Some(ExEnt {
+        name: String::from_utf16_lossy(&units),
+        attrs: u16_at(e, 4),
+        created: u32_at(e, 8),
+        modified: u32_at(e, 12),
+        accessed: u32_at(e, 16),
+        first: u32_at(s, 20),
+        len: u64_at(s, 24),
+        valid: u64_at(s, 8),
+        nofat: byte(s, 1) & 0x02 != 0,
+        deleted,
+    })
+}
+
+/// Parses up to `cap` live entry sets (the label is still found past the cap) and up to
+/// MAX_DELETED deleted ones.
 fn parse_exfat_dir(data: &[u8], cap: usize) -> ExDir {
     let mut d = ExDir::default();
     let n = data.len() / 32;
@@ -2265,20 +3002,35 @@ fn parse_exfat_dir(data: &[u8], cap: usize) -> ExDir {
         if t == 0 {
             break;
         }
+        let sc = usize::from(byte(e, 1));
+        if t == 0x05 {
+            // A deleted File entry set: its checksum covered the InUse bits, so it is not
+            // checked; the stream and name entries must still be there.
+            if (2..=18).contains(&sc) && i + sc < n {
+                if d.gone.len() < MAX_DELETED {
+                    if let Some(g) = ex_entry(data, i, sc, 0x40, 0x41, true) {
+                        d.gone.push(g);
+                    }
+                }
+                i += sc + 1;
+            } else {
+                i += 1;
+            }
+            continue;
+        }
         if t & 0x80 == 0 {
-            i += 1; // unused or deleted
+            i += 1; // other unused entries
             continue;
         }
         match t {
             0x83 => {
                 if d.label.is_none() {
-                    let cnt = usize::from(byte(e, 1)).min(11);
+                    let cnt = sc.min(11);
                     d.label = Some(utf16(slice(e, 2, cnt * 2).unwrap_or(&[])));
                 }
                 i += 1;
             }
             0x85 => {
-                let sc = usize::from(byte(e, 1));
                 if !(2..=18).contains(&sc) {
                     d.bad_sets += 1;
                     i += 1;
@@ -2288,40 +3040,21 @@ fn parse_exfat_dir(data: &[u8], cap: usize) -> ExDir {
                     d.bad_sets += 1;
                     break;
                 }
-                let set = data.get(i * 32..(i + sc + 1) * 32).unwrap_or(&[]);
-                let s = ent(data, i + 1);
-                if byte(s, 0) != 0xC0 {
+                if byte(ent(data, i + 1), 0) != 0xC0 {
                     d.bad_sets += 1;
                     i += 1;
                     continue;
                 }
+                let set = data.get(i * 32..(i + sc + 1) * 32).unwrap_or(&[]);
                 if exfat_set_checksum(set) != u16_at(e, 2) {
                     d.bad_csum += 1;
                     i += sc + 1;
                     continue;
                 }
-                let name_len = usize::from(byte(s, 3));
-                let mut units: Vec<u16> = Vec::with_capacity(name_len);
-                for k in 2..=sc {
-                    let ne = ent(data, i + k);
-                    if byte(ne, 0) != 0xC1 {
-                        break;
-                    }
-                    units.extend((0..15).map(|j| u16_at(ne, 2 + 2 * j)));
-                }
-                units.truncate(name_len);
-                if units.is_empty() {
-                    d.bad_sets += 1;
-                } else if d.entries.len() < cap {
-                    d.entries.push(ExEnt {
-                        name: String::from_utf16_lossy(&units),
-                        attrs: u16_at(e, 4),
-                        modified: u32_at(e, 12),
-                        first: u32_at(s, 20),
-                        len: u64_at(s, 24),
-                        valid: u64_at(s, 8),
-                        nofat: byte(s, 1) & 0x02 != 0,
-                    });
+                match ex_entry(data, i, sc, 0xC0, 0xC1, false) {
+                    Some(x) if d.entries.len() < cap => d.entries.push(x),
+                    Some(_) => {}
+                    None => d.bad_sets += 1,
                 }
                 i += sc + 1;
             }
@@ -2331,7 +3064,52 @@ fn parse_exfat_dir(data: &[u8], cap: usize) -> ExDir {
     d
 }
 
+fn exfat_flags(f: u16) -> String {
+    let names: Vec<&str> = [
+        (0, "second FAT active"),
+        (1, "dirty"),
+        (2, "media failure"),
+        (3, "clear to zero"),
+    ]
+    .iter()
+    .filter(|(b, _)| f >> b & 1 == 1)
+    .map(|(_, n)| *n)
+    .collect();
+    if names.is_empty() {
+        format!("0x{f:04X}")
+    } else {
+        format!("0x{f:04X} ({})", names.join(", "))
+    }
+}
+
 fn walk_exfat(ctx: &mut Ctx, b: &[u8], vol_off: u64) -> Option<String> {
+    let serial = u32_at(b, 100);
+    let rev = u16_at(b, 104);
+    let bps_shift = u32::from(byte(b, 108)).min(12);
+    ctx.vol_meta.extend([
+        (
+            "Volume serial",
+            format!("{:04X}-{:04X}", serial >> 16, serial & 0xFFFF),
+        ),
+        ("Revision", format!("{}.{:02}", rev >> 8, rev & 0xFF)),
+        (
+            "Cluster size",
+            format!(
+                "{} bytes",
+                1u64 << (bps_shift + u32::from(byte(b, 109)).min(25 - bps_shift.min(25)))
+            ),
+        ),
+        ("Cluster count", u32_at(b, 92).to_string()),
+        (
+            "Percent in use",
+            match byte(b, 112) {
+                0xFF => "unknown".to_string(),
+                p => format!("{p}%"),
+            },
+        ),
+        ("Volume flags", exfat_flags(u16_at(b, 106))),
+    ]);
+    ctx.fs_bytes = u64_at(b, 72).checked_mul(1u64 << bps_shift);
     let (cl, root) = match exfat_geom(b, vol_off) {
         Ok(g) => g,
         Err(e) => {
@@ -2377,7 +3155,7 @@ fn walk_exfat(ctx: &mut Ctx, b: &[u8], vol_off: u64) -> Option<String> {
     label
 }
 
-/// Emits one directory's entries and queues its subdirectories.
+/// Emits one directory's entries (live first, then deleted) and queues its subdirectories.
 fn exfat_list(
     ctx: &mut Ctx,
     cl: &Clus,
@@ -2411,20 +3189,11 @@ fn exfat_list(
         if ctx.stop() {
             return;
         }
-        let is_dir = e.attrs & 0x10 != 0;
-        let entry = make_entry(
-            ctx.vol,
-            path,
-            &clean_name(&e.name),
-            is_dir,
-            if is_dir { 0 } else { e.len },
-            e.attrs & 0x02 != 0,
-            e.attrs & 0x04 != 0,
-            exfat_datetime(e.modified),
-            depth,
-        );
-        let child = entry.path.clone();
-        let data = (!is_dir).then_some(FileData::Clusters(Span {
+        let m = e.meta();
+        let name = clean_name(&e.name);
+        let child = format!("{path}\\{name}");
+        let entry = entry_at(ctx, child.clone(), &name, depth, &m);
+        let data = (!m.dir).then_some(FileData::Clusters(Span {
             cl,
             first: e.first,
             len: e.len,
@@ -2432,7 +3201,7 @@ fn exfat_list(
             contiguous: e.nofat,
         }));
         ctx.push_file(entry, data);
-        if !is_dir || e.len == 0 {
+        if !m.dir || e.len == 0 {
             continue;
         }
         if !cl.valid(e.first) {
@@ -2471,16 +3240,27 @@ fn exfat_list(
             depth: depth + 1,
         });
     }
+    for g in dir.gone {
+        if ctx.disk.dead() {
+            return;
+        }
+        let name = clean_name(&g.name);
+        let entry = entry_at(ctx, format!("{path}\\{name}"), &name, depth, &g.meta());
+        ctx.push_deleted(entry);
+    }
 }
 
 // ------------------------------------------------------------------------------------------
 // NTFS
 
 struct NtfsBoot {
+    bps: u64,
     cluster: u64,
     rs: u64,
     mft_lcn: u64,
     mirr_lcn: u64,
+    total_sectors: u64,
+    serial: u64,
 }
 
 fn ntfs_boot(b: &[u8]) -> Result<NtfsBoot, String> {
@@ -2519,10 +3299,13 @@ fn ntfs_boot(b: &[u8]) -> Result<NtfsBoot, String> {
         return Err(format!("bad MFT record size {rs}"));
     }
     Ok(NtfsBoot {
+        bps,
         cluster,
         rs,
         mft_lcn: u64_at(b, 48),
         mirr_lcn: u64_at(b, 56),
+        total_sectors: u64_at(b, 40),
+        serial: u64_at(b, 72),
     })
 }
 
@@ -2569,6 +3352,16 @@ struct FnName {
     parent_seq: u16,
 }
 
+/// A named $DATA attribute (alternate data stream).
+#[derive(Debug, Clone)]
+struct DataAttr {
+    size: u64,
+    init: u64,
+    flags: u16,
+    res: Option<Vec<u8>>,
+    runs: Option<Vec<u8>>,
+}
+
 /// What one MFT record says about its file.
 #[derive(Default, Debug)]
 struct MftRec {
@@ -2579,13 +3372,17 @@ struct MftRec {
     /// Every distinct (parent, name) $FILE_NAME, at most MAX_LINKS.
     names: Vec<FnName>,
     names_capped: bool,
-    /// Namespace rank of the $FILE_NAME the three fields below come from.
+    /// Namespace rank of the $FILE_NAME the times, size and attributes below come from.
     rank: u8,
     fn_size: u64,
     fn_attrs: u32,
+    fn_ctime: u64,
     fn_mtime: u64,
+    fn_atime: u64,
     si_attrs: Option<u32>,
+    si_ctime: Option<u64>,
     si_mtime: Option<u64>,
+    si_atime: Option<u64>,
     /// Unnamed $DATA: size, and the runlist when non-resident and starting at VCN 0.
     data_size: Option<u64>,
     data_runs: Option<Vec<u8>>,
@@ -2593,8 +3390,13 @@ struct MftRec {
     data_res: Option<Vec<u8>>,
     data_init: u64,
     data_flags: u16,
+    /// Named $DATA attributes, at most MAX_STREAMS.
+    streams: Vec<(String, DataAttr)>,
+    streams_capped: bool,
     attr_list: bool,
     vol_name: Option<String>,
+    /// $VOLUME_INFORMATION: major and minor version, flags.
+    vol_info: Option<(u8, u8, u16)>,
     /// Directory index "$I30": the $INDEX_ROOT value and the $INDEX_ALLOCATION runlist.
     i30_root: Option<Vec<u8>>,
     i30_alloc: Option<Vec<u8>>,
@@ -2634,12 +3436,25 @@ fn fn_rank(ns: u8) -> u8 {
     }
 }
 
+/// Attribute flags of a non-resident $DATA; a compression unit means compressed data even
+/// with the flag bits clear.
+fn data_flags(a: &[u8]) -> u16 {
+    let f = u16_at(a, 12);
+    if byte(a, 8) != 0 && u16_at(a, 34) != 0 {
+        f | 0x0001
+    } else {
+        f
+    }
+}
+
 fn parse_attr(m: &mut MftRec, ty: u32, a: &[u8]) {
     let nonres = byte(a, 8) != 0;
     match ty {
         0x10 => {
             if let Some(v) = res_value(a).filter(|v| v.len() >= 36) {
+                m.si_ctime = Some(u64_at(v, 0));
                 m.si_mtime = Some(u64_at(v, 8));
+                m.si_atime = Some(u64_at(v, 24));
                 m.si_attrs = Some(u32_at(v, 32));
             }
         }
@@ -2650,7 +3465,9 @@ fn parse_attr(m: &mut MftRec, ty: u32, a: &[u8]) {
             let rank = fn_rank(f.ns);
             if rank > m.rank {
                 m.rank = rank;
+                m.fn_ctime = u64_at(v, 8);
                 m.fn_mtime = u64_at(v, 16);
+                m.fn_atime = u64_at(v, 32);
                 m.fn_size = u64_at(v, 48);
                 m.fn_attrs = u32_at(v, 56);
             }
@@ -2674,22 +3491,56 @@ fn parse_attr(m: &mut MftRec, ty: u32, a: &[u8]) {
                 m.vol_name = Some(utf16(v.get(..v.len().min(512)).unwrap_or(&[])));
             }
         }
+        0x70 => {
+            if let Some(v) = res_value(a).filter(|v| v.len() >= 12) {
+                m.vol_info = Some((byte(v, 8), byte(v, 9), u16_at(v, 10)));
+            }
+        }
         0x80 if byte(a, 9) == 0 => {
             if nonres {
                 if u64_at(a, 16) == 0 {
                     m.data_size = Some(u64_at(a, 48));
                     m.data_init = u64_at(a, 56);
-                    m.data_flags = u16_at(a, 12);
-                    // A compression unit means compressed data even with the flag bits clear.
-                    if u16_at(a, 34) != 0 {
-                        m.data_flags |= 0x0001;
-                    }
+                    m.data_flags = data_flags(a);
                     m.data_runs = a.get(usize::from(u16_at(a, 32))..).map(<[u8]>::to_vec);
                 }
             } else if let Some(v) = res_value(a) {
                 m.data_size = Some(v.len() as u64);
                 m.data_flags = u16_at(a, 12);
                 m.data_res = Some(v.to_vec());
+            }
+        }
+        0x80 => {
+            // A named $DATA: an alternate data stream.
+            let d = if nonres {
+                if u64_at(a, 16) != 0 {
+                    return; // a later piece of a stream whose start is elsewhere
+                }
+                DataAttr {
+                    size: u64_at(a, 48),
+                    init: u64_at(a, 56),
+                    flags: data_flags(a),
+                    res: None,
+                    runs: a.get(usize::from(u16_at(a, 32))..).map(<[u8]>::to_vec),
+                }
+            } else {
+                let Some(v) = res_value(a) else { return };
+                DataAttr {
+                    size: v.len() as u64,
+                    init: v.len() as u64,
+                    flags: u16_at(a, 12),
+                    res: Some(v.to_vec()),
+                    runs: None,
+                }
+            };
+            let name = attr_name(a);
+            if m.streams.iter().any(|(n, _)| *n == name) {
+                return;
+            }
+            if m.streams.len() < MAX_STREAMS {
+                m.streams.push((name, d));
+            } else {
+                m.streams_capped = true;
             }
         }
         0x90 if attr_name(a) == "$I30" => m.i30_root = res_value(a).map(<[u8]>::to_vec),
@@ -2848,15 +3699,29 @@ struct NtNode {
     seq: u16,
     dir: bool,
     size: u64,
-    hidden: bool,
-    system: bool,
+    attrs: u32,
+    ctime: u64,
     mtime: u64,
+    atime: u64,
+    /// A record no longer in use: what is left of a deleted file.
+    deleted: bool,
+    /// Alternate data streams: name and size.
+    streams: Vec<(String, u64)>,
+    streams_capped: bool,
 }
 
 impl NtNode {
     /// In-use base records of user files only (metafiles 0..23 are skipped).
     fn from_rec(m: MftRec, no: u64) -> Option<NtNode> {
-        if !m.in_use || m.base != 0 || no < NTFS_FIRST_USER {
+        if !m.in_use {
+            return None;
+        }
+        NtNode::from_any(m, no)
+    }
+
+    /// Like `from_rec`, but a record no longer in use comes back marked deleted.
+    fn from_any(m: MftRec, no: u64) -> Option<NtNode> {
+        if m.base != 0 || no < NTFS_FIRST_USER {
             return None;
         }
         let mut names: Vec<&FnName> = m.names.iter().filter(|f| f.ns != 2).collect();
@@ -2878,7 +3743,6 @@ impl NtNode {
         if links.is_empty() {
             return None;
         }
-        let attrs = m.si_attrs.unwrap_or(m.fn_attrs);
         Some(NtNode {
             links,
             capped: m.names_capped,
@@ -2889,10 +3753,32 @@ impl NtNode {
             } else {
                 m.data_size.unwrap_or(m.fn_size)
             },
-            hidden: attrs & 0x02 != 0,
-            system: attrs & 0x04 != 0,
+            attrs: m.si_attrs.unwrap_or(m.fn_attrs),
+            ctime: m.si_ctime.unwrap_or(m.fn_ctime),
             mtime: m.si_mtime.unwrap_or(m.fn_mtime),
+            atime: m.si_atime.unwrap_or(m.fn_atime),
+            deleted: !m.in_use,
+            streams: m
+                .streams
+                .iter()
+                .map(|(n, d)| (clean_name(n), d.size))
+                .collect(),
+            streams_capped: m.streams_capped,
         })
+    }
+
+    fn meta(&self) -> FileMeta {
+        FileMeta {
+            dir: self.dir,
+            size: self.size,
+            attrs: self.attrs,
+            created: filetime_unix(self.ctime),
+            modified: filetime_unix(self.mtime),
+            accessed: filetime_unix(self.atime),
+            access_date_only: false,
+            deleted: self.deleted,
+            ntfs: true,
+        }
     }
 }
 
@@ -2948,7 +3834,9 @@ struct IndexName {
     dir: bool,
     size: u64,
     attrs: u32,
+    ctime: u64,
     mtime: u64,
+    atime: u64,
 }
 
 /// Reads the entries of one index node whose header sits at `hdr`; sub-node VCNs go to
@@ -2992,7 +3880,9 @@ fn parse_index_node(
                 dir: attrs & 0x1000_0000 != 0,
                 size: u64_at(key, 48),
                 attrs,
+                ctime: u64_at(key, 8),
                 mtime: u64_at(key, 16),
+                atime: u64_at(key, 32),
             });
         }
         off += elen;
@@ -3181,15 +4071,13 @@ fn extend_system_file(rel: &str) -> bool {
 /// One NTFS name ready to be listed.
 struct NtItem {
     path: String,
+    /// The last path component (for a stream, the stream name).
     name: String,
-    dir: bool,
-    size: u64,
-    hidden: bool,
-    system: bool,
-    mtime: u64,
-    extra: Option<&'static str>,
-    /// The MFT record holding the data, when there is one.
+    meta: FileMeta,
+    extra: Vec<&'static str>,
+    /// The MFT record holding the data, when there is one, and the stream for an ADS.
     rec: Option<u64>,
+    stream: Option<String>,
 }
 
 /// What extract() needs to reach MFT records.
@@ -3198,6 +4086,28 @@ struct NtfsVol {
     rs: u64,
     cluster: u64,
     vol_off: u64,
+}
+
+fn ntfs_vol_flags(f: u16) -> String {
+    let names: Vec<&str> = [
+        (0x0001, "dirty"),
+        (0x0002, "resize log file"),
+        (0x0004, "upgrade on mount"),
+        (0x0008, "mounted on NT4"),
+        (0x0010, "deleting USN journal"),
+        (0x0020, "repair object IDs"),
+        (0x4000, "chkdsk underway"),
+        (0x8000, "modified by chkdsk"),
+    ]
+    .iter()
+    .filter(|(b, _)| f & b != 0)
+    .map(|(_, n)| *n)
+    .collect();
+    if names.is_empty() {
+        format!("0x{f:04X}")
+    } else {
+        format!("0x{f:04X} ({})", names.join(", "))
+    }
 }
 
 fn walk_ntfs(ctx: &mut Ctx, b: &[u8], vol_off: u64) -> Option<String> {
@@ -3212,6 +4122,22 @@ fn walk_ntfs(ctx: &mut Ctx, b: &[u8], vol_off: u64) -> Option<String> {
         }
     };
     let rs = boot.rs;
+    ctx.vol_meta.extend([
+        ("Volume serial", format!("{:016X}", boot.serial)),
+        ("Cluster size", format!("{} bytes", boot.cluster)),
+        ("MFT record size", format!("{rs} bytes")),
+        ("MFT LCN", boot.mft_lcn.to_string()),
+        ("MFTMirr LCN", boot.mirr_lcn.to_string()),
+        (
+            "Total sectors",
+            format!("{} (+1 for the backup boot sector)", boot.total_sectors),
+        ),
+    ]);
+    // The backup boot sector follows the last counted sector.
+    ctx.fs_bytes = boot
+        .total_sectors
+        .checked_add(1)
+        .and_then(|s| s.checked_mul(boot.bps));
     let mut rec0 = None;
     for (what, lcn) in [("$MFT", boot.mft_lcn), ("$MFTMirr", boot.mirr_lcn)] {
         let Some(off) = lcn
@@ -3278,13 +4204,16 @@ fn walk_ntfs(ctx: &mut Ctx, b: &[u8], vol_off: u64) -> Option<String> {
     let want = remaining.saturating_add(remaining / 4).saturating_add(64);
     let scan_cap = (ctx.max_entries as u64).saturating_mul(16).max(4096);
     let limit = if remaining == 0 {
-        records.min(4) // just enough for the volume label
+        records.min(4) // just enough for the volume label and version
     } else {
         records.min(scan_cap)
     };
     let per = (MFT_WINDOW / rs).max(1);
     let mut recs: HashMap<u64, NtNode> = HashMap::new();
+    let mut gone: HashMap<u64, NtNode> = HashMap::new();
+    let mut gone_capped = false;
     let mut label = None;
+    let mut vol_info = None;
     let mut root_rec = None;
     let mut bad = 0usize;
     let mut n = 0u64;
@@ -3304,11 +4233,20 @@ fn walk_ntfs(ctx: &mut Ctx, b: &[u8], vol_off: u64) -> Option<String> {
                 Ok(m) => {
                     if no == 3 {
                         label.clone_from(&m.vol_name);
+                        vol_info = m.vol_info;
                     }
                     if no == NTFS_ROOT {
                         root_rec = Some(m);
-                    } else if let Some(node) = NtNode::from_rec(m, no) {
-                        recs.insert(no, node);
+                    } else if m.in_use {
+                        if let Some(node) = NtNode::from_rec(m, no) {
+                            recs.insert(no, node);
+                        }
+                    } else if let Some(node) = NtNode::from_any(m, no) {
+                        if gone.len() < MAX_DELETED {
+                            gone.insert(no, node);
+                        } else {
+                            gone_capped = true;
+                        }
                     }
                 }
                 Err(RecErr::Empty) => {}
@@ -3316,6 +4254,12 @@ fn walk_ntfs(ctx: &mut Ctx, b: &[u8], vol_off: u64) -> Option<String> {
             }
         }
         n += cnt;
+    }
+    if let Some((major, minor, flags)) = vol_info {
+        ctx.vol_meta
+            .insert(1, ("NTFS version", format!("{major}.{minor}")));
+        ctx.vol_meta
+            .insert(2, ("$Volume flags", ntfs_vol_flags(flags)));
     }
     if remaining == 0 {
         return label;
@@ -3330,6 +4274,12 @@ fn walk_ntfs(ctx: &mut Ctx, b: &[u8], vol_off: u64) -> Option<String> {
         ctx.gap(
             reason::RECORDS_SKIPPED,
             format!("{bad} MFT records failed validation (signature or fixups) and were skipped"),
+        );
+    }
+    if gone_capped {
+        ctx.gap(
+            reason::DELETED_CAP,
+            format!("more than {MAX_DELETED} deleted MFT records; the rest are not listed"),
         );
     }
 
@@ -3363,6 +4313,7 @@ fn walk_ntfs(ctx: &mut Ctx, b: &[u8], vol_off: u64) -> Option<String> {
     for _ in 0..=ctx.max_depth {
         let mut missing: Vec<u64> = recs
             .values()
+            .chain(gone.values())
             .flat_map(|r| r.links.iter().map(|l| l.parent))
             .chain(extra.drain(..))
             .filter(|p| {
@@ -3390,15 +4341,19 @@ fn walk_ntfs(ctx: &mut Ctx, b: &[u8], vol_off: u64) -> Option<String> {
         }
     }
 
-    // One item per name (hard links included), each with its own parent path.
+    // One item per name (hard links included), each with its own parent path, plus one per
+    // alternate data stream; deleted records the same way, kept apart.
     let max_depth = ctx.max_depth;
     let mut memo: HashMap<(u64, u16), Result<(String, usize), NtFail>> = HashMap::new();
     let mut items: Vec<NtItem> = Vec::new();
-    let (mut orphans, mut deep, mut capped, mut in_meta, mut sys_meta) = (0usize, 0, 0, 0, 0);
+    let mut dead_items: Vec<NtItem> = Vec::new();
+    let (mut orphans, mut deep, mut capped, mut in_meta, mut sys_meta, mut ads_capped) =
+        (0usize, 0, 0, 0, 0, 0);
     let mut multi: Vec<(u64, Vec<String>)> = Vec::new();
     let mut in_root: HashSet<(u64, &str)> = HashSet::new();
-    for (&no, r) in &recs {
+    for (&no, r) in recs.iter().chain(gone.iter()) {
         capped += usize::from(r.capped);
+        let m = r.meta();
         let mut paths: Vec<String> = Vec::new();
         for l in &r.links {
             let res = memo
@@ -3407,7 +4362,7 @@ fn walk_ntfs(ctx: &mut Ctx, b: &[u8], vol_off: u64) -> Option<String> {
                 .clone();
             let (path, flag) = match res {
                 Ok((p, d)) if d < max_depth => {
-                    if d == 0 {
+                    if d == 0 && !r.deleted {
                         in_root.insert((no, l.name.as_str()));
                     }
                     (format!("{p}\\{}", l.name), None)
@@ -3417,14 +4372,18 @@ fn walk_ntfs(ctx: &mut Ctx, b: &[u8], vol_off: u64) -> Option<String> {
                     continue;
                 }
                 Err(NtFail::Orphan) => {
-                    orphans += 1;
+                    orphans += usize::from(!r.deleted);
                     (format!("\\<orphaned>\\{}", l.name), None)
                 }
                 Err(NtFail::Meta(meta, p)) => {
                     let rel = format!("{p}\\{}", l.name);
                     // Only the real $Extend system files, hidden and system as NTFS makes
                     // them, are left out; any other name there is listed and flagged.
-                    if meta == NTFS_EXTEND && r.hidden && r.system && extend_system_file(&rel) {
+                    if meta == NTFS_EXTEND
+                        && r.attrs & 0x06 == 0x06
+                        && !r.deleted
+                        && extend_system_file(&rel)
+                    {
                         sys_meta += 1;
                         continue;
                     }
@@ -3439,19 +4398,44 @@ fn walk_ntfs(ctx: &mut Ctx, b: &[u8], vol_off: u64) -> Option<String> {
                 continue;
             }
             paths.push(path.clone());
-            items.push(NtItem {
+            let item = NtItem {
                 path,
                 name: l.name.clone(),
-                dir: r.dir,
-                size: r.size,
-                hidden: r.hidden,
-                system: r.system,
-                mtime: r.mtime,
-                extra: flag,
-                rec: Some(no),
-            });
+                meta: m,
+                extra: flag.into_iter().collect(),
+                rec: (!r.deleted).then_some(no),
+                stream: None,
+            };
+            if r.deleted {
+                dead_items.push(item);
+            } else {
+                items.push(item);
+            }
         }
-        if paths.len() > 1 {
+        // Alternate data streams hang off the record's first listed name.
+        if let (Some(host), false) = (paths.first(), r.deleted) {
+            ads_capped += usize::from(r.streams_capped);
+            for (sname, ssize) in &r.streams {
+                let tag = if sname == "Zone.Identifier" {
+                    FLAG_ZONE_ID
+                } else {
+                    FLAG_ADS
+                };
+                items.push(NtItem {
+                    path: format!("{host}:{sname}"),
+                    name: sname.clone(),
+                    meta: FileMeta {
+                        dir: false,
+                        size: *ssize,
+                        ..m
+                    },
+                    extra: vec![tag],
+                    rec: Some(no),
+                    stream: Some(sname.clone()),
+                });
+            }
+        }
+        if paths.len() > 1 && !r.deleted {
             multi.push((no, paths));
         }
     }
@@ -3476,39 +4460,84 @@ fn walk_ntfs(ctx: &mut Ctx, b: &[u8], vol_off: u64) -> Option<String> {
             continue;
         }
         index_only += 1;
+        let dir = x.dir;
         items.push(NtItem {
             path: format!("\\{name}"),
             name,
-            dir: x.dir,
-            size: x.size,
-            hidden: x.attrs & 0x02 != 0,
-            system: x.attrs & 0x04 != 0,
-            mtime: x.mtime,
-            extra: Some(FLAG_INDEX_ONLY),
+            meta: FileMeta {
+                dir,
+                size: if dir { 0 } else { x.size },
+                attrs: x.attrs,
+                created: filetime_unix(x.ctime),
+                modified: filetime_unix(x.mtime),
+                accessed: filetime_unix(x.atime),
+                access_date_only: false,
+                deleted: false,
+                ntfs: true,
+            },
+            extra: vec![FLAG_INDEX_ONLY],
             rec: (x.rec >= NTFS_FIRST_USER && x.rec < records).then_some(x.rec),
+            stream: None,
         });
     }
 
-    // Shallow first, so deep trees cannot use up the entry limit before root-level names.
-    items.sort_by_cached_key(|it| (it.path.matches('\\').count(), it.path.to_lowercase()));
+    // Streams on the root directory itself (`\:name`): record 5 is otherwise never listed.
+    if let Some(r) = &root_rec {
+        ads_capped += usize::from(r.streams_capped);
+        for (n, d) in &r.streams {
+            let name = clean_name(n);
+            items.push(NtItem {
+                path: format!("\\:{name}"),
+                meta: FileMeta {
+                    dir: false,
+                    size: d.size,
+                    attrs: r.si_attrs.unwrap_or(r.fn_attrs),
+                    created: r.si_ctime.and_then(filetime_unix),
+                    modified: r.si_mtime.and_then(filetime_unix),
+                    accessed: r.si_atime.and_then(filetime_unix),
+                    access_date_only: false,
+                    deleted: false,
+                    ntfs: true,
+                },
+                extra: vec![if name == "Zone.Identifier" {
+                    FLAG_ZONE_ID
+                } else {
+                    FLAG_ADS
+                }],
+                rec: Some(NTFS_ROOT),
+                stream: Some(name.clone()),
+                name,
+            });
+        }
+    }
+
+    // Shallow first, so deep trees cannot use up the entry limit before root-level names;
+    // deleted records after every live one, under their own cap.
+    let key = |it: &NtItem| (it.path.matches('\\').count(), it.path.to_lowercase());
+    items.sort_by_cached_key(key);
+    dead_items.sort_by_cached_key(key);
     for it in items {
         if ctx.stop() {
             break;
         }
         let depth = it.path.matches('\\').count();
-        let mut flags = flags_for(&it.name, it.dir, it.hidden, it.system, depth == 1);
-        flags.extend(it.extra);
-        let e = Entry {
-            volume: ctx.vol,
-            path: it.path,
-            dir: it.dir,
-            size: it.size,
-            hidden: it.hidden,
-            system: it.system,
-            modified: filetime(it.mtime),
-            flags,
-        };
-        ctx.push_file(e, it.rec.map(|rec| FileData::Mft { vol: &vol, rec }));
+        let mut e = entry_at(ctx, it.path, &it.name, depth, &it.meta);
+        e.flags.extend(it.extra);
+        let data = it.rec.map(|rec| FileData::Mft {
+            vol: &vol,
+            rec,
+            stream: it.stream.as_deref(),
+        });
+        ctx.push_file(e, data);
+    }
+    for it in dead_items {
+        if ctx.disk.dead() {
+            break;
+        }
+        let depth = it.path.matches('\\').count();
+        let mut e = entry_at(ctx, it.path, &it.name, depth, &it.meta);
+        e.flags.extend(it.extra);
+        ctx.push_deleted(e);
     }
     multi.sort_unstable_by_key(|(no, _)| *no);
     for (no, paths) in multi.iter().take(16) {
@@ -3531,6 +4560,14 @@ fn walk_ntfs(ctx: &mut Ctx, b: &[u8], vol_off: u64) -> Option<String> {
             reason::RECORDS_SKIPPED,
             format!(
                 "{capped} MFT records have more than {MAX_LINKS} names; the rest are not listed"
+            ),
+        );
+    }
+    if ads_capped > 0 {
+        ctx.gap(
+            reason::ADS_CAP,
+            format!(
+                "{ads_capped} MFT records have more than {MAX_STREAMS} alternate data streams; the rest are not listed"
             ),
         );
     }
@@ -3603,7 +4640,7 @@ fn extract_file(ctx: &mut Ctx, entry: &Entry, d: FileData<'_>) {
     };
     match d {
         FileData::Clusters(span) => extract_clusters(ctx, entry, span, cap),
-        FileData::Mft { vol, rec } => extract_mft(ctx, entry, vol, rec, cap),
+        FileData::Mft { vol, rec, stream } => extract_mft(ctx, entry, vol, rec, stream, cap),
     }
 }
 
@@ -3815,12 +4852,19 @@ fn extract_clusters(ctx: &mut Ctx, entry: &Entry, span: Span<'_>, cap: Cap) {
     out.finish(ctx);
 }
 
-fn extract_mft(ctx: &mut Ctx, entry: &Entry, vol: &NtfsVol, rec: u64, cap: Cap) {
+fn extract_mft(
+    ctx: &mut Ctx,
+    entry: &Entry,
+    vol: &NtfsVol,
+    rec: u64,
+    stream: Option<&str>,
+    cap: Cap,
+) {
     let raw = match rec.checked_mul(vol.rs) {
         Some(o) => read_virtual(&mut ctx.disk, &vol.exts, o, vol.rs),
         None => Err("record offset overflows".into()),
     };
-    let m = match raw.map(|mut r| parse_mft_record(&mut r)) {
+    let mut m = match raw.map(|mut r| parse_mft_record(&mut r)) {
         Ok(Ok(m)) => m,
         Ok(Err(_)) => {
             ctx.gap(
@@ -3837,9 +4881,41 @@ fn extract_mft(ctx: &mut Ctx, entry: &Entry, vol: &NtfsVol, rec: u64, cap: Cap) 
             return;
         }
     };
+    let data = match stream {
+        None => m.data_size.map(|size| DataAttr {
+            size,
+            init: m.data_init,
+            flags: m.data_flags,
+            res: m.data_res.take(),
+            runs: m.data_runs.take(),
+        }),
+        Some(name) => {
+            let i = m.streams.iter().position(|(n, _)| clean_name(n) == name);
+            i.map(|i| m.streams.swap_remove(i).1)
+        }
+    };
+    let Some(d) = data else {
+        if m.attr_list {
+            ctx.gap(
+                reason::EXTRACT_SKIPPED,
+                format!(
+                    "{}: data is in an extension record; not extracted",
+                    entry.path
+                ),
+            );
+        } else if stream.is_some() {
+            ctx.gap(
+                reason::EXTRACT_SKIPPED,
+                format!("{}: stream not found on a second read", entry.path),
+            );
+        } else {
+            FileOut::new(entry, 0).finish(ctx); // no unnamed $DATA: an empty stream
+        }
+        return;
+    };
     // Only plain data is streamed: any compression bit (0x00FF), encryption (0x4000), or any
     // flag this reader doesn't know (sparse 0x8000 is handled) fails closed.
-    if m.data_flags & !0x8000 != 0 {
+    if d.flags & !0x8000 != 0 {
         ctx.gap(
             reason::EXTRACT_SKIPPED,
             format!(
@@ -3849,36 +4925,22 @@ fn extract_mft(ctx: &mut Ctx, entry: &Entry, vol: &NtfsVol, rec: u64, cap: Cap) 
         );
         return;
     }
-    let Some(len) = m.data_size else {
-        if m.attr_list {
-            ctx.gap(
-                reason::EXTRACT_SKIPPED,
-                format!(
-                    "{}: data is in an extension record; not extracted",
-                    entry.path
-                ),
-            );
-        } else {
-            FileOut::new(entry, 0).finish(ctx); // no unnamed $DATA: an empty stream
-        }
-        return;
-    };
-    let target = cut(ctx, entry, len, cap);
+    let target = cut(ctx, entry, d.size, cap);
     let mut out = FileOut::new(entry, target);
-    if let Some(res) = &m.data_res {
+    if let Some(res) = &d.res {
         out.feed(ctx, res);
-    } else if let Some(rl) = m.data_runs.as_deref() {
+    } else if let Some(rl) = d.runs.as_deref() {
         match decode_runs(rl) {
             Ok(runs) => {
                 let (exts, _) = runs_to_extents(&runs, vol.cluster, vol.vol_off);
-                let init = m.data_init.min(len);
+                let init = d.init.min(d.size);
                 let mut pos = 0u64;
                 while pos < target {
                     let take = (target - pos).min(EXTRACT_CHUNK as u64);
                     let real = take.min(init.saturating_sub(pos));
                     if real > 0 {
                         match read_virtual(&mut ctx.disk, &exts, pos, real) {
-                            Ok(d) => out.feed(ctx, &d),
+                            Ok(b) => out.feed(ctx, &b),
                             Err(e) => {
                                 ctx.gap_read(format!("{}: {e}", entry.path));
                                 break;
@@ -3993,13 +5055,52 @@ mod tests {
             .collect()
     }
 
+    /// Live entries (deleted ones are in `gone`).
     fn ents(f: &[Found]) -> Vec<&Entry> {
         f.iter()
             .filter_map(|x| match x {
-                Found::Entry(e) => Some(e),
+                Found::Entry(e) if !e.deleted => Some(e),
                 _ => None,
             })
             .collect()
+    }
+
+    fn gone(f: &[Found]) -> Vec<&Entry> {
+        f.iter()
+            .filter_map(|x| match x {
+                Found::Entry(e) if e.deleted => Some(e),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn gaps(f: &[Found]) -> Vec<&Gap> {
+        f.iter()
+            .filter_map(|x| match x {
+                Found::Gap(g) => Some(g),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn meta<'a>(v: &'a Volume, key: &str) -> &'a str {
+        v.meta
+            .iter()
+            .find(|(k, _)| *k == key)
+            .map(|(_, val)| val.as_str())
+            .unwrap_or_else(|| panic!("{key} missing in {:#?}", v.meta))
+    }
+
+    fn filetime(ft: u64) -> Option<String> {
+        filetime_unix(ft).and_then(fmt_unix)
+    }
+
+    fn fat_datetime(date: u16, time: u16) -> Option<String> {
+        fat_unix(date, time).and_then(fmt_unix)
+    }
+
+    fn exfat_datetime(ts: u32) -> Option<String> {
+        exfat_unix(ts).and_then(fmt_unix)
     }
 
     fn notes(f: &[Found]) -> Vec<&str> {
@@ -5042,10 +6143,33 @@ mod tests {
             max_entries: 300,
             max_depth: 8,
             max_read_bytes: 8 << 20,
+            ..Limits::default()
         };
         type Case = (Vec<u8>, Vec<(usize, usize)>); // image, regions to mutate
         let cases: Vec<Case> = vec![
             (fat12_image(), vec![(0, 23 * 512)]),
+            (
+                two_part_image(),
+                vec![(0, 512), (2048 * 512, 23 * 512), (3072 * 512, 1024)],
+            ),
+            (
+                {
+                    let mut img = ntfs_image();
+                    let rec = nt_record(
+                        1,
+                        1,
+                        &[
+                            nt_si(0x20, FT),
+                            nt_fn(30, 1, "doc.txt", 3),
+                            nt_attr_res_named(0x80, "evil.exe", b"MZ"),
+                            nt_attr_nonres_named(0x80, "big", &NT_INV_RUNS, 3000),
+                        ],
+                    );
+                    put(&mut img, nt_rec_off(31), &rec);
+                    img
+                },
+                vec![(0, 512), (nt_rec_off(30), 8 * 1024)],
+            ),
             (
                 fat_band_image(4086),
                 vec![(0, 512), (512, 64), (65 * 512, 2 * 512)],
@@ -6152,5 +7276,519 @@ mod tests {
         assert!(incs(&f).contains(&reason::READ_BUDGET), "{f:#?}");
         assert_eq!(got["\\README.TXT"].data, pattern(42, 1));
         assert_eq!(got["\\photo.jpg.lnk"].data, pattern(900, 2)[..512]);
+    }
+
+    // ---- hidden partitions, gaps, metadata, ADS, deleted entries, odd times ----------------
+
+    #[test]
+    fn hidden_mbr_partition_types() {
+        let mut img = fat32_mbr_image(512);
+        put32(&mut img, 440, 0x1A2B_3C4D);
+        let f = run(img.clone());
+        let v = vols(&f)[0];
+        assert!(!v.hidden);
+        assert!(!v.meta.iter().any(|(k, _)| *k == "Hidden"));
+        assert_eq!(meta(v, "Disk signature"), "1A2B3C4D");
+        assert_eq!(meta(v, "Boot indicator"), "0x80 (active)");
+        assert_eq!(meta(v, "Partition type"), "0x0C FAT32 LBA");
+        assert!(
+            ents(&f)
+                .iter()
+                .all(|e| !e.flags.contains(&FLAG_HIDDEN_PARTITION))
+        );
+        for (ty, why) in [
+            (0x1C, "hidden/OEM partition type 0x1C"),
+            (0x83, "0x83 Linux gets no drive letter"),
+        ] {
+            img[450] = ty;
+            let f = run(img.clone());
+            let v = vols(&f)[0];
+            assert!(v.hidden, "{ty:#x}");
+            assert!(meta(v, "Hidden").contains(why), "{}", meta(v, "Hidden"));
+            assert_eq!(v.fs, "FAT32"); // still listed
+            assert_eq!(ents(&f).len(), 19);
+            assert!(
+                ents(&f)
+                    .iter()
+                    .all(|e| e.flags.contains(&FLAG_HIDDEN_PARTITION))
+            );
+        }
+    }
+
+    /// Recomputes the GPT entry-array and header CRCs of gpt_image().
+    fn gpt_fix(img: &mut [u8]) {
+        let crc = crc32(&img[1024..1024 + 128 * 128]);
+        put32(img, 512 + 88, crc);
+        put32(img, 512 + 16, 0);
+        let h = crc32(&img[512..512 + 92]);
+        put32(img, 512 + 16, h);
+    }
+
+    #[test]
+    fn gpt_attributes_and_types_hide() {
+        let f = run(gpt_image());
+        let v = vols(&f)[0];
+        assert!(!v.hidden);
+        assert_eq!(meta(v, "Disk GUID"), "22222222-2222-2222-2222-222222222222");
+        assert_eq!(
+            meta(v, "Partition GUID"),
+            "11111111-1111-1111-1111-111111111111"
+        );
+        assert_eq!(meta(v, "Partition type GUID"), BASIC_DATA_GUID);
+        assert_eq!(meta(v, "Partition type"), "Microsoft basic data");
+        assert_eq!(meta(v, "Partition name"), "\"USB DATA\"");
+        assert_eq!(meta(v, "Attributes"), "0x0000000000000000");
+        let mut img = gpt_image();
+        put64(&mut img, 1024 + 48, (1 << 62) | (1 << 63));
+        gpt_fix(&mut img);
+        let f = run(img);
+        let v = vols(&f)[0];
+        assert!(v.hidden);
+        assert_eq!(
+            meta(v, "Attributes"),
+            "0xC000000000000000 (hidden, no drive letter)"
+        );
+        assert_eq!(meta(v, "Hidden"), "attributes: hidden, no drive letter");
+        assert!(notes(&f).is_empty(), "the CRCs were fixed: {:?}", notes(&f));
+        assert!(
+            ents(&f)
+                .iter()
+                .all(|e| e.flags.contains(&FLAG_HIDDEN_PARTITION))
+        );
+        // EFI System partitions get no drive letter either.
+        let mut img = gpt_image();
+        put(
+            &mut img,
+            1024,
+            &[
+                0x28, 0x73, 0x2A, 0xC1, 0x1F, 0xF8, 0xD2, 0x11, 0xBA, 0x4B, 0x00, 0xA0, 0xC9, 0x3E,
+                0xC9, 0x3B,
+            ],
+        );
+        gpt_fix(&mut img);
+        let f = run(img);
+        let v = vols(&f)[0];
+        assert!(v.hidden);
+        assert_eq!(
+            meta(v, "Hidden"),
+            "type EFI System gets no drive letter in Windows"
+        );
+    }
+
+    /// Two FAT12 partitions with 2 MiB of unallocated space between them (holding data) and
+    /// 1 MiB of empty space after the second.
+    fn two_part_image() -> Vec<u8> {
+        let mut img = vec![0u8; 10240 * 512];
+        for (i, start) in [2048u32, 7168].into_iter().enumerate() {
+            let e = 446 + 16 * i;
+            img[e + 4] = 0x01;
+            put32(&mut img, e + 8, start);
+            put32(&mut img, e + 12, 1024);
+            put(&mut img, start as usize * 512, &fat12_image());
+        }
+        sig(&mut img, 0);
+        put(&mut img, (3072 + 10) * 512, b"MZ hidden payload");
+        img
+    }
+
+    #[test]
+    fn gaps_between_and_after_partitions() {
+        let f = run(two_part_image());
+        assert_eq!(vols(&f).len(), 2);
+        let g = gaps(&f);
+        assert_eq!(g.len(), 2, "{g:#?}");
+        assert_eq!(
+            (g[0].start_lba, g[0].sectors, g[0].kind, g[0].nonzero),
+            (3072, 4096, "unallocated", true)
+        );
+        assert_eq!(
+            (g[1].start_lba, g[1].sectors, g[1].kind, g[1].nonzero),
+            (8192, 2048, "after-last-partition", false)
+        );
+        assert!(g.iter().all(|g| g.sampled_bytes >= 2 * 64 * 1024));
+        assert!(has_note(
+            &f,
+            "data in unallocated space: 4096 sectors at LBA 3072"
+        ));
+        // Gaps come before the volumes in the stream.
+        let first_gap = f.iter().position(|x| matches!(x, Found::Gap(_))).unwrap();
+        let first_vol = f
+            .iter()
+            .position(|x| matches!(x, Found::Volume(_)))
+            .unwrap();
+        assert!(first_gap < first_vol);
+        assert!(incs(&f).is_empty());
+        // A GPT whose usable range stops early leaves "outside-gpt-usable" space.
+        let mut img = gpt_image();
+        img.resize((1200 + 4096) * 512, 0);
+        put64(&mut img, 512 + 48, 1200 - 34); // last usable stays where it was
+        put64(&mut img, 512 + 32, 1200 + 4096 - 1);
+        gpt_fix(&mut img);
+        put(&mut img, 1170 * 512, b"secret"); // in the gap's first 64 KiB
+        let f = run(img);
+        let g = gaps(&f);
+        assert!(
+            g.iter()
+                .any(|g| g.kind == "outside-gpt-usable" && g.nonzero),
+            "{g:#?}"
+        );
+    }
+
+    #[test]
+    fn volume_slack() {
+        let mut img = fat12_image();
+        img.resize((1024 + 100) * 512, 0);
+        put(&mut img, 1030 * 512, b"slack data");
+        let f = run(img);
+        let v = vols(&f)[0];
+        assert_eq!(v.sectors, 1124);
+        assert_eq!(
+            meta(v, "File system size"),
+            "1024 sectors; the partition has 1124 (100 sectors of slack)"
+        );
+        let g = gaps(&f);
+        assert_eq!(g.len(), 1);
+        assert_eq!(
+            (
+                g[0].start_lba,
+                g[0].sectors,
+                g[0].kind,
+                g[0].nonzero,
+                g[0].sampled_bytes
+            ),
+            (1024, 100, "volume-slack", true, 100 * 512)
+        );
+        assert!(has_note(&f, "data in volume-slack space"));
+        // No slack, no gap.
+        let f = run(ntfs_image());
+        assert!(gaps(&f).is_empty());
+        assert_eq!(
+            meta(vols(&f)[0], "File system size"),
+            "256 sectors, the size of the partition"
+        );
+    }
+
+    #[test]
+    fn fat16_boot_sector_label_serial_and_metadata() {
+        let mut img = fat_band_image(4100);
+        img[38] = 0x29;
+        put32(&mut img, 39, 0x1234_ABCD);
+        put(&mut img, 43, b"BOOTLABEL  ");
+        put(&mut img, 54, b"FAT16   ");
+        put(
+            &mut img,
+            33 * 512 + 2 * 32,
+            &dirent(*b"ROOTLABEL  ", 0x08, 0, 0),
+        );
+        let f = run(img);
+        let v = vols(&f)[0];
+        assert_eq!(v.fs, "FAT16");
+        assert_eq!(v.label.as_deref(), Some("ROOTLABEL")); // the root label wins
+        let want = [
+            ("OEM name", "\"MSDOS5.0\""),
+            ("Volume serial", "1234-ABCD"),
+            ("BPB label", "\"BOOTLABEL\""),
+            ("Root label", "\"ROOTLABEL\""),
+            ("Bytes per sector", "512"),
+            ("Cluster size", "512 bytes"),
+            ("Reserved sectors", "1"),
+            ("FATs", "2"),
+            ("FAT size", "16 sectors"),
+            ("Total clusters", "4100"),
+            ("Media byte", "0xF8"),
+            (
+                "File system size",
+                "4165 sectors, the size of the partition",
+            ),
+        ];
+        for (k, val) in want {
+            assert_eq!(meta(v, k), val, "{k}");
+        }
+        // Without the root label, the BPB label names the volume.
+        let mut img = fat12_image();
+        put32(&mut img, 39, 0xCAFE_F00D);
+        put(&mut img, 7 * 512, &[0xE5]); // delete the root label entry
+        let f = run(img);
+        let v = vols(&f)[0];
+        assert_eq!(v.label.as_deref(), Some("BPBLABEL"));
+        assert_eq!(meta(v, "Volume serial"), "CAFE-F00D");
+        assert_eq!(meta(v, "Root label"), "none");
+    }
+
+    #[test]
+    fn fat32_exfat_ntfs_metadata() {
+        let mut img = fat32_mbr_image(512);
+        let fsinfo = FAT32_PART + 512;
+        put32(&mut img, fsinfo, 0x4161_5252);
+        put32(&mut img, fsinfo + 484, 0x6141_7272);
+        put32(&mut img, fsinfo + 488, 1234);
+        let f = run(img);
+        let v = vols(&f)[0];
+        assert_eq!(meta(v, "OEM name"), "\"MSWIN4.1\"");
+        assert_eq!(meta(v, "BPB label"), "none"); // "NO NAME"
+        assert_eq!(meta(v, "Root label"), "\"USBSTICK\"");
+        assert_eq!(meta(v, "Reserved sectors"), "32");
+        assert_eq!(meta(v, "FAT size"), "64 sectors");
+        assert_eq!(meta(v, "Total clusters"), "8032");
+        assert_eq!(meta(v, "FSInfo free clusters"), "1234 (claimed)");
+        let f = run(fat32_mbr_image(512));
+        assert_eq!(
+            meta(vols(&f)[0], "FSInfo free clusters"),
+            "no valid FSInfo sector"
+        );
+
+        let f = run(exfat_image());
+        let v = vols(&f)[0];
+        for (k, val) in [
+            ("Volume serial", "1234-5678"),
+            ("Revision", "1.00"),
+            ("Cluster size", "512 bytes"),
+            ("Cluster count", "64"),
+            ("Percent in use", "0%"),
+            ("Volume flags", "0x0000"),
+            ("File system size", "96 sectors, the size of the partition"),
+        ] {
+            assert_eq!(meta(v, k), val, "{k}");
+        }
+
+        let mut img = ntfs_image();
+        put64(&mut img, 72, 0x0123_4567_89AB_CDEF);
+        let mut vi = vec![0u8; 12];
+        vi[8] = 3;
+        vi[9] = 1;
+        put16(&mut vi, 10, 0x0001);
+        let rec3 = nt_record(
+            3,
+            1,
+            &[
+                nt_si(6, FT),
+                nt_fn(5, 5, "$Volume", 3),
+                nt_attr_res(0x60, &utf16le("NTVOL")),
+                nt_attr_res(0x70, &vi),
+            ],
+        );
+        put(&mut img, nt_rec_off(3), &rec3);
+        let f = run(img);
+        let v = vols(&f)[0];
+        let keys: Vec<&str> = v.meta.iter().map(|(k, _)| *k).collect();
+        assert_eq!(
+            keys,
+            [
+                "Volume serial",
+                "NTFS version",
+                "$Volume flags",
+                "Cluster size",
+                "MFT record size",
+                "MFT LCN",
+                "MFTMirr LCN",
+                "Total sectors",
+                "File system size"
+            ]
+        );
+        for (k, val) in [
+            ("Volume serial", "0123456789ABCDEF"),
+            ("NTFS version", "3.1"),
+            ("$Volume flags", "0x0001 (dirty)"),
+            ("Cluster size", "512 bytes"),
+            ("MFT record size", "1024 bytes"),
+            ("MFT LCN", "16"),
+            ("MFTMirr LCN", "8"),
+            ("Total sectors", "255 (+1 for the backup boot sector)"),
+        ] {
+            assert_eq!(meta(v, k), val, "{k}");
+        }
+    }
+
+    #[test]
+    fn file_times_and_attribute_letters() {
+        let mut img = fat12_image();
+        // AUTORUN.INF (root entry 5): created 2023-01-02 03:04, last access 2024-05-18.
+        let e = 7 * 512 + 5 * 32;
+        assert_eq!(&img[e..e + 11], b"AUTORUN INF");
+        put16(&mut img, e + 14, (3 << 11) | (4 << 5));
+        put16(&mut img, e + 16, (43 << 9) | (1 << 5) | 2);
+        put16(&mut img, e + 18, (44 << 9) | (5 << 5) | 18);
+        let f = run(img);
+        let a = find(&f, "\\AUTORUN.INF");
+        assert_eq!(a.created.as_deref(), Some("2023-01-02 03:04"));
+        assert_eq!(a.accessed.as_deref(), Some("2024-05-18"));
+        assert_eq!(a.attrs, "HA");
+        assert_eq!(find(&f, "\\HID").attrs, "HSD");
+        assert_eq!(find(&f, "\\SUB").attrs, "D");
+        assert_eq!(find(&f, "\\SUB\\RUN.BAT").created, None);
+
+        let f = run(ntfs_image());
+        let doc = find(&f, "\\folder\\doc.txt");
+        assert_eq!(doc.attrs, "A");
+        assert_eq!(doc.created.as_deref(), Some("2024-01-02 03:04"));
+        assert_eq!(doc.accessed.as_deref(), Some("2024-01-02 03:04"));
+        assert_eq!(find(&f, "\\desktop.ini").attrs, "HS");
+        assert_eq!(find(&f, "\\folder").attrs, "D");
+
+        let f = run(exfat_image());
+        let h = find(&f, "\\hello.txt");
+        assert_eq!(h.created.as_deref(), Some("2023-12-25 08:30"));
+        assert_eq!(h.accessed, None);
+        assert_eq!(h.attrs, "A");
+        assert_eq!(attr_letters(0x7FFF, false), "RHSADCETOPL");
+    }
+
+    #[test]
+    fn ntfs_alternate_data_streams() {
+        let mut img = ntfs_image();
+        let zone = b"[ZoneTransfer]\r\nZoneId=3\r\n";
+        let rec = nt_record(
+            1,
+            1,
+            &[
+                nt_si(0x20, FT),
+                nt_fn(30, 1, "doc.txt", 3),
+                nt_attr_res(0x80, b"hello"),
+                nt_attr_res_named(0x80, "evil.exe", b"MZ\x90\x00payload"),
+                nt_attr_res_named(0x80, "Zone.Identifier", zone),
+            ],
+        );
+        put(&mut img, nt_rec_off(31), &rec);
+        // A stream on the root directory itself.
+        let root = nt_record(
+            5,
+            3,
+            &[
+                nt_si(6, FT),
+                nt_fn(5, 5, ".", 3),
+                nt_attr_res_named(0x80, "hidden.exe", b"MZroot"),
+            ],
+        );
+        put(&mut img, nt_rec_off(5), &root);
+        // A record with 17 streams: 16 are listed.
+        let mut attrs = vec![nt_si(0x20, FT), nt_fn(30, 1, "many.txt", 3)];
+        attrs.extend((0..17).map(|i| nt_attr_res_named(0x80, &format!("s{i:02}"), &[i as u8])));
+        put(&mut img, nt_rec_off(38), &nt_record(1, 1, &attrs));
+        let f = run(img.clone());
+        let evil = find(&f, "\\folder\\doc.txt:evil.exe");
+        assert_eq!(evil.flags, ["executable", "ads"]);
+        assert_eq!(evil.size, 11);
+        assert!(!evil.dir);
+        let z = find(&f, "\\folder\\doc.txt:Zone.Identifier");
+        assert_eq!(z.flags, ["zone-id"]);
+        assert_eq!(z.size, zone.len() as u64);
+        assert_eq!(find(&f, "\\folder\\doc.txt").size, 5);
+        let r = find(&f, "\\:hidden.exe");
+        assert_eq!(r.flags, ["executable", "ads"]);
+        assert_eq!(r.size, 6);
+        let many = ents(&f)
+            .iter()
+            .filter(|e| e.path.starts_with("\\folder\\many.txt:"))
+            .count();
+        assert_eq!(many, 16);
+        assert!(incs(&f).contains(&reason::ADS_CAP));
+        // Streams are extracted like files.
+        let (_, got) = extract_with(
+            &mut Mem::new(img, 512),
+            Limits::default(),
+            ExtractLimits::default(),
+            &|e| e.path.starts_with("\\folder\\doc.txt") || e.path == "\\:hidden.exe",
+        );
+        assert_eq!(got["\\:hidden.exe"].data, b"MZroot");
+        assert_eq!(got["\\folder\\doc.txt"].data, b"hello");
+        assert_eq!(got["\\folder\\doc.txt:evil.exe"].data, b"MZ\x90\x00payload");
+        assert_eq!(got["\\folder\\doc.txt:Zone.Identifier"].data, zone);
+    }
+
+    #[test]
+    fn deleted_entries_listed_never_extracted() {
+        let mut img = fat12_image();
+        // A deleted file with a long name, after the HID entry (root entry 8).
+        let mut del = [
+            lfn("Secret Payload.exe", b"SECRET~1EXE"),
+            dirent(*b"SECRET~1EXE", 0x20, 5, 321),
+        ]
+        .concat();
+        for k in 0..del.len() / 32 {
+            del[k * 32] = 0xE5;
+        }
+        put(&mut img, 7 * 512 + 8 * 32, &del);
+        let f = run(img.clone());
+        let g = gone(&f);
+        let paths: Vec<&str> = g.iter().map(|e| e.path.as_str()).collect();
+        assert_eq!(paths, ["\\?ELETED.EXE", "\\Secret Payload.exe"]);
+        for e in &g {
+            assert!(e.deleted);
+            assert_eq!(e.flags, ["executable", "deleted"]);
+        }
+        assert_eq!(g[1].size, 321);
+        assert_eq!(ents(&f).len(), 7, "live entries unchanged");
+        let f = run(exfat_image());
+        let g = gone(&f);
+        assert_eq!(g.len(), 1);
+        assert_eq!(g[0].path, "\\dir\\gone.exe");
+        assert_eq!(g[0].flags, ["executable", "deleted"]);
+        let f = run(ntfs_image());
+        let g = gone(&f);
+        assert_eq!(g.len(), 1);
+        assert_eq!(g[0].path, "\\deleted.exe");
+        assert_eq!(g[0].flags, ["executable", "deleted"]);
+        // extract() never streams them.
+        for img in [img, exfat_image(), ntfs_image()] {
+            let (_, got) = extract_with(
+                &mut Mem::new(img, 512),
+                Limits::default(),
+                ExtractLimits::default(),
+                &|_| true,
+            );
+            assert!(
+                !got.keys().any(|k| k.contains("ELETED")
+                    || k.contains("Secret")
+                    || k.contains("gone")
+                    || k.contains("deleted")),
+                "{:?}",
+                got.keys()
+            );
+        }
+    }
+
+    #[test]
+    fn odd_times_are_flagged() {
+        let now_2020 = unix_time(2020, 1, 1, 0, 0, 0);
+        let now_2030 = unix_time(2030, 1, 1, 0, 0, 0);
+        let lim = |now| Limits {
+            now_unix: now,
+            ..Limits::default()
+        };
+        // FAT entries dated 2024: in the future for a clock at 2020, fine at 2030.
+        let f = run_with(&mut Mem::new(fat12_image(), 512), lim(now_2020));
+        let long = find(&f, "\\Long File Name.txt");
+        assert_eq!(long.flags, ["odd-time"]);
+        let f = run_with(&mut Mem::new(fat12_image(), 512), lim(now_2030));
+        assert!(!ents(&f).iter().any(|e| e.flags.contains(&FLAG_ODD_TIME)));
+        // NTFS: created two days after modified; and times before 1980.
+        let mut img = ntfs_image();
+        let mut si = vec![0u8; 72];
+        put64(&mut si, 0, FT + 2 * 86_400 * 10_000_000); // created
+        put64(&mut si, 8, FT); // modified
+        put32(&mut si, 32, 0x20);
+        let stomped = nt_record(
+            1,
+            1,
+            &[nt_attr_res(0x10, &si), nt_fn(30, 1, "stomped.dll", 1)],
+        );
+        put(&mut img, nt_rec_off(38), &stomped);
+        let old = nt_record(1, 1, &[nt_si(0x20, 1), nt_fn(30, 1, "old.txt", 1)]);
+        put(&mut img, nt_rec_off(39), &old);
+        let f = run(img);
+        assert_eq!(
+            find(&f, "\\folder\\stomped.dll").flags,
+            ["executable", "odd-time"]
+        );
+        assert_eq!(find(&f, "\\folder\\old.txt").flags, ["odd-time"]);
+        assert_eq!(
+            find(&f, "\\folder\\old.txt").created.as_deref(),
+            Some("1601-01-01 00:00")
+        );
+        assert!(find(&f, "\\folder\\doc.txt").flags.is_empty());
+        assert!(odd_time(Some(0), None, None, true));
+        assert!(!odd_time(Some(0), None, None, false));
+        assert_eq!(days_from_civil(2000, 2, 29), 11_016);
+        assert_eq!(unix_time(2024, 1, 2, 3, 4, 0), Some(1_704_164_640));
     }
 }

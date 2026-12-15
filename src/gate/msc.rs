@@ -591,27 +591,62 @@ pub fn scan(m: Msc, out: &Out, stop: &AtomicBool, defender: bool) {
             max_entries: 5_000,
             max_depth: 16,
             max_read_bytes: 64 << 20,
+            // Times more than a day in the future are flagged as forged.
+            now_unix: std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .ok()
+                .map(|d| d.as_secs() as i64),
         };
         // Whether the listing was cut short, from facts this side can count, not only from the
         // parser's note text.
         let mut entries = 0usize;
         let mut cut_short: Option<String> = None;
         let mut emit = |f: Found| match f {
-            Found::Volume(v) => out.fields(
-                "VOL",
+            Found::Volume(v) => {
+                out.fields(
+                    "VOL",
+                    &[
+                        lun.to_string(),
+                        v.index.to_string(),
+                        v.scheme.to_string(),
+                        v.part_type.clone(),
+                        v.fs.to_string(),
+                        v.start_lba.to_string(),
+                        v.sectors.to_string(),
+                        v.label.clone().unwrap_or_default(),
+                        v.hidden.to_string(),
+                        v.part_name.clone().unwrap_or_default(),
+                    ],
+                );
+                // What the partition table and the file system say about it, in order.
+                for (k, val) in v.meta.iter().take(64) {
+                    out.fields(
+                        "VMETA",
+                        &[
+                            lun.to_string(),
+                            v.index.to_string(),
+                            k.to_string(),
+                            val.clone(),
+                        ],
+                    );
+                }
+            }
+            Found::Gap(g) => out.fields(
+                "GAP",
                 &[
                     lun.to_string(),
-                    v.index.to_string(),
-                    v.scheme.to_string(),
-                    v.part_type.clone(),
-                    v.fs.to_string(),
-                    v.start_lba.to_string(),
-                    v.sectors.to_string(),
-                    v.label.clone().unwrap_or_default(),
+                    g.start_lba.to_string(),
+                    g.sectors.to_string(),
+                    g.kind.to_string(),
+                    g.nonzero.to_string(),
+                    g.sampled_bytes.to_string(),
                 ],
             ),
             Found::Entry(e) => {
-                entries += 1;
+                // Deleted entries have their own cap; only live ones count toward the limit.
+                if !e.deleted {
+                    entries += 1;
+                }
                 out.fields(
                     "FILE",
                     &[
@@ -624,6 +659,10 @@ pub fn scan(m: Msc, out: &Out, stop: &AtomicBool, defender: bool) {
                         e.system.to_string(),
                         e.modified.clone().unwrap_or_default(),
                         e.flags.join(","),
+                        e.created.clone().unwrap_or_default(),
+                        e.accessed.clone().unwrap_or_default(),
+                        e.attrs.clone(),
+                        e.deleted.to_string(),
                     ],
                 )
             }

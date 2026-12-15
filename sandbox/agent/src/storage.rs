@@ -8,11 +8,18 @@
 use crate::diskfs::{self, Blocks, Found, Limits};
 
 /// The same bounds as the app's capture-driver reader.
-pub const LIMITS: Limits = Limits {
-    max_entries: 5_000,
-    max_depth: 16,
-    max_read_bytes: 64 << 20,
-};
+pub fn limits() -> Limits {
+    Limits {
+        max_entries: 5_000,
+        max_depth: 16,
+        max_read_bytes: 64 << 20,
+        // The VM's clock: times more than a day past it are flagged as forged.
+        now_unix: std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .ok()
+            .map(|d| d.as_secs() as i64),
+    }
+}
 
 /// A block device that counts what it read and what failed.
 pub trait Counted: Blocks {
@@ -57,25 +64,54 @@ pub fn disk_fields(
 /// listing was cut short (the parser's first `Found::Incomplete` reason, else facts counted
 /// here), then STATUS.
 pub fn run_scan<D: Counted>(dev: &mut D, lun: u8, emit: &mut dyn FnMut(&str, Vec<String>)) {
+    let lim = limits();
     let mut entries = 0usize;
     let mut cut_short: Option<String> = None;
     {
         let mut on_found = |f: Found| match f {
-            Found::Volume(v) => emit(
-                "VOL",
+            Found::Volume(v) => {
+                emit(
+                    "VOL",
+                    vec![
+                        lun.to_string(),
+                        v.index.to_string(),
+                        v.scheme.to_string(),
+                        v.part_type.clone(),
+                        v.fs.to_string(),
+                        v.start_lba.to_string(),
+                        v.sectors.to_string(),
+                        v.label.clone().unwrap_or_default(),
+                        v.hidden.to_string(),
+                        v.part_name.clone().unwrap_or_default(),
+                    ],
+                );
+                for (k, val) in v.meta.iter().take(64) {
+                    emit(
+                        "VMETA",
+                        vec![
+                            lun.to_string(),
+                            v.index.to_string(),
+                            k.to_string(),
+                            val.clone(),
+                        ],
+                    );
+                }
+            }
+            Found::Gap(g) => emit(
+                "GAP",
                 vec![
                     lun.to_string(),
-                    v.index.to_string(),
-                    v.scheme.to_string(),
-                    v.part_type.clone(),
-                    v.fs.to_string(),
-                    v.start_lba.to_string(),
-                    v.sectors.to_string(),
-                    v.label.clone().unwrap_or_default(),
+                    g.start_lba.to_string(),
+                    g.sectors.to_string(),
+                    g.kind.to_string(),
+                    g.nonzero.to_string(),
+                    g.sampled_bytes.to_string(),
                 ],
             ),
             Found::Entry(e) => {
-                entries += 1;
+                if !e.deleted {
+                    entries += 1;
+                }
                 emit(
                     "FILE",
                     vec![
@@ -88,6 +124,10 @@ pub fn run_scan<D: Counted>(dev: &mut D, lun: u8, emit: &mut dyn FnMut(&str, Vec
                         e.system.to_string(),
                         e.modified.clone().unwrap_or_default(),
                         e.flags.join(","),
+                        e.created.clone().unwrap_or_default(),
+                        e.accessed.clone().unwrap_or_default(),
+                        e.attrs.clone(),
+                        e.deleted.to_string(),
                     ],
                 )
             }
@@ -102,16 +142,16 @@ pub fn run_scan<D: Counted>(dev: &mut D, lun: u8, emit: &mut dyn FnMut(&str, Vec
             #[allow(unreachable_patterns)]
             _ => {}
         };
-        diskfs::scan(dev, &LIMITS, &mut on_found);
+        diskfs::scan(dev, &lim, &mut on_found);
     }
     let mut why = cut_short;
     if dev.read_errors() > 0 {
         why.get_or_insert_with(|| format!("{} read(s) failed", dev.read_errors()));
     }
-    if entries >= LIMITS.max_entries {
-        why.get_or_insert_with(|| format!("stopped at the {}-entry limit", LIMITS.max_entries));
+    if entries >= lim.max_entries {
+        why.get_or_insert_with(|| format!("stopped at the {}-entry limit", lim.max_entries));
     }
-    if dev.read_bytes() + diskfs::READ_CHUNK_BYTES >= LIMITS.max_read_bytes {
+    if dev.read_bytes() + diskfs::READ_CHUNK_BYTES >= lim.max_read_bytes {
         why.get_or_insert_with(|| "the read budget ran out".into());
     }
     if let Some(why) = why {
@@ -549,16 +589,21 @@ mod tests {
             .expect("VOL line");
         assert_eq!(
             vol,
-            "NSBU\tVOL\t1\t0\tnone\tsuperfloppy\tFAT12\t0\t64\tTESTVOL"
+            "NSBU\tVOL\t1\t0\tnone\tsuperfloppy\tFAT12\t0\t64\tTESTVOL\tfalse\t"
         );
+        // The file system's own description follows its VOL line.
+        assert!(lines.iter().any(|l| l.starts_with("NSBU\tVMETA\t1\t0\t")));
         let auto = lines
             .iter()
             .find(|l| l.contains("AUTORUN"))
             .expect("autorun line");
-        assert_eq!(
-            auto,
-            "NSBU\tFILE\t1\t0\t\\AUTORUN.INF\tfalse\t20\tfalse\tfalse\t2024-05-17 12:00\tautorun"
+        assert!(
+            auto.starts_with(
+                "NSBU\tFILE\t1\t0\t\\AUTORUN.INF\tfalse\t20\tfalse\tfalse\t2024-05-17 12:00\tautorun\t"
+            ),
+            "{auto}"
         );
+        assert!(auto.ends_with("\tfalse"), "live entry: {auto}");
         let evil = lines
             .iter()
             .find(|l| l.contains("EVIL"))
@@ -567,7 +612,7 @@ mod tests {
             evil.starts_with("NSBU\tFILE\t1\t0\t\\EVIL.EXE\tfalse\t0\ttrue\tfalse\t"),
             "{evil}"
         );
-        assert!(evil.ends_with("\texecutable"));
+        assert!(evil.contains("\texecutable\t"), "{evil}");
         assert!(
             !lines.iter().any(|l| l.starts_with("NSBU\tINCOMPLETE")),
             "{lines:?}"
