@@ -283,6 +283,15 @@ pub fn overlay_iso(agent: &[u8]) -> Vec<u8> {
         TarEntry::File("etc/hostname", 0o644, b"nsbu-sandbox\n"),
         TarEntry::File("etc/hosts", 0o644, b"127.0.0.1 localhost nsbu-sandbox\n"),
         TarEntry::File("etc/modules", 0o644, modules.as_bytes()),
+        // Keys a device types before the agent grabs it must reach nothing: no login on any
+        // console (diskless Alpine's root has no password), no Ctrl+Alt+Del, no SysRq.
+        TarEntry::File(
+            "etc/inittab",
+            0o644,
+            b"::sysinit:/sbin/openrc sysinit\n::sysinit:/sbin/openrc boot\n::wait:/sbin/openrc default\n::shutdown:/sbin/openrc shutdown\n",
+        ),
+        TarEntry::File("etc/shadow", 0o640, b"root:*:20000:0:::::\n"),
+        TarEntry::File("etc/sysctl.conf", 0o644, b"kernel.sysrq = 0\n"),
         TarEntry::Dir("etc/apk/"),
         TarEntry::File("etc/apk/world", 0o644, b"alpine-base\n"),
         TarEntry::Dir("etc/network/"),
@@ -881,6 +890,13 @@ mod tests {
         let name = b"NSBU.APKOVL.TAR.GZ;1";
         assert!(root.windows(name.len()).any(|w| w == name));
         assert_eq!(&img[21 * 2048..21 * 2048 + 2], &[0x1f, 0x8b]);
+        // Stored gzip: the tar is readable inside it. No getty anywhere, root locked.
+        let body = &img[21 * 2048..];
+        let has = |needle: &[u8]| body.windows(needle.len()).any(|w| w == needle);
+        assert!(has(b"etc/inittab"));
+        assert!(!has(b"getty"));
+        assert!(has(b"root:*:"));
+        assert!(has(b"kernel.sysrq = 0"));
     }
 
     #[test]
