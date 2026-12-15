@@ -368,6 +368,9 @@ impl App {
         };
         args.push(id.to_string());
         args.push(fingerprint.to_string());
+        if cmd == "capture" && self.settings.defender_scan {
+            args.push("scan".into());
+        }
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         let spawned = std::process::Command::new(exe)
             .args(&args)
@@ -419,6 +422,8 @@ impl App {
                                     | "SERIAL"
                                     | "KMSG"
                                     | "ATTACHED"
+                                    | "AV"
+                                    | "AVDONE"
                             ) {
                                 e2.send(Event::Capture {
                                     root: root.clone(),

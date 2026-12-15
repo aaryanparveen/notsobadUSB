@@ -139,6 +139,10 @@ pub struct CaptureView {
     pub net_flags: std::collections::BTreeSet<String>,
     /// What a serial port printed.
     pub serial: String,
+    /// Microsoft Defender's detections in the stick's files: (path on the stick, threat).
+    pub av: Vec<(String, String)>,
+    /// Defender's scan finished: files scanned, detections, complete or partial.
+    pub av_done: Option<(u32, u32, bool)>,
     /// The reader said its listing was cut short (an INCOMPLETE line, or a note marked
     /// "incomplete: "). A flag, so no cap on stored notes can lose it.
     pub incomplete: bool,
@@ -1076,6 +1080,19 @@ impl Model {
                         }
                         "MOUSE" | "RAW" | "KMSG" => c.notes.push(text.clone()),
                         "MODE" => c.sandbox = text == "sandbox",
+                        "AV" => {
+                            let f: Vec<&str> = text.splitn(3, '\t').collect();
+                            if let (Some(p), Some(t)) = (f.get(1), f.get(2)) {
+                                if c.av.len() < 1000 {
+                                    c.av.push((p.to_string(), t.to_string()));
+                                }
+                            }
+                        }
+                        "AVDONE" => {
+                            let f: Vec<&str> = text.split('\t').collect();
+                            let n = |i: usize| f.get(i).and_then(|v| v.parse().ok()).unwrap_or(0);
+                            c.av_done = Some((n(1), n(2), f.get(3) == Some(&"complete")));
+                        }
                         "ATTACHED" => {
                             c.live = true;
                             c.status = format!("attached in the VM: {}", text.replace('\t', "  "));

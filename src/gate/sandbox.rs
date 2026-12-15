@@ -552,6 +552,21 @@ fn random_tag() -> String {
 /// Repairs runs that were interrupted (crash, power loss): their VM, overlay, binding, rule,
 /// switch and gate exception are removed. Runs whose helper is still alive are left alone.
 pub fn recover(log: Log) {
+    // Defender scan folders a crashed capture left behind (a live scan takes minutes at most).
+    if let Some(base) = dir().parent() {
+        for e in std::fs::read_dir(base).into_iter().flatten().flatten() {
+            let name = e.file_name().to_string_lossy().to_string();
+            let old = e
+                .metadata()
+                .and_then(|m| m.modified())
+                .ok()
+                .and_then(|t| t.elapsed().ok())
+                .is_some_and(|age| age.as_secs() > 1800);
+            if name.starts_with("scan-") && old {
+                let _ = std::fs::remove_dir_all(e.path());
+            }
+        }
+    }
     // Called inside a privileged operation that already holds the gate lock: lock-free here.
     let legacy = reg::read_list(&policy::list_path("AllowDeviceIDs"))
         .iter()

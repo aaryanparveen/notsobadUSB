@@ -283,10 +283,21 @@ pub fn show(app: &mut App, ctx: &Context, ui: &mut Ui, r: Rect) {
                 x,
                 &mut y,
                 w,
-                "Capture quarantined keyboards",
-                "starts by itself when the gate holds one",
+                "Capture quarantined devices",
+                "starts by itself when the gate holds a keyboard or a stick",
                 &mut s.auto_capture,
                 "a8",
+            );
+            changed |= switch(
+                ui,
+                &p,
+                x,
+                &mut y,
+                w,
+                "Scan a held stick with Defender",
+                "its files, copied out read-only, then deleted",
+                &mut s.defender_scan,
+                "a9",
             );
             y += 16.0;
             head(&mut cx, &mut y, "STORAGE HARDENING");

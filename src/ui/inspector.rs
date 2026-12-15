@@ -43,7 +43,10 @@ pub fn show(app: &mut App, ctx: &Context, ui: &mut Ui, r: Rect) {
     });
     let stick_risk = dev.capture.as_ref().map_or(0, |c| {
         let has = |flag: &str| c.files.iter().any(|f| f.flags.iter().any(|g| g == flag));
-        if has("double-extension") || has("rtl-override") || (has("shortcut") && has("hidden-dir"))
+        if !c.av.is_empty()
+            || has("double-extension")
+            || has("rtl-override")
+            || (has("shortcut") && has("hidden-dir"))
         {
             2
         } else if c.files.iter().any(|f| !f.flags.is_empty()) || c.listing_incomplete() {
@@ -2125,6 +2128,23 @@ fn storage_summary(c: &CaptureView) -> String {
     let files = c.files.iter().filter(|f| !f.dir).count();
     let risky: Vec<&CapFile> = c.files.iter().filter(|f| !f.flags.is_empty()).collect();
     out.push(format!("{files} files, {} folders", c.files.len() - files));
+    match c.av_done {
+        Some((n, 0, true)) => out.push(format!(
+            "Microsoft Defender: {n} file(s) scanned, nothing found"
+        )),
+        Some((n, 0, false)) => out.push(format!(
+            "Microsoft Defender: {n} file(s) scanned (not all), nothing found"
+        )),
+        Some((n, hits, _)) => {
+            out.push(format!(
+                "Microsoft Defender: {hits} detection(s) in {n} file(s):"
+            ));
+            for (p, t) in c.av.iter().take(4) {
+                out.push(format!("  {}  {t}", shown_path(p)));
+            }
+        }
+        None => {}
+    }
     if c.listing_incomplete() {
         out.push("The listing is incomplete (a limit or read error cut it short).".into());
     }
@@ -2241,6 +2261,45 @@ fn captured_storage(cx: &mut Cx, ui: &Ui, p: &Painter, c: &mut Col, cap: &Captur
             String::new()
         }
     );
+    if let Some((n, hits, complete)) = cap.av_done {
+        c.y += 12.0;
+        let note = format!(
+            "{n} file(s) scanned{}",
+            if complete { "" } else { ", not all" }
+        );
+        sec(cx, p, c, "MICROSOFT DEFENDER", Some(&note));
+        if hits == 0 {
+            wrap_text(
+                cx,
+                p,
+                c,
+                "Nothing found. Its files were copied out read-only, marked as from the internet, scanned and deleted again.",
+                ui_f(12.5),
+                T2,
+                17.0,
+            );
+        } else {
+            for (path, threat) in &cap.av {
+                widgets::clip(
+                    cx.ctx,
+                    p,
+                    pos2(c.x, c.y + 3.0),
+                    &shown_path(path),
+                    monof(12.0),
+                    VERM,
+                    c.w * 0.55,
+                );
+                p.text(
+                    pos2(c.x + c.w, c.y + 10.0),
+                    Align2::RIGHT_CENTER,
+                    threat,
+                    monof(11.5),
+                    VERM,
+                );
+                c.y += 20.0;
+            }
+        }
+    }
     c.y += 12.0;
     sec(cx, p, c, "FILES", Some(&note));
     if cap.listing_incomplete() {

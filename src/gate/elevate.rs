@@ -592,9 +592,15 @@ pub fn cli(args: &[String]) -> u32 {
                 args.get(1).filter(|i| super::safe_instance_id(i)),
                 args.get(2),
             ) else {
-                return fail("usage: --gate capture <instance id> <fingerprint>");
+                return fail("usage: --gate capture <instance id> <fingerprint> [scan]");
             };
-            if fp.len() != 16 || !fp.bytes().all(|b| b.is_ascii_hexdigit()) || args.len() > 3 {
+            // Optional last word "scan": have Defender scan a stick's files.
+            let defender = args.get(3).map(String::as_str) == Some("scan");
+            if fp.len() != 16
+                || !fp.bytes().all(|b| b.is_ascii_hexdigit())
+                || args.len() > 4
+                || (args.len() == 4 && !defender)
+            {
                 return fail("refused: malformed fingerprint or extra arguments");
             }
             let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -615,7 +621,7 @@ pub fn cli(args: &[String]) -> u32 {
             let out = super::capture::Out(std::io::stdout());
             let mut quiet = |s: &str| log_line(s); // the gate log never gets captured content
             log_line(&format!("capture requested for {id}"));
-            match super::capture::session(id, fp, &out, &stop, &mut quiet) {
+            match super::capture::session(id, fp, &out, &stop, defender, &mut quiet) {
                 Ok(m) => {
                     out.line("DONE", &m);
                     log_line(&format!(

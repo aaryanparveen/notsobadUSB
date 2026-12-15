@@ -129,6 +129,17 @@ pub fn export(app: &App, id: &str) -> Result<String, String> {
         );
         kv("serial", j(&c.serial));
         kv(
+            "defender",
+            format!(
+                "{{\"done\": {}, \"detections\": [{}]}}",
+                c.av_done.is_some(),
+                c.av.iter()
+                    .map(|(p, t)| format!("{{\"path\": {}, \"threat\": {}}}", j(p), j(t)))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+        );
+        kv(
             "notes",
             format!(
                 "[{}]",

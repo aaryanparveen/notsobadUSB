@@ -978,6 +978,7 @@ pub fn session(
     fingerprint: &str,
     out: &Out,
     stop: &std::sync::atomic::AtomicBool,
+    defender: bool,
     log: Log,
 ) -> Result<String, String> {
     use std::sync::atomic::Ordering;
@@ -1102,7 +1103,7 @@ pub fn session(
             threads.push(std::thread::spawn(move || {
                 let stop = unsafe { &*(stop_ptr as *const std::sync::atomic::AtomicBool) };
                 let out = Out(std::io::stdout());
-                super::msc::scan(m, &out, stop);
+                super::msc::scan(m, &out, stop, defender);
             }));
         }
         // Serial and network functions (cdc.rs), cameras and phones (ptp.rs): each driven by its

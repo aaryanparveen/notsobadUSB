@@ -532,7 +532,7 @@ fn scan_cd(d: &mut Disk, lun: u8, out: &Out) {
 
 /// Reads one mass-storage interface: every logical unit's identity and size, then its
 /// partitions and file list (diskfs, bounded). Lines: DISK, VOL, FILE, NOTE.
-pub fn scan(m: Msc, out: &Out, stop: &AtomicBool) {
+pub fn scan(m: Msc, out: &Out, stop: &AtomicBool, defender: bool) {
     use super::diskfs::{Found, Limits};
     // GET MAX LUN (class request, control IN); a stall means one unit.
     let max_lun = control(out, m.h(), 0x08, 0xA1, 0xFE, 0, m.iface as u16, 1)
@@ -670,5 +670,8 @@ pub fn scan(m: Msc, out: &Out, stop: &AtomicBool) {
             "STATUS",
             &format!("unit {lun}: listing done, {} KiB read", d.read_bytes / 1024),
         );
+        if defender && !stop.load(Ordering::Acquire) {
+            super::defender::scan_unit(&mut d, lun, out, stop);
+        }
     }
 }

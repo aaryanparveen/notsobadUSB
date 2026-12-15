@@ -14,6 +14,7 @@
 
 pub mod capture;
 pub mod cdc;
+pub mod defender;
 pub mod diskfs;
 pub mod elevate;
 pub mod hidcap;

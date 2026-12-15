@@ -33,6 +33,8 @@ pub struct Settings {
     pub auto_capture: bool,
     /// The fourth layer: a held device can be sent to a throwaway Linux VM (off by default).
     pub sandbox: bool,
+    /// A captured stick's files are scanned by Microsoft Defender (copied out read-only).
+    pub defender_scan: bool,
     /// Device instance IDs the user trusts (upper-case).
     pub trusted: BTreeSet<String>,
     /// Descriptor pins of trusted devices: root instance ID -> SHA-256.
@@ -60,6 +62,7 @@ impl Default for Settings {
             run_as_admin: true,
             auto_capture: true,
             sandbox: false,
+            defender_scan: true,
             trusted: BTreeSet::new(),
             pins: Default::default(),
         }
@@ -121,6 +124,7 @@ impl Settings {
                 "run_as_admin" => s.run_as_admin = b(v).unwrap_or(s.run_as_admin),
                 "auto_capture" => s.auto_capture = b(v).unwrap_or(s.auto_capture),
                 "sandbox" => s.sandbox = b(v).unwrap_or(s.sandbox),
+                "defender_scan" => s.defender_scan = b(v).unwrap_or(s.defender_scan),
                 "trusted" if !v.is_empty() => {
                     s.trusted.insert(v.to_uppercase());
                 }
@@ -179,6 +183,7 @@ impl Settings {
         kv("run_as_admin", self.run_as_admin.to_string());
         kv("auto_capture", self.auto_capture.to_string());
         kv("sandbox", self.sandbox.to_string());
+        kv("defender_scan", self.defender_scan.to_string());
         for t in &self.trusted {
             kv("trusted", t.clone());
         }
