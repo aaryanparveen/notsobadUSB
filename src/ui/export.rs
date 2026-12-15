@@ -215,17 +215,15 @@ pub fn export(app: &App, id: &str, path: &std::path::Path) -> Result<String, Str
         .map(|d| d.as_micros() as i128)
         .unwrap_or(0);
     let offset = now_epoch - crate::gate::capture::qpc_us() as i128;
-    let write = |p: std::path::PathBuf, bytes: &[u8]| {
-        std::fs::write(&p, bytes).map_err(|e| format!("{}: {e}", p.display()))
-    };
-    write(json.clone(), o.as_bytes())?;
-    write(
-        json.with_extension("pcap"),
-        &super::pcap::build(&packets, offset),
-    )?;
+    // Through the checked writer: no link is followed. The .json is the name you chose (Save
+    // As asked before overwriting it); the .pcap and .txt beside it never replace anything.
+    let dir = super::safewrite::Dir::open(json.parent().unwrap_or(std::path::Path::new(".")))?;
+    let pcap = format!("{base}.pcap");
+    super::safewrite::write_whole(&dir, &pcap, &super::pcap::build(&packets, offset), false)?;
     if !typed.is_empty() {
-        write(json.with_extension("txt"), typed.as_bytes())?;
+        super::safewrite::write_whole(&dir, &format!("{base}.txt"), typed.as_bytes(), false)?;
     }
+    super::safewrite::write_whole(&dir, &format!("{base}.json"), o.as_bytes(), true)?;
     Ok(format!(
         "saved {}, .pcap{}",
         json.display(),

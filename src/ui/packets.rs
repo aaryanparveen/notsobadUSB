@@ -109,7 +109,17 @@ pub(super) fn save_pcap(app: &App, nums: &[u64], path: &std::path::Path) -> Stri
         .unwrap_or(0);
     let offset = now_epoch - crate::gate::capture::qpc_us() as i128;
     let bytes = super::pcap::build(&shown, offset);
-    match std::fs::write(path, &bytes) {
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "packets.pcap".into());
+    // Through the checked writer (no link followed); Save As asked before overwriting.
+    let r = path
+        .parent()
+        .ok_or_else(|| "no folder".to_string())
+        .and_then(super::safewrite::Dir::open)
+        .and_then(|d| super::safewrite::write_whole(&d, &name, &bytes, true));
+    match r {
         Ok(()) => format!("saved {} packets to {}", shown.len(), path.display()),
         Err(e) => format!("could not save: {e}"),
     }

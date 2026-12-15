@@ -15,6 +15,7 @@ pub mod pcap;
 pub mod pixdata;
 pub mod png;
 pub mod rail;
+pub mod safewrite;
 pub mod settings_view;
 pub mod shot;
 pub mod state;
@@ -679,38 +680,58 @@ impl App {
     /// keeping their folders). Nothing is limited in size or number.
     fn send_export(&mut self, device: &str, items: &[ExportItem], dest: &std::path::Path) {
         let one = items.len() == 1 && !items[0].in_folder;
+        // One file: the folder of the name you chose; several: the folder you chose. Checked
+        // now (no link on the way), and again for every file as it is written.
+        let root = if one {
+            dest.parent().map(|p| p.to_path_buf()).unwrap_or_default()
+        } else {
+            dest.to_path_buf()
+        };
+        if let Err(e) = safewrite::Dir::open(&root) {
+            if let Some(c) = self
+                .model
+                .device_mut(device)
+                .and_then(|d| d.capture.as_mut())
+            {
+                c.status = format!("export failed: {e}");
+            }
+            return;
+        }
         for it in items {
             let target = if one {
-                dest.to_path_buf()
+                fileexport::Target {
+                    root: root.clone(),
+                    dirs: Vec::new(),
+                    name: dest
+                        .file_name()
+                        .map(|n| n.to_string_lossy().into_owned())
+                        .unwrap_or_else(|| dialogs::safe_file_name(&it.rel)),
+                    // Save As asked before overwriting it.
+                    replace: true,
+                }
             } else {
-                let mut t = dest.to_path_buf();
-                for part in it.rel.split('\\').filter(|p| !p.is_empty()) {
-                    t.push(dialogs::safe_file_name(part));
+                let mut parts: Vec<String> = it
+                    .rel
+                    .split('\\')
+                    .filter(|p| !p.is_empty())
+                    .map(dialogs::safe_file_name)
+                    .collect();
+                let name = parts.pop().unwrap_or_else(|| "file".into());
+                fileexport::Target {
+                    root: root.clone(),
+                    dirs: parts,
+                    name,
+                    replace: false,
                 }
-                // Never over a file that is already there: a numbered name instead.
-                let mut n = 2;
-                let base = t.clone();
-                while t.exists() {
-                    let stem = base.file_stem().unwrap_or_default().to_string_lossy();
-                    let ext = base
-                        .extension()
-                        .map(|e| format!(".{}", e.to_string_lossy()))
-                        .unwrap_or_default();
-                    t = base.with_file_name(format!("{stem} ({n}){ext}"));
-                    n += 1;
-                }
-                t
             };
             let rid = fileexport::new_id();
+            fileexport::start(&rid, device, target);
             let hex: String = it.path.bytes().map(|b| format!("{b:02x}")).collect();
-            let r = fileexport::start(&rid, device, target).and_then(|_| {
-                self.helper_line(
-                    device,
-                    &format!("EXPORT {rid} {} {} {hex}\n", it.unit, it.volume),
-                )
-                .inspect_err(|e| fileexport::abandon(&rid, e))
-            });
-            if let Err(e) = r {
+            if let Err(e) = self.helper_line(
+                device,
+                &format!("EXPORT {rid} {} {} {hex}\n", it.unit, it.volume),
+            ) {
+                fileexport::abandon(&rid, &e);
                 if let Some(c) = self
                     .model
                     .device_mut(device)

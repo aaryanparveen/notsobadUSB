@@ -4,17 +4,47 @@
 //! file is there. No size limit.
 
 use std::io::Write;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Mutex;
+
+use super::safewrite::{Dir, NewFile, Renamed, numbered};
+
+/// Where one export goes.
+pub struct Target {
+    /// The folder you chose (or the folder of the file you chose).
+    pub root: PathBuf,
+    /// Subfolders under it, made as needed.
+    pub dirs: Vec<String>,
+    /// Its name.
+    pub name: String,
+    /// You chose to overwrite that name (Save As asked); otherwise a taken name gets a number.
+    pub replace: bool,
+}
+
+impl Target {
+    fn shown(&self) -> PathBuf {
+        let mut p = self.root.clone();
+        p.extend(&self.dirs);
+        p.join(&self.name)
+    }
+}
+
+struct Open {
+    dir: Dir,
+    file: NewFile,
+    part: String,
+}
 
 struct Job {
     id: String,
     device: String,
-    dest: PathBuf,
-    part: PathBuf,
-    file: Option<std::fs::File>,
+    target: Target,
+    /// Opened (and checked) when its first bytes arrive.
+    open: Option<Open>,
     written: u64,
     size: u64,
+    /// Where it ended up (or its partial file), once known.
+    at: PathBuf,
     /// None while it runs.
     outcome: Option<Result<(), String>>,
 }
@@ -32,45 +62,27 @@ pub fn new_id() -> String {
     format!("{:016x}", k.hash_one(N.fetch_add(1, Ordering::Relaxed)))
 }
 
-fn partial(dest: &Path) -> PathBuf {
-    let mut n = dest.file_name().unwrap_or_default().to_os_string();
-    n.push(".partial");
-    dest.with_file_name(n)
-}
-
-/// Opens "<dest>.partial" and registers the export; the caller then asks the helper for it.
-pub fn start(id: &str, device: &str, dest: PathBuf) -> Result<(), String> {
-    if let Some(dir) = dest.parent() {
-        std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-    }
-    let part = partial(&dest);
-    let file = std::fs::OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .open(&part)
-        .map_err(|e| format!("{}: {e}", part.display()))?;
+/// Registers an export; the caller then asks the helper for it.
+pub fn start(id: &str, device: &str, target: Target) {
+    let at = target.shown();
     if let Ok(mut j) = JOBS.lock() {
         j.push(Job {
             id: id.into(),
             device: device.into(),
-            dest,
-            part,
-            file: Some(file),
+            target,
+            open: None,
             written: 0,
             size: 0,
+            at,
             outcome: None,
         });
     }
-    Ok(())
 }
 
-/// The helper never got the request: the export ends here, its empty partial file goes.
+/// The helper never got the request.
 pub fn abandon(id: &str, why: &str) {
     if let Ok(mut j) = JOBS.lock() {
         if let Some(job) = j.iter_mut().find(|x| x.id == id) {
-            job.file = None;
-            let _ = std::fs::remove_file(&job.part);
             job.outcome = Some(Err(why.into()));
         }
     }
@@ -86,14 +98,58 @@ fn unhex(hex: &str) -> Option<Vec<u8>> {
         .collect()
 }
 
-fn finish(job: &mut Job, r: Result<(), String>) {
-    if let Some(mut f) = job.file.take() {
-        let _ = f.flush();
+/// The checked folder and a new "<name>.partial" in it.
+fn open(t: &Target) -> Result<Open, String> {
+    let mut dir = Dir::open(&t.root)?;
+    for d in &t.dirs {
+        dir = dir.sub(d)?;
     }
+    let mut part = format!("{}.partial", t.name);
+    let mut n = 2;
+    let file = loop {
+        match dir.create(&part) {
+            Ok(f) => break f,
+            Err(e) if n > 10_000 => return Err(e),
+            Err(_) => {
+                part = format!("{}.partial", numbered(&t.name, n));
+                n += 1;
+            }
+        }
+    };
+    Ok(Open { dir, file, part })
+}
+
+fn finish(job: &mut Job, r: Result<(), String>) {
+    let Some(o) = job.open.take() else {
+        job.outcome = Some(r);
+        return;
+    };
+    let _ = o.file.file.sync_all();
+    job.at = {
+        let mut p = job.target.root.clone();
+        p.extend(&job.target.dirs);
+        p.join(&o.part)
+    };
     job.outcome = Some(match r {
-        // Whole: it takes its name (replacing a file you chose to overwrite).
-        Ok(()) => std::fs::rename(&job.part, &job.dest)
-            .map_err(|e| format!("{}: {e}", job.dest.display())),
+        // Whole: it takes its name (a taken one gets a number unless you chose to replace it).
+        Ok(()) => {
+            let mut name = job.target.name.clone();
+            let mut n = 2;
+            loop {
+                match o.file.rename(&o.dir, &name, job.target.replace) {
+                    Ok(Renamed::Done) => {
+                        job.at = job.at.with_file_name(&name);
+                        break Ok(());
+                    }
+                    Ok(Renamed::Taken) if n <= 10_000 => {
+                        name = numbered(&job.target.name, n);
+                        n += 1;
+                    }
+                    Ok(Renamed::Taken) => break Err("every numbered name is taken".into()),
+                    Err(e) => break Err(e),
+                }
+            }
+        }
         // Short: what arrived stays as .partial.
         Err(e) => Err(e),
     });
@@ -117,13 +173,24 @@ pub fn take(device: &str, kind: &str, text: &str) -> bool {
     }
     match kind {
         "CONTENT" => {
+            if job.open.is_none() {
+                match open(&job.target) {
+                    Ok(o) => job.open = Some(o),
+                    Err(e) => {
+                        finish(job, Err(e));
+                        return true;
+                    }
+                }
+            }
             let off = f.next().and_then(|x| x.parse::<u64>().ok());
             let bytes = f.next().and_then(unhex);
-            let r = match (off, bytes, job.file.as_mut()) {
-                (Some(o), Some(b), Some(file)) if o == job.written => file
+            let r = match (off, bytes, job.open.as_mut()) {
+                (Some(o), Some(b), Some(op)) if o == job.written => op
+                    .file
+                    .file
                     .write_all(&b)
                     .map(|_| job.written += b.len() as u64)
-                    .map_err(|e| format!("{}: {e}", job.part.display())),
+                    .map_err(|e| format!("{}: {e}", op.part)),
                 (Some(_), Some(_), Some(_)) => Err("parts arrived out of order".into()),
                 _ => Err("a part could not be read".into()),
             };
@@ -136,6 +203,16 @@ pub fn take(device: &str, kind: &str, text: &str) -> bool {
             let sent = f.next().and_then(|x| x.parse::<u64>().ok()).unwrap_or(0);
             let status = super::state::clean_text(f.next().unwrap_or(""), 300);
             job.size = size;
+            // An empty file has no CONTENT line: it is opened here.
+            if job.open.is_none() && status == "ok" && size == 0 {
+                match open(&job.target) {
+                    Ok(o) => job.open = Some(o),
+                    Err(e) => {
+                        finish(job, Err(e));
+                        return true;
+                    }
+                }
+            }
             let r = if status == "ok" && sent == job.written && job.written == size {
                 Ok(())
             } else if status == "ok" {
@@ -185,11 +262,11 @@ pub fn summary(device: &str) -> Option<Summary> {
             None => s.running = true,
             Some(Ok(())) => {
                 s.done += 1;
-                s.last = Some(j.dest.clone());
+                s.last = Some(j.at.clone());
             }
             Some(Err(e)) => {
                 s.failed += 1;
-                s.error = Some((j.part.clone(), e.clone()));
+                s.error = Some((j.at.clone(), e.clone()));
             }
         }
     }
@@ -207,12 +284,21 @@ pub fn clear(device: &str) {
 mod tests {
     use super::*;
 
+    fn target(root: &std::path::Path, dirs: &[&str], name: &str) -> Target {
+        Target {
+            root: root.to_path_buf(),
+            dirs: dirs.iter().map(|s| s.to_string()).collect(),
+            name: name.into(),
+            replace: false,
+        }
+    }
+
     #[test]
-    fn an_export_is_written_in_order_and_renamed_when_whole() {
+    fn an_export_is_written_in_order_and_named_when_whole() {
         let dir = std::env::temp_dir().join(format!("nsbu-export-test-{}", new_id()));
-        let dest = dir.join("sub").join("a.bin");
+        std::fs::create_dir_all(&dir).unwrap();
         let id = new_id();
-        start(&id, "DEV", dest.clone()).unwrap();
+        start(&id, "DEV", target(&dir, &["sub"], "a.bin"));
         assert!(
             !take("OTHER", "CONTENT", &format!("{id}\t0\t6869")),
             "another device's line"
@@ -220,23 +306,33 @@ mod tests {
         assert!(take("DEV", "CONTENT", &format!("{id}\t0\t6869")));
         assert!(take("DEV", "CONTENT", &format!("{id}\t2\t21")));
         assert!(take("DEV", "CONTENTEND", &format!("{id}\t3\t3\tok")));
-        assert_eq!(std::fs::read(&dest).unwrap(), b"hi!");
-        assert!(!partial(&dest).exists());
-        let s = summary("DEV").unwrap();
-        assert_eq!((s.done, s.failed, s.bytes), (1, 0, 3));
+        assert_eq!(
+            std::fs::read(dir.join("sub").join("a.bin")).unwrap(),
+            b"hi!"
+        );
+        assert!(!dir.join("sub").join("a.bin.partial").exists());
 
-        let id2 = new_id();
-        let dest2 = dir.join("b.bin");
-        start(&id2, "DEV", dest2.clone()).unwrap();
-        assert!(
-            take("DEV", "CONTENT", &format!("{id2}\t5\t00")),
-            "out of order"
+        // Same name again: a number, never over the first.
+        let id = new_id();
+        start(&id, "DEV", target(&dir, &["sub"], "a.bin"));
+        assert!(take("DEV", "CONTENTEND", &format!("{id}\t0\t0\tok")));
+        assert_eq!(
+            std::fs::read(dir.join("sub").join("a (2).bin")).unwrap(),
+            b""
         );
-        assert!(take("DEV", "CONTENTEND", &format!("{id2}\t9\t1\tok")));
-        assert!(
-            !dest2.exists() && partial(&dest2).exists(),
-            "a short file keeps .partial"
+        assert_eq!(
+            std::fs::read(dir.join("sub").join("a.bin")).unwrap(),
+            b"hi!"
         );
+
+        // Out of order: kept as .partial, said why.
+        let id = new_id();
+        start(&id, "DEV", target(&dir, &[], "b.bin"));
+        assert!(take("DEV", "CONTENT", &format!("{id}\t5\t00")));
+        assert!(take("DEV", "CONTENTEND", &format!("{id}\t9\t1\tok")));
+        assert!(!dir.join("b.bin").exists() && dir.join("b.bin.partial").exists());
+        let s = summary("DEV").unwrap();
+        assert_eq!((s.done, s.failed), (2, 1));
         clear("DEV");
         let _ = std::fs::remove_dir_all(&dir);
     }
