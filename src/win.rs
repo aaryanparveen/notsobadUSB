@@ -574,14 +574,17 @@ pub fn privileged_command(exe: &std::path::Path) -> std::process::Command {
     let ps = sys.join(r"WindowsPowerShell\v1.0");
     let pf = program_files();
     let pd = program_data();
-    // Temp and profile folders only administrators control: Windows 11's SystemTemp, else
-    // our own admin-only folder (users can create folders in %SystemRoot%\Temp).
+    // Temp and profile folders only administrators control: Windows 11's SystemTemp, else our
+    // own admin-only folder under Program Files (users can create folders in %SystemRoot%\Temp
+    // and in ProgramData, so neither is used).
     let temp = {
         let st = win.join("SystemTemp");
         if st.is_dir() {
             st
         } else {
-            let own = program_data().join("notsobadUSB-run");
+            // Under Program Files: standard users can't create entries there, so nobody can
+            // plant this folder (or a link in its place) before we make it.
+            let own = program_files().join("notsobadUSB-run");
             match secure_dir(&own, "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)") {
                 Ok(()) => own,
                 Err(_) => st, // missing: the child's temp writes fail rather than go elsewhere
