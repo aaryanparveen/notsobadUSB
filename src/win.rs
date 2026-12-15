@@ -550,3 +550,102 @@ mod secure_dir_tests {
         assert!(super::program_files().is_dir());
     }
 }
+
+/// %SystemRoot%, from the API.
+pub fn windows_dir() -> std::path::PathBuf {
+    use windows_sys::Win32::System::SystemInformation::GetSystemWindowsDirectoryW;
+    let mut buf = [0u16; 260];
+    let n = unsafe { GetSystemWindowsDirectoryW(buf.as_mut_ptr(), buf.len() as u32) } as usize;
+    if n == 0 || n >= buf.len() {
+        return std::path::PathBuf::from(r"C:\Windows");
+    }
+    std::path::PathBuf::from(String::from_utf16_lossy(&buf[..n]))
+}
+
+/// A child process for privileged work, with a clean environment: nothing inherited from the
+/// desktop user's (HKCU\Environment is writable at medium integrity, and variables such as
+/// COR_PROFILER, DOTNET_STARTUP_HOOKS, PSModulePath or PATH would load their code into an
+/// elevated child). Only system locations, from the API; temp is %SystemRoot%\Temp.
+pub fn privileged_command(exe: &std::path::Path) -> std::process::Command {
+    use std::os::windows::process::CommandExt;
+    let win = windows_dir();
+    let sys = system32();
+    let ps = sys.join(r"WindowsPowerShell\v1.0");
+    let pf = program_files();
+    let pd = program_data();
+    let temp = win.join("Temp");
+    let drive = win.to_string_lossy().chars().take(2).collect::<String>();
+    let cpus = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(1)
+        .to_string();
+    let mut c = std::process::Command::new(exe);
+    c.env_clear()
+        .env("SystemRoot", &win)
+        .env("windir", &win)
+        .env("SystemDrive", &drive)
+        .env("ComSpec", sys.join("cmd.exe"))
+        .env(
+            "PATH",
+            format!(
+                "{};{};{}",
+                sys.display(),
+                sys.join("Wbem").display(),
+                ps.display()
+            ),
+        )
+        .env("PATHEXT", ".COM;.EXE;.BAT;.CMD")
+        .env("PSModulePath", ps.join("Modules"))
+        .env("TEMP", &temp)
+        .env("TMP", &temp)
+        .env("LOCALAPPDATA", &temp)
+        .env("APPDATA", &temp)
+        .env("USERPROFILE", &temp)
+        .env("ProgramData", &pd)
+        .env("ALLUSERSPROFILE", &pd)
+        .env("ProgramFiles", &pf)
+        .env("ProgramW6432", &pf)
+        .env("CommonProgramFiles", pf.join("Common Files"))
+        .env("OS", "Windows_NT")
+        .env("PROCESSOR_ARCHITECTURE", "AMD64")
+        .env("NUMBER_OF_PROCESSORS", cpus)
+        .creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    c
+}
+
+#[cfg(test)]
+mod privileged_env_tests {
+    #[test]
+    fn child_gets_no_user_variables() {
+        // SAFETY of the test: setting a variable in this test process only.
+        unsafe { std::env::set_var("COR_PROFILER", "{deadbeef}") };
+        let out = super::privileged_command(&super::system32().join("cmd.exe"))
+            .args(["/c", "set"])
+            .output()
+            .unwrap();
+        let text = String::from_utf8_lossy(&out.stdout).to_uppercase();
+        assert!(!text.contains("COR_PROFILER"), "{text}");
+        assert!(text.contains("PSMODULEPATH="));
+        assert!(!text.contains("USERNAME="));
+    }
+
+    /// The modules the sandbox scripts use load under AllSigned in the clean environment.
+    #[test]
+    fn signed_modules_load_in_the_clean_environment() {
+        let ps = super::system32().join(r"WindowsPowerShell\v1.0\powershell.exe");
+        let out = super::privileged_command(&ps)
+            .args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-ExecutionPolicy",
+                "AllSigned",
+                "-Command",
+                "Import-Module Hyper-V,NetSecurity,NetTCPIP,NetAdapter -ErrorAction Stop; (Get-Command Get-VMSwitch,New-NetFirewallRule,New-NetIPAddress,Get-NetAdapter).Count",
+            ])
+            .output()
+            .unwrap();
+        let so = String::from_utf8_lossy(&out.stdout);
+        let se = String::from_utf8_lossy(&out.stderr);
+        assert!(so.trim().ends_with('4'), "stdout {so} stderr {se}");
+    }
+}

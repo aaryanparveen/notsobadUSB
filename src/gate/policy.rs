@@ -330,11 +330,8 @@ pub fn plan(hid_friendly: bool) -> Plan {
 // ------------------------------------------------------------------ sync
 
 fn run_hidden(exe: &str, args: &[&str]) -> Option<String> {
-    use std::os::windows::process::CommandExt;
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    let out = std::process::Command::new(super::system32().join(exe))
+    let out = crate::win::privileged_command(&super::system32().join(exe))
         .args(args)
-        .creation_flags(CREATE_NO_WINDOW)
         .output()
         .ok()?;
     out.status

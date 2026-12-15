@@ -72,24 +72,24 @@ pub fn missing() -> Option<String> {
 /// Runs a PowerShell script (no profile, non-interactive), passed encoded so nothing in it
 /// is ever re-parsed by a shell. Returns stdout, or stderr/stdout on failure.
 fn ps(script: &str) -> Result<String, String> {
-    use std::os::windows::process::CommandExt;
     let wide: Vec<u8> = script
         .encode_utf16()
         .flat_map(|u| u.to_le_bytes())
         .collect();
     let enc = base64(&wide);
     let exe = crate::win::system32().join(r"WindowsPowerShell\v1.0\powershell.exe");
-    let out = std::process::Command::new(exe)
+    // Clean environment (no user PSModulePath, COR_*, DOTNET_*, PATH...), and only signed
+    // modules: what loads into this elevated PowerShell is Microsoft's own.
+    let out = crate::win::privileged_command(&exe)
         .args([
             "-NoProfile",
             "-NonInteractive",
             "-ExecutionPolicy",
-            "Bypass",
+            "AllSigned",
             "-EncodedCommand",
             &enc,
         ])
         .stdin(std::process::Stdio::null())
-        .creation_flags(0x0800_0000) // CREATE_NO_WINDOW
         .output()
         .map_err(|e| format!("powershell: {e}"))?;
     let so = String::from_utf8_lossy(&out.stdout).trim().to_string();

@@ -62,11 +62,10 @@ fn random_hex() -> String {
 }
 
 fn hidden(cmd: &str, args: &[&str]) -> Option<std::process::Output> {
-    use std::os::windows::process::CommandExt;
-    std::process::Command::new(cmd)
+    // Clean environment: nothing of the desktop user's reaches an elevated child.
+    crate::win::privileged_command(Path::new(cmd))
         .args(args)
         .stdin(std::process::Stdio::null())
-        .creation_flags(0x0800_0000)
         .output()
         .ok()
 }
