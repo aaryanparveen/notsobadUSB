@@ -175,14 +175,28 @@ fn usb_related(id: &str) -> bool {
 }
 
 /// Order for uninstalling: functions and volumes first, interfaces next, device roots last.
-/// "VID_046D&PID_C08B" from any USB/HID instance ID.
-fn vid_pid_of(id: &str) -> Option<String> {
-    let u = id.to_uppercase();
-    let v = u.find("VID_")?;
-    let p = u[v..].find("&PID_")? + v;
-    let vid = u.get(v + 4..v + 8)?;
-    let pid = u.get(p + 5..p + 9)?;
-    (vid.chars().all(|c| c.is_ascii_hexdigit()) && pid.chars().all(|c| c.is_ascii_hexdigit())).then(|| format!("VID_{vid}&PID_{pid}"))
+/// The parent Windows stored for a device (kept for remembered, non-present devices too).
+fn stored_parent(instance: &str) -> Option<String> {
+    use windows_sys::Win32::Devices::Properties::DEVPKEY_Device_Parent;
+    let dn = cfg::locate(instance, true)?;
+    cfg::prop_str(dn, &DEVPKEY_Device_Parent).map(|s| s.to_uppercase())
+}
+
+/// The kept instance IDs plus every phantom whose stored parent chain leads to one of them.
+fn with_children(keep: &BTreeSet<String>, phantoms: &[String]) -> BTreeSet<String> {
+    let mut out: BTreeSet<String> = keep.iter().map(|k| k.to_uppercase()).collect();
+    let links: Vec<(String, Option<String>)> = phantoms.iter().map(|p| (p.to_uppercase(), stored_parent(p))).collect();
+    loop {
+        let before = out.len();
+        for (id, parent) in &links {
+            if parent.as_ref().is_some_and(|p| out.contains(p)) {
+                out.insert(id.clone());
+            }
+        }
+        if out.len() == before {
+            return out;
+        }
+    }
 }
 
 fn uninstall_rank(id: &str) -> u8 {
@@ -387,13 +401,13 @@ pub fn enable(o: &EnableOptions, log: Log) -> Result<String, String> {
         write_policy(&p)?;
         // Forget remembered USB devices: Windows never re-checks an installed devnode.
         let keep: BTreeSet<String> = o.keep_phantoms.iter().map(|s| s.to_uppercase()).collect();
-        // A kept device keeps its functions too (MI_xx / HID children carry the same VID&PID;
-        // forgetting them would leave a kept mouse without its HID driver). Children can only
-        // come back under an installed parent, so this does not admit a different device.
-        let keep_vp: BTreeSet<String> = keep.iter().filter_map(|k| vid_pid_of(k)).collect();
+        // A kept device keeps its functions too (MI_xx and HID children), found through
+        // Windows' own parent link: a child's instance suffix starts with its parent's
+        // ParentIdPrefix. Never by VID/PID (another device can share those).
+        let keep = with_children(&keep, &p.phantoms);
         let mut forgot = 0;
         for id in &p.phantoms {
-            if keep.contains(&id.to_uppercase()) || vid_pid_of(id).is_some_and(|v| keep_vp.contains(&v)) {
+            if keep.contains(&id.to_uppercase()) {
                 continue;
             }
             if let Some(dn) = cfg::locate(id, true) {
@@ -815,12 +829,18 @@ mod tests {
 }
 
 #[cfg(test)]
-mod vidpid_tests {
+mod keep_tests {
+    /// Reads this machine's device store (run with --ignored): a remembered device is kept
+    /// when its stored parent is kept; an unrelated ID is not.
     #[test]
-    fn vid_pid_from_instance_ids() {
-        assert_eq!(super::vid_pid_of(r"USB\VID_046D&PID_C08B\0F7233613531").as_deref(), Some("VID_046D&PID_C08B"));
-        assert_eq!(super::vid_pid_of(r"HID\VID_046d&PID_c08b&MI_01&Col01\7&d1ba0a2&0&0000").as_deref(), Some("VID_046D&PID_C08B"));
-        assert_eq!(super::vid_pid_of(r"USB\ROOT_HUB30\4&1"), None);
-        assert_eq!(super::vid_pid_of(r"USB\VID_04"), None);
+    #[ignore]
+    fn children_follow_stored_parent() {
+        let ids = crate::device::cfg::all_device_ids();
+        let (child, parent) = ids.iter().find_map(|i| super::stored_parent(i).filter(|p| !p.starts_with("HTREE")).map(|p| (i.to_uppercase(), p))).expect("a device with a stored parent");
+        let keep: std::collections::BTreeSet<String> = [parent.clone()].into_iter().collect();
+        let got = super::with_children(&keep, &ids);
+        assert!(got.contains(&child), "{child} not kept under {parent}");
+        let none = super::with_children(&std::collections::BTreeSet::new(), &ids);
+        assert!(none.is_empty());
     }
 }

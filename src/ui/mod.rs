@@ -226,17 +226,7 @@ impl App {
         let cx = Cx { ctx, gfx: &mut self.gfx };
         cx.gfx.icon(ctx, &p, rect.min + vec2(14.0, 14.0), "shield", 1.0, tone.ink(), fk);
         let wm = cx.gfx.ptext(ctx, &p, rect.min + vec2(36.0, 13.0), "NOTSOBADUSB", 2.0, T1, Pt { dk: 8, ..Default::default() });
-        let sub_x = wm.max.x + 16.0;
-        // Subtitle
-        let sub = self.subtitle();
-        let mut j = egui::text::LayoutJob::default();
-        for (i, (s, c)) in sub.iter().enumerate() {
-            if i > 0 {
-                j.append(" · ", 0.0, egui::TextFormat { font_id: ui_f(12.0), color: T3, ..Default::default() });
-            }
-            j.append(s, 0.0, egui::TextFormat { font_id: ui_f(12.0), color: *c, ..Default::default() });
-        }
-        widgets::job_at(ctx, &p, pos2(sub_x, rect.min.y + 12.0), j, rect.max.x - sub_x - 240.0);
+        let _ = wm; // state lives in the rail's hero only (no second copy up here)
         // Caption buttons: log folder, settings, min, max, close.
         let x = rect.max.x;
         let btns: [(&str, f32, u8); 5] = [("folder", x - 218.0, 0), ("sliders", x - 178.0, 1), ("min", x - 138.0, 2), ("max", x - 92.0, 3), ("close", x - 46.0, 4)];
@@ -266,27 +256,6 @@ impl App {
         // 2-px dithered state rule under the bar.
         let k = if tone == Tone::Locked { 4 } else { 2 };
         self.gfx.field(ctx, &p, Rect::from_min_size(pos2(rect.min.x, rect.max.y - 2.0), vec2(rect.width(), 2.0)), Pattern::Bayer { m: 2, k }, tone.ink(), None, 1.0);
-    }
-
-    fn subtitle(&self) -> Vec<(String, Color32)> {
-        let s = &self.engine.shared;
-        let mut v = Vec::new();
-        match self.tone() {
-            Tone::Off => v.push(("Shield off".into(), T2)),
-            Tone::Locked if s.keyboard_held() => v.push(("Keyboard locked · unknown keyboard".into(), VERM)),
-            Tone::Locked => v.push(("Keyboard locked".into(), VERM)),
-            Tone::Hold | Tone::Held => v.push((format!("Holding input · {} s", s.remaining_ms().div_ceil(1000)), AMBER)),
-            Tone::Armed => v.push(("Armed".into(), T2)),
-        }
-        let layers = self.engine.is_armed() as usize + crate::hardening::Toggle::ALL.iter().all(|t| t.is_on()) as usize;
-        v.push((format!("{layers} layer{}", if layers == 1 { "" } else { "s" }), T2));
-        if let Some(a) = &self.model.armed_clock {
-            v.push((format!("since {a}"), T3));
-        }
-        if self.engine.is_armed() {
-            v.push((format!("{} baseline devices", self.model.baseline), T3));
-        }
-        v
     }
 
     fn resize_edges(&self, ctx: &Context, ui: &egui::Ui, full: Rect) {

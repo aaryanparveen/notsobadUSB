@@ -37,12 +37,10 @@ fn hero(app: &mut App, ctx: &Context, ui: &mut Ui, top: Rect) -> f32 {
     let resp = widgets::hit(ui, sw, "master");
     if armed {
         p.rect_filled(sw, 0.0, tone.ink());
-        cx.gfx.ptext(ctx, &p, sw.min + vec2(10.0, 10.0), "ON", 1.0, ON_INK, Pt::default());
         p.rect_filled(Rect::from_min_size(sw.min + vec2(36.0, 4.0), vec2(20.0, 20.0)), 0.0, ON_INK);
     } else {
         p.rect_stroke(sw.shrink(0.5), 0.0, egui::Stroke::new(1.0, CONTROL), egui::StrokeKind::Inside);
         p.rect_filled(Rect::from_min_size(sw.min + vec2(4.0, 4.0), vec2(20.0, 20.0)), 0.0, CONTROL);
-        cx.gfx.ptext(ctx, &p, sw.min + vec2(33.0, 10.0), "OFF", 1.0, T2, Pt::default());
     }
     // A held unknown keyboard can't be disarmed away by a click (a BadUSB can be a mouse).
     if resp.clicked() && !shared.keyboard_held() {
@@ -55,9 +53,11 @@ fn hero(app: &mut App, ctx: &Context, ui: &mut Ui, top: Rect) -> f32 {
 
     if !timed {
         let desc = match tone {
-            Tone::Off => "Shield off. Devices are still inspected, but nothing is held.".to_string(),
+            Tone::Off => "Keyboard shield. Nothing is held; devices are still inspected.".to_string(),
             _ => format!(
-                "Any new USB device holds the keyboard for {} s. Unknown keyboards stay held.",
+                "Keyboard shield{} · {} devices known. A new USB device holds all keys for {} s; an unknown keyboard stays held until its code.",
+                app.model.armed_clock.as_ref().map(|a| format!(" since {a}")).unwrap_or_default(),
+                app.model.baseline,
                 shared.cfg.settle_ms.load(std::sync::atomic::Ordering::Relaxed) / 1000
             ),
         };
@@ -110,19 +110,14 @@ fn layers(app: &mut App, ctx: &Context, ui: &mut Ui, r: Rect) -> f32 {
     widgets::hsep(&p, r.min.x, r.max.x, r.min.y);
     let hardening_on = Toggle::ALL.iter().all(|t| t.is_on());
     let armed = app.engine.is_armed();
-    let active = armed as usize + hardening_on as usize + app.model.gate.enabled as usize;
-    let hr = app.gfx.ptext(ctx, &p, r.min + vec2(20.0, 9.0), "LAYERS", 2.0, T2, Pt::default());
-    p.text(pos2(hr.max.x + 10.0, r.min.y + 16.0), Align2::LEFT_CENTER, format!("{active} of 4"), monof(11.0), T3);
-    let svc_state = app.model.gate.service;
-    let svc = match (app.model.gate.enabled, svc_state) {
-        (false, crate::gate::service::SvcState::NotInstalled) => "NOTHING INSTALLED".to_string(),
-        (true, crate::gate::service::SvcState::NotInstalled) => "SERVICE MISSING".to_string(),
-        (_, s) => format!("SERVICE {}", s.label().to_uppercase()),
-    };
-    let svc = svc.as_str();
-    let sw = widgets::job_w(ctx, micro(svc, T3));
-    widgets::job_at(ctx, &p, pos2(r.max.x - 20.0 - sw, r.min.y + 10.0), micro(svc, T3), 200.0);
-    app.gfx.field(ctx, &p, Rect::from_min_size(pos2(r.max.x - 20.0 - sw - 14.0, r.min.y + 11.0), vec2(8.0, 8.0)), Pattern::Hatch, T3, None, 1.0);
+    let _ = armed;
+    app.gfx.ptext(ctx, &p, r.min + vec2(20.0, 9.0), "MORE LAYERS", 2.0, T2, Pt::default());
+    // The service only matters while the gate is on; say so only when something is wrong.
+    if app.model.gate.enabled && app.model.gate.service != crate::gate::service::SvcState::Running {
+        let svc = "SERVICE MISSING";
+        let sw = widgets::job_w(ctx, micro(svc, AMBER));
+        widgets::job_at(ctx, &p, pos2(r.max.x - 20.0 - sw, r.min.y + 10.0), micro(svc, AMBER), 200.0);
+    }
 
     struct L {
         name: &'static str,
@@ -131,9 +126,7 @@ fn layers(app: &mut App, ctx: &Context, ui: &mut Ui, r: Rect) -> f32 {
         on: bool,
         enabled: bool,
     }
-    let settle = app.settings.settle_s;
     let rows = [
-        L { name: "KEYBOARD SHIELD", sub: format!("{settle} s hold · unknown keyboards held"), admin: false, on: armed, enabled: true },
         L {
             name: "QUARANTINE GATE",
             sub: if app.model.gate_busy {
@@ -149,7 +142,6 @@ fn layers(app: &mut App, ctx: &Context, ui: &mut Ui, r: Rect) -> f32 {
             on: app.model.gate.enabled,
             enabled: !app.model.gate_busy,
         },
-        L { name: "SANDBOX READER", sub: "needs the privileged service".into(), admin: true, on: false, enabled: false },
         L { name: "STORAGE HARDENING", sub: if hardening_on { "AutoPlay off · AutoRun needs service".into() } else { "AutoPlay is on".into() }, admin: false, on: hardening_on, enabled: true },
     ];
     for (i, l) in rows.iter().enumerate() {
@@ -168,28 +160,27 @@ fn layers(app: &mut App, ctx: &Context, ui: &mut Ui, r: Rect) -> f32 {
         widgets::clip(ctx, &p, lr.min + vec2(42.0, 21.0), &l.sub, monof(11.0), T3, 220.0);
         let tg = Rect::from_min_size(pos2(lr.max.x - 56.0, lr.min.y + 11.0), vec2(36.0, 18.0));
         let resp = widgets::toggle(ui, &p, tg, l.on, l.enabled, MINT, ("layer", i));
-        if i == 1 && app.model.gate_busy {
-            resp.clone().on_hover_text("The admin helper is running: approve the UAC prompt, then answer its own dialogs.");
-        } else if i == 2 {
-            resp.clone().on_hover_text("Not built yet.");
+        if i == 0 && app.model.gate_busy {
+            resp.clone().on_hover_text("The admin helper is running: answer its dialogs.");
         }
         if resp.clicked() && l.enabled {
             match i {
-                0 if !app.engine.shared.keyboard_held() => {
-                    if armed {
-                        app.engine.disarm();
-                    } else {
-                        app.engine.arm();
-                    }
-                }
-                1 => {
+                0 => {
                     // A left-over helper (gate off) is removed by "disable".
                     let action = if app.model.gate.enabled || app.model.gate.installed { "disable" } else { "enable" };
                     let mut args = format!("--gate {action}");
                     if action == "enable" {
-                        // Devices you used this session (even if unplugged right now) and keyboards
-                        // you trusted stay known: only devices never seen here are re-checked.
-                        let mut keep: std::collections::BTreeSet<String> = app.model.devices.iter().map(|d| d.id.to_uppercase()).collect();
+                        // Kept (not forgotten): keyboards you trusted with their code, and devices
+                        // that were already connected when the shield started and have a clean
+                        // verdict. Anything that arrived later or was flagged is checked again.
+                        let mut keep: std::collections::BTreeSet<String> = app
+                            .model
+                            .devices
+                            .iter()
+                            .filter(|d| d.origin == super::state::Origin::Baseline && !d.held_keyboard && d.burst.is_none())
+                            .filter(|d| d.report.as_ref().is_some_and(|r| r.risk.level == crate::device::risk::Level::Clean))
+                            .map(|d| d.id.to_uppercase())
+                            .collect();
                         keep.extend(app.settings.trusted.iter().cloned());
                         for k in keep.iter().filter(|k| crate::gate::safe_instance_id(k)).take(64) {
                             args.push_str(&format!(" --keep \"{k}\""));
@@ -197,7 +188,7 @@ fn layers(app: &mut App, ctx: &Context, ui: &mut Ui, r: Rect) -> f32 {
                     }
                     app.gate_run(action, args);
                 }
-                3 => {
+                1 => {
                     for t in Toggle::ALL {
                         t.set(!hardening_on);
                     }
@@ -361,7 +352,7 @@ fn footer(app: &mut App, ctx: &Context, ui: &mut Ui, r: Rect) {
     let p = ui.painter().clone();
     widgets::hsep(&p, r.min.x, r.max.x, r.min.y);
     let (icon, c, text) = match (&app.model.selftest, app.engine.is_armed()) {
-        (_, false) => ("info", T3, "Shield off · hook not installed".to_string()),
+        (_, false) => ("info", T3, String::new()),
         (Some((true, at, _)), _) => ("check", MINT, format!("Self-test passed {at} · hook intercepts input")),
         (Some((false, at, true)), _) => ("warn", AMBER, format!("{at} · elevated window in front: hook can't see it")),
         (Some((false, at, false)), _) => ("warn", AMBER, format!("Self-test failed {at} · re-installing hook")),
