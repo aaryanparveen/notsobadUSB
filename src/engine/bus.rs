@@ -219,11 +219,21 @@ pub fn spawn(engine: Engine, rx: Receiver<Event>, ui: Sender<Stamped>, wake: Box
                         if next.is_none() {
                             shared.end_reason(super::BlockReason::NewKeyboard, 0);
                         }
+                        // Persistent trust only for devices with a unique serial; a serial-less
+                        // device (instance ID = port, e.g. a Flipper in BadUSB mode) is trusted
+                        // until it is unplugged, then held again next time.
+                        let (persist, session): (Vec<String>, Vec<String>) = ids.iter().cloned().partition(|id| crate::device::cfg::has_unique_serial(id));
                         if let Ok(mut t) = shared.trusted.write() {
                             t.extend(ids.iter().cloned());
                         }
+                        if let Ok(mut s) = shared.session_trusted.write() {
+                            s.extend(session.iter().cloned());
+                        }
                         outgoing.push(ev);
-                        outgoing.push(Event::KeyboardsTrusted(ids));
+                        if !session.is_empty() {
+                            outgoing.push(Event::Note(format!("{} interface(s) trusted until unplugged (no unique serial number)", session.len())));
+                        }
+                        outgoing.push(Event::KeyboardsTrusted(persist));
                         if let Some(c) = next {
                             outgoing.push(Event::UnlockCode(c));
                         }

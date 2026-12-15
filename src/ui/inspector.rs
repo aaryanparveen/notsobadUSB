@@ -154,7 +154,8 @@ pub fn show(app: &mut App, ctx: &Context, ui: &mut Ui, r: Rect) {
         }
         if let Some((mode, always)) = clicked {
             let id = rep.instance.clone();
-            app.gate_approve(&id, mode, always);
+            let fp = crate::gate::fingerprint(&rep);
+            app.gate_approve(&id, mode, always, &fp);
         }
         content_top += 64.0;
     }

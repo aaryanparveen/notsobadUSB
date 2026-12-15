@@ -266,19 +266,26 @@ pub fn cli(args: &[String]) -> u32 {
         }
         "approve" => {
             let (Some(id), Some(mode)) = (args.get(1), args.get(2).and_then(|m| Mode::parse(m))) else {
-                console("usage: --gate approve <USB instance id> <full|storage|hid> [always]");
+                console("usage: --gate approve <USB instance id> <full|storage|hid> <once|always> <fingerprint>");
                 return EXIT_ERROR;
             };
-            if !super::safe_instance_id(id) || args.len() > 4 {
-                console("refused: malformed instance ID or extra arguments");
+            let want_fp = args.get(4).cloned().unwrap_or_default();
+            if !super::safe_instance_id(id) || args.len() > 5 || !want_fp.bytes().all(|b| b.is_ascii_hexdigit()) || want_fp.len() != 16 {
+                console("refused: malformed instance ID, fingerprint or extra arguments");
                 return EXIT_ERROR;
             }
             if let Err(e) = policy::validate_root(id) {
                 console(&e);
                 return EXIT_ERROR;
             }
-            // Re-read the device here; never trust the requester's description.
+            // Re-read the device here; never trust the requester's description, and refuse if it
+            // is not the device the user was shown.
             let r = crate::device::inspect(id, &crate::device::risk::Behaviour::default());
+            let fp = super::fingerprint(&r);
+            if fp != want_fp {
+                console(&format!("refused: the device changed since it was shown (fingerprint {fp} != {want_fp})"));
+                return EXIT_ERROR;
+            }
             let mut always = args.get(3).map(|s| s == "always").unwrap_or(false);
             let mut note = String::new();
             if always && !r.serial_is_unique {

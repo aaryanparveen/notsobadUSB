@@ -106,6 +106,8 @@ pub enum TimingRule {
     Robotic,
     /// R3: 6 consecutive keys held < 15 ms (injectors release within one poll).
     Dwell,
+    /// R0: modifier + key pressed within ~4 ms (sent as one USB report, e.g. `GUI r`).
+    Chord,
 }
 
 impl TimingRule {
@@ -114,6 +116,7 @@ impl TimingRule {
             TimingRule::Burst => "keys faster than a human can type",
             TimingRule::Robotic => "machine-regular typing rhythm",
             TimingRule::Dwell => "keys released faster than a finger can",
+            TimingRule::Chord => "a shortcut pressed in one machine stroke",
         }
     }
 }
@@ -228,6 +231,7 @@ pub struct Shared {
     pub threat: AtomicBool,
     pub reason: AtomicU32,
     pub keys_blocked_total: AtomicU64,
+    pub mouse_blocked_total: AtomicU64,
     /// Tick of the most recent USB device-instance enumeration (earliest arrival signal).
     pub last_usb_arrival: AtomicU64,
     pub selftest_seen: AtomicBool,
@@ -238,6 +242,9 @@ pub struct Shared {
     /// kept across unplug/replug events caused by sleep and resume.
     pub internal: RwLock<HashSet<String>>,
     pub trusted: RwLock<HashSet<String>>,
+    /// Trusted only until unplugged (devices without a unique serial: their instance ID is just
+    /// "this port", so a different device of the same model on that port would inherit it).
+    pub session_trusted: RwLock<HashSet<String>>,
     pub new_keyboards: Mutex<HashSet<String>>,
     /// Lock-free mirror of `new_keyboards.len()`. While non-zero the keyboard stays
     /// blocked regardless of deadlines: an attached unknown keyboard is never released
@@ -263,6 +270,7 @@ impl Shared {
             threat: AtomicBool::new(false),
             reason: AtomicU32::new(0),
             keys_blocked_total: AtomicU64::new(0),
+            mouse_blocked_total: AtomicU64::new(0),
             last_usb_arrival: AtomicU64::new(0),
             selftest_seen: AtomicBool::new(false),
             hook_ok: AtomicBool::new(false),
@@ -280,6 +288,7 @@ impl Shared {
             baseline: RwLock::new(HashSet::new()),
             internal: RwLock::new(HashSet::new()),
             trusted: RwLock::new(HashSet::new()),
+            session_trusted: RwLock::new(HashSet::new()),
             new_keyboards: Mutex::new(HashSet::new()),
             held_keyboards: AtomicU32::new(0),
             unlock_code: AtomicU32::new(0),
@@ -292,6 +301,12 @@ impl Shared {
     #[inline]
     pub fn blocking(&self) -> bool {
         tick_ms() < self.block_until.load(Acquire) || self.held_keyboards.load(Acquire) > 0
+    }
+
+    /// Mouse input is blocked while an untrusted keyboard/mouse is held or a threat hold runs.
+    #[inline]
+    pub fn mouse_blocked(&self) -> bool {
+        self.keyboard_held() || (tick_ms() < self.block_until.load(Acquire) && self.threat.load(Acquire))
     }
 
     #[inline]
@@ -462,6 +477,16 @@ impl Shared {
             self.reason.store(reason_code(r), Relaxed);
             if !r.is_threat() && !self.deadlines.iter().enumerate().any(|(i, d)| reason_from(i as u32).is_threat() && d.load(Acquire) > now) {
                 self.threat.store(false, Release);
+            }
+        }
+    }
+
+    /// Ends session-only trust for an interface whose device was unplugged.
+    pub fn drop_session_trust(&self, instance_upper: &str) {
+        let was = self.session_trusted.write().map(|mut s| s.remove(instance_upper)).unwrap_or(false);
+        if was {
+            if let Ok(mut t) = self.trusted.write() {
+                t.remove(instance_upper);
             }
         }
     }

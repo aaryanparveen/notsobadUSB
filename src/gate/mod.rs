@@ -173,6 +173,30 @@ pub fn safe_instance_id(id: &str) -> bool {
     !id.is_empty() && id.len() <= 200 && id.bytes().all(|b| b.is_ascii_alphanumeric() || b"&_\\.-#{}".contains(&b))
 }
 
+/// What the user was shown, as a short hash: VID/PID, serial, the raw device and configuration
+/// descriptors and the instance ID. The elevated helper recomputes it from its own fresh read
+/// and refuses to approve if it differs (the device must not show one face and get approved
+/// as another).
+pub fn fingerprint(r: &crate::device::DeviceReport) -> String {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    let mut eat = |b: &[u8]| {
+        for x in b {
+            h ^= *x as u64;
+            h = h.wrapping_mul(0x0100_0000_01b3);
+        }
+        h ^= 0xff;
+        h = h.wrapping_mul(0x0100_0000_01b3);
+    };
+    eat(r.instance.to_uppercase().as_bytes());
+    eat(r.vid_pid().as_bytes());
+    eat(r.serial.as_deref().unwrap_or("").as_bytes());
+    if let Some(u) = &r.usb {
+        eat(&u.device_raw);
+        eat(&u.config_raw);
+    }
+    format!("{h:016x}")
+}
+
 /// True when this process runs elevated (high integrity, admin token).
 pub fn is_elevated() -> bool {
     unsafe { windows_sys::Win32::UI::Shell::IsUserAnAdmin() != 0 }

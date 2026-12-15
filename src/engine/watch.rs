@@ -49,10 +49,13 @@ static CTX: OnceLock<Ctx> = OnceLock::new();
 /// First enumeration tick per USB device instance (upper-case).
 static ARRIVALS: Mutex<Option<HashMap<String, u64>>> = Mutex::new(None);
 
-/// Earliest USB enumeration within the last `window_ms`, if any.
-pub fn earliest_arrival_within(window_ms: u64) -> Option<u64> {
+/// First-enumeration tick per USB device that exposed a keyboard interface.
+static KBD_ARRIVALS: Mutex<Option<HashMap<String, u64>>> = Mutex::new(None);
+
+/// Earliest arrival of a keyboard-class USB device within the last `window_ms`, if any.
+pub fn earliest_keyboard_arrival_within(window_ms: u64) -> Option<u64> {
     let now = crate::win::tick_ms();
-    ARRIVALS.lock().ok().and_then(|a| a.as_ref().and_then(|m| m.values().copied().filter(|t| now.saturating_sub(*t) <= window_ms).min()))
+    KBD_ARRIVALS.lock().ok().and_then(|a| a.as_ref().and_then(|m| m.values().copied().filter(|t| now.saturating_sub(*t) <= window_ms).min()))
 }
 
 fn arrival_tick(usb_root: &str) -> Option<u64> {
@@ -158,7 +161,16 @@ fn on_interface(arrival: bool, class_guid: GUID, path: String) {
         if is_new {
             announce(BlockReason::NewDevice, cfg.settle_ms.load(Relaxed) as u64);
         }
-        if class == IfaceClass::Keyboard {
+        if class == IfaceClass::Keyboard || class == IfaceClass::Mouse {
+            if class == IfaceClass::Keyboard {
+                if let Some(root) = usb_root.as_deref() {
+                    let t = arrival_tick(root).unwrap_or_else(crate::win::tick_ms);
+                    if let Ok(mut k) = KBD_ARRIVALS.lock() {
+                        let m = k.get_or_insert_with(HashMap::new);
+                        m.insert(root.to_uppercase(), t);
+                    }
+                }
+            }
             if is_new {
                 // Deadline first, then mark the keyboard held: the bus must never see a held
                 // keyboard without its deadline (it would read that as 'cap reached').
@@ -167,7 +179,8 @@ fn on_interface(arrival: bool, class_guid: GUID, path: String) {
                 // A keyboard can start typing before Windows announces its interface: show
                 // what got through since THIS device appeared (per-device, not a global tick
                 // another enumeration could move).
-                let since = usb_root.as_deref().and_then(arrival_tick).unwrap_or_else(|| crate::win::tick_ms().saturating_sub(3_000));
+                let now = crate::win::tick_ms();
+                let since = usb_root.as_deref().and_then(arrival_tick).unwrap_or(now).max(now.saturating_sub(3_000));
                 super::hook::request_slipped(since);
                 let _ = ctx.tx.send(Event::UnlockCode(code));
                 let _ = ctx.tx.send(Event::Alert { level: AlertLevel::Danger, class, instance: instance.clone() });
@@ -183,7 +196,21 @@ fn on_interface(arrival: bool, class_guid: GUID, path: String) {
         // the same device later) is treated as new. Internal devices stay (sleep/resume).
         shared.forget_baseline(&upper);
     }
-    if !arrival && class == IfaceClass::Keyboard {
+    if !arrival {
+        // Unplugged: its arrival time no longer says anything about future keys.
+        if let Some(root) = usb_root.as_deref() {
+            let r = root.to_uppercase();
+            for map in [&ARRIVALS, &KBD_ARRIVALS] {
+                if let Ok(mut a) = map.lock() {
+                    if let Some(m) = a.as_mut() {
+                        m.remove(&r);
+                    }
+                }
+            }
+        }
+        shared.drop_session_trust(&upper);
+    }
+    if !arrival && (class == IfaceClass::Keyboard || class == IfaceClass::Mouse) {
         if shared.unhold_keyboard(&upper) {
             let _ = ctx.tx.send(Event::KeyboardGone { instance });
             shared.end_reason(BlockReason::NewKeyboard, 3_000);

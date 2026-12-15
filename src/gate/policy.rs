@@ -314,6 +314,7 @@ pub fn restore_verified(log: Log) -> Result<(), String> {
 
 /// Finishes an interrupted transition. Called at the start of every privileged operation.
 pub fn recover(log: Log) -> Result<(), String> {
+    restore_write_protect(log);
     match phase() {
         Phase::Enabling | Phase::Disabling => {
             log("finishing an interrupted gate change: restoring the previous policy");
@@ -502,14 +503,59 @@ pub fn validate_root(instance: &str) -> Result<u32, String> {
 
 /// Approves a held device for `mode`. Records only the allow entries it actually added.
 pub fn approve(instance: &str, mode: Mode, persist: bool, log: Log) -> Result<Vec<String>, String> {
-    use windows_sys::Win32::Devices::DeviceAndDriverInstallation::CM_Reenumerate_DevNode;
-    const CM_REENUMERATE_SYNCHRONOUS: u32 = 0x1;
-    const CM_REENUMERATE_RETRY_INSTALLATION: u32 = 0x2;
     recover(log)?;
     if phase() != Phase::On {
         return Err("the gate is not on".into());
     }
+    // A one-time approval is only one-time if the service is there to revoke it on unplug.
+    if !persist && super::service::status() != super::service::SvcState::Running {
+        return Err("a one-time approval needs the notsobadUSB service running (it revokes the approval on unplug)".into());
+    }
     validate_root(instance)?;
+    if mode == Mode::StorageReadOnly {
+        write_protect_new_disks(log)?;
+    }
+    let r = approve_inner(instance, mode, log);
+    restore_write_protect(log);
+    let (added, seen, failed) = r?;
+    if mode == Mode::StorageReadOnly {
+        // Checked after the global write-protect is back to normal: only the per-disk
+        // attribute is left, and every disk must report itself write-protected.
+        if let Err(e) = verify_read_only(&seen) {
+            log(&format!("{e}; rolling the approval back"));
+            let _ = remove_allows(&added);
+            uninstall_nodes(&added);
+            sync(false, log);
+            return Err(format!("{e}, so nothing was allowed"));
+        }
+        log("every disk on the device verified read-only");
+    }
+    gate_set(
+        "LastResult",
+        &format!("{} {} · {} allowed, {} not working{}", crate::win::local_timestamp(), instance, seen.len() - failed.len(), failed.len(), if failed.is_empty() { String::new() } else { format!(" ({})", failed.join(", ")) }),
+    );
+    if !persist {
+        let k = reg::create(ONCE_KEY).map_err(|e| format!("once key: error {e}"))?;
+        let mut all = k.multi(instance);
+        all.extend(added.iter().cloned());
+        k.set_multi(instance, &all).map_err(|e| format!("once record: error {e}"))?;
+        k.flush();
+        log("one-time approval: revoked when unplugged");
+    }
+    if !failed.is_empty() {
+        return Err(format!("{} of {} parts did not start; see the gate log", failed.len(), seen.len()));
+    }
+    Ok(added)
+}
+
+type Approved = (Vec<String>, Vec<String>, Vec<String>);
+
+/// Allows the device's blocked nodes in rounds and waits for them to work. Returns
+/// (entries this call added, every node allowed, nodes that did not start).
+fn approve_inner(instance: &str, mode: Mode, log: Log) -> Result<Approved, String> {
+    use windows_sys::Win32::Devices::DeviceAndDriverInstallation::CM_Reenumerate_DevNode;
+    const CM_REENUMERATE_SYNCHRONOUS: u32 = 0x1;
+    const CM_REENUMERATE_RETRY_INSTALLATION: u32 = 0x2;
     let mut added: Vec<String> = Vec::new();
     let mut seen: BTreeSet<String> = BTreeSet::new();
     for round in 0..8 {
@@ -546,28 +592,38 @@ pub fn approve(instance: &str, mode: Mode, persist: bool, log: Log) -> Result<Ve
     if seen.is_empty() {
         return Err("nothing on this device is waiting for approval".into());
     }
+    // Approved means working: every allowed node must get a driver and start (bounded).
+    let pending: Vec<String> = seen.iter().cloned().collect();
+    let t0 = crate::win::tick_ms();
+    let failed = loop {
+        let failed: Vec<String> = pending
+            .iter()
+            .filter(|id| {
+                let ok_driver = super::selftest::driver_installed(id);
+                let started = cfg::locate(id, false).and_then(cfg::status).map(|(st, _)| st & DN_STARTED != 0 && st & DN_HAS_PROBLEM == 0).unwrap_or(false);
+                // A node that vanished (e.g. re-enumerated under a new parent) is not a failure.
+                cfg::locate(id, true).is_some() && !(ok_driver && started)
+            })
+            .cloned()
+            .collect();
+        if failed.is_empty() || crate::win::tick_ms() - t0 > 20_000 {
+            break failed;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(400));
+    };
+    for f in &failed {
+        log(&format!("not working after approval: {f}"));
+    }
     if mode == Mode::StorageReadOnly {
-        // The mode promises read-only: if it cannot be applied, undo the approval.
-        std::thread::sleep(std::time::Duration::from_millis(1500));
-        let n = make_disks_read_only(instance, log);
-        if n == 0 {
-            log("could not set the disk read-only; rolling the approval back");
+        if let Err(e) = set_disks_read_only(&pending, log) {
+            log(&format!("{e}; rolling the approval back"));
             let _ = remove_allows(&added);
             uninstall_nodes(&added);
             sync(false, log);
-            return Err("the disk could not be made read-only, so nothing was allowed".into());
+            return Err(format!("{e}, so nothing was allowed"));
         }
-        log(&format!("{n} disk(s) set read-only"));
     }
-    if !persist {
-        let k = reg::create(ONCE_KEY).map_err(|e| format!("once key: error {e}"))?;
-        let mut all = k.multi(instance);
-        all.extend(added.iter().cloned());
-        k.set_multi(instance, &all).map_err(|e| format!("once record: error {e}"))?;
-        k.flush();
-        log("one-time approval: revoked when unplugged");
-    }
-    Ok(added)
+    Ok((added, pending, failed))
 }
 
 /// Revokes a one-time approval: removes only the allow entries it added and uninstalls those
@@ -602,55 +658,128 @@ fn uninstall_nodes(ids: &[String]) {
     }
 }
 
-/// Sets every disk of the device read-only (until it is unplugged) and dismounts its volumes
-/// so they remount read-only. Returns how many disks were set. Waits up to 10 s for the disk
-/// to appear after the approval.
-fn make_disks_read_only(instance: &str, log: Log) -> usize {
+const STORAGE_POLICIES: &str = r"SYSTEM\CurrentControlSet\Control\StorageDevicePolicies";
+const WP_ABSENT: u32 = 0xFFFF_FFFF;
+
+/// Windows' own switch that write-protects every USB disk that starts while it is set. Set for
+/// the duration of a read-only approval, so the approved disk is write-protected from the
+/// moment its driver loads (no writable window before the per-disk attribute). The previous
+/// value is recorded (flushed) first, so recover() puts it back after a crash.
+fn write_protect_new_disks(log: Log) -> Result<(), String> {
+    let gate = reg::create(super::GATE_KEY).map_err(|e| format!("gate key: error {e}"))?;
+    if gate.dword("WriteProtectPrev").is_none() {
+        let prev = reg::open(STORAGE_POLICIES, false).and_then(|k| k.dword("WriteProtect")).unwrap_or(WP_ABSENT);
+        gate.set_dword("WriteProtectPrev", prev).map_err(|e| format!("write-protect record: error {e}"))?;
+        gate.flush();
+    }
+    let k = reg::create(STORAGE_POLICIES).map_err(|e| format!("storage policy: error {e}"))?;
+    k.set_dword("WriteProtect", 1).map_err(|e| format!("write-protect: error {e}"))?;
+    k.flush();
+    log("USB disks that start now are write-protected until this approval finishes");
+    Ok(())
+}
+
+/// Puts StorageDevicePolicies\WriteProtect back to what it was (no-op when nothing recorded).
+fn restore_write_protect(log: Log) {
+    let Some(gate) = reg::open(super::GATE_KEY, true) else { return };
+    let Some(prev) = gate.dword("WriteProtectPrev") else { return };
+    if let Ok(k) = reg::create(STORAGE_POLICIES) {
+        if prev == WP_ABSENT {
+            k.delete_value("WriteProtect");
+        } else {
+            let _ = k.set_dword("WriteProtect", prev);
+        }
+        k.flush();
+    }
+    gate.delete_value("WriteProtectPrev");
+    gate.flush();
+    log("USB disk write-protect setting restored");
+}
+
+/// Disk interfaces of the allowed nodes, and how many disk nodes there are.
+fn disk_paths(nodes: &[String]) -> (Vec<(String, String)>, usize) {
     use windows_sys::Win32::System::Ioctl::GUID_DEVINTERFACE_DISK;
+    let disk_nodes = nodes.iter().filter(|id| id.to_uppercase().contains("\\DISK&")).count();
+    let paths = nodes.iter().flat_map(|id| cfg::interfaces_of(&GUID_DEVINTERFACE_DISK, id).into_iter().map(move |p| (id.clone(), p))).collect();
+    (paths, disk_nodes)
+}
+
+/// Whether the disk accepts writes (IOCTL_DISK_IS_WRITABLE; needs no access rights).
+/// None = could not ask.
+pub fn disk_writable(path: &str) -> Option<bool> {
+    const IOCTL_DISK_IS_WRITABLE: u32 = 0x0007_0024;
+    const ERROR_WRITE_PROTECT: u32 = 19;
+    let h = crate::win::open_device(path)?;
+    match crate::win::ioctl(&h, IOCTL_DISK_IS_WRITABLE, &[], &mut []) {
+        Ok(_) => Some(true),
+        Err(ERROR_WRITE_PROTECT) => Some(false),
+        Err(_) => None,
+    }
+}
+
+/// Sets EVERY disk of the approved nodes read-only until unplugged (all or nothing) and
+/// dismounts their volumes so they remount read-only. Waits up to 10 s for every disk node
+/// to expose its disk.
+fn set_disks_read_only(nodes: &[String], log: Log) -> Result<(), String> {
     const GENERIC_READ: u32 = 0x8000_0000;
     const GENERIC_WRITE: u32 = 0x4000_0000;
     const IOCTL_DISK_SET_DISK_ATTRIBUTES: u32 = 0x0007_C0F4;
     const FSCTL_DISMOUNT_VOLUME: u32 = 0x0009_0020;
     let t0 = crate::win::tick_ms();
-    loop {
-        let Some(root) = cfg::locate(instance, false) else { return 0 };
-        let mut nodes = Vec::new();
-        subtree(root, &mut nodes);
-        let disks: Vec<(String, String)> = nodes.iter().flat_map(|(_, id)| cfg::interfaces_of(&GUID_DEVINTERFACE_DISK, id).into_iter().map(move |p| (id.clone(), p))).collect();
-        if disks.is_empty() {
-            if crate::win::tick_ms() - t0 > 10_000 {
-                return 0;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(300));
-            continue;
+    let disks = loop {
+        let (paths, disk_nodes) = disk_paths(nodes);
+        if !paths.is_empty() && paths.len() >= disk_nodes {
+            break paths;
         }
-        let mut n = 0;
-        for (id, path) in disks {
-            let Some(h) = crate::win::open_device_access(&path, GENERIC_READ | GENERIC_WRITE) else {
-                log(&format!("could not open {path} to set read-only"));
-                continue;
-            };
-            // SET_DISK_ATTRIBUTES: Version=40, Persist=0 (until unplugged), READ_ONLY bit.
-            let mut a = [0u8; 40];
-            a[0..4].copy_from_slice(&40u32.to_le_bytes());
-            a[8..16].copy_from_slice(&2u64.to_le_bytes());
-            a[16..24].copy_from_slice(&2u64.to_le_bytes());
-            if crate::win::ioctl(&h, IOCTL_DISK_SET_DISK_ATTRIBUTES, &a, &mut []).is_ok() {
-                n += 1;
-                let info = crate::device::storage::read_disk(&id, &path);
-                for v in info.volumes {
-                    if let Some(vh) = crate::win::open_device_access(v.guid_path.trim_end_matches('\\'), GENERIC_READ | GENERIC_WRITE) {
-                        let _ = crate::win::ioctl(&vh, FSCTL_DISMOUNT_VOLUME, &[], &mut []);
-                    }
-                }
+        if crate::win::tick_ms() - t0 > 10_000 {
+            return Err(format!("{} of {} disks appeared", paths.len(), disk_nodes.max(1)));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(300));
+    };
+    for (id, path) in &disks {
+        let h = crate::win::open_device_access(path, GENERIC_READ | GENERIC_WRITE).ok_or_else(|| format!("could not open {path}"))?;
+        // SET_DISK_ATTRIBUTES: Version=40, Persist=0 (until unplugged), READ_ONLY bit.
+        let mut a = [0u8; 40];
+        a[0..4].copy_from_slice(&40u32.to_le_bytes());
+        a[8..16].copy_from_slice(&2u64.to_le_bytes());
+        a[16..24].copy_from_slice(&2u64.to_le_bytes());
+        crate::win::ioctl(&h, IOCTL_DISK_SET_DISK_ATTRIBUTES, &a, &mut []).map_err(|e| format!("could not set {path} read-only (error {e})"))?;
+        for v in crate::device::storage::read_disk(id, path).volumes {
+            if let Some(vh) = crate::win::open_device_access(v.guid_path.trim_end_matches('\\'), GENERIC_READ | GENERIC_WRITE) {
+                let _ = crate::win::ioctl(&vh, FSCTL_DISMOUNT_VOLUME, &[], &mut []);
             }
         }
-        return n;
     }
+    log(&format!("{} disk(s) set read-only", disks.len()));
+    Ok(())
+}
+
+/// Every disk of the approved nodes must report itself write-protected.
+fn verify_read_only(nodes: &[String]) -> Result<(), String> {
+    let (paths, disk_nodes) = disk_paths(nodes);
+    if paths.is_empty() || paths.len() < disk_nodes {
+        return Err("a disk of the device could not be checked".into());
+    }
+    for (_, p) in &paths {
+        if disk_writable(p) != Some(false) {
+            return Err(format!("{p} is still writable"));
+        }
+    }
+    Ok(())
 }
 
 /// One-time roots whose device is no longer present.
 pub fn unplugged_once() -> Vec<String> {
     let Some(k) = reg::open(ONCE_KEY, false) else { return Vec::new() };
     k.values().into_iter().map(|(n, _)| n).filter(|n| cfg::locate(n, false).is_none()).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    /// The system disk answers IOCTL_DISK_IS_WRITABLE as writable (run with --ignored).
+    #[test]
+    #[ignore]
+    fn system_disk_reports_writable() {
+        assert_eq!(super::disk_writable(r"\\.\PhysicalDrive0"), Some(true));
+    }
 }

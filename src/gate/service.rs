@@ -94,7 +94,19 @@ pub fn install() -> Result<(), String> {
     if exe != target {
         // A running old copy cannot be overwritten; stop it first.
         let _ = stop();
-        std::fs::copy(&exe, &target).map_err(|e| format!("copy service binary: {e}"))?;
+        // The stopped process can hold its image for a moment after SERVICE_STOPPED.
+        let mut tries = 0;
+        loop {
+            match std::fs::copy(&exe, &target) {
+                Ok(_) => break,
+                Err(e) if tries < 20 => {
+                    let _ = e;
+                    tries += 1;
+                    std::thread::sleep(std::time::Duration::from_millis(250));
+                }
+                Err(e) => return Err(format!("copy service binary: {e}")),
+            }
+        }
     }
     let cmd = wide(&format!("\"{}\" --service", target.display()));
     unsafe {

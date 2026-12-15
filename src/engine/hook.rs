@@ -16,9 +16,9 @@ use windows_sys::Win32::System::Performance::{QueryPerformanceCounter, QueryPerf
 use windows_sys::Win32::System::Threading::{GetCurrentThread, GetCurrentThreadId, SetThreadPriority, THREAD_PRIORITY_TIME_CRITICAL};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, SendInput};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CallNextHookEx, DispatchMessageW, GetMessageW, HC_ACTION, KBDLLHOOKSTRUCT, LLKHF_INJECTED, LLKHF_UP, MSG, PM_NOREMOVE,
-    PeekMessageW, PostThreadMessageW, SetWindowsHookExW, TranslateMessage, UnhookWindowsHookEx, WH_KEYBOARD_LL, WM_APP,
-    WM_QUIT,
+    CallNextHookEx, DispatchMessageW, GetMessageW, HC_ACTION, KBDLLHOOKSTRUCT, LLKHF_INJECTED, LLKHF_UP, LLMHF_INJECTED,
+    MSG, MSLLHOOKSTRUCT, PM_NOREMOVE, PeekMessageW, PostThreadMessageW, SetWindowsHookExW, TranslateMessage,
+    UnhookWindowsHookEx, WH_KEYBOARD_LL, WH_MOUSE_LL, WM_APP, WM_QUIT,
 };
 
 use super::{BlockReason, Event, KeyEvent, SELFTEST_MAGIC, SELFTEST_VK, Shared, TimingRule};
@@ -29,6 +29,9 @@ const WM_REINSTALL: u32 = WM_APP + 1;
 const WM_SLIPPED: u32 = WM_APP + 2;
 /// A typing rule fired: report what got through before it.
 const WM_SLIPPED_RULE: u32 = WM_APP + 3;
+/// Release a Win/Alt key whose press was delivered before a hold began, masked so the
+/// Start menu / menu bar does not open (wParam = vk).
+const WM_RELEASE_MOD: u32 = WM_APP + 4;
 
 /// The last keys that were allowed through, kept only so that when a threat is detected the
 /// user can see what slipped past before the block. Memory only, a few seconds deep.
@@ -59,10 +62,10 @@ impl Recent {
         }
     }
     /// Keys at or after `tick` (a device cannot have typed before it existed). Time-bounded,
-    /// not gap-based, so an attacker cannot hide earlier keys behind a pause.
+    /// not gap-based, so an attacker cannot hide earlier keys behind a pause. Clears the ring.
     fn take_after(&mut self, tick: u64) -> Vec<KeyEvent> {
         let out: Vec<KeyEvent> = self.all().into_iter().filter(|k| k.tick >= tick).collect();
-        self.forget(tick);
+        self.forget(0);
         out
     }
     /// No recent USB arrival (e.g. a trusted keyboard tripped a rule): show only the
@@ -84,9 +87,7 @@ impl Recent {
             start = i;
         }
         let out = all[start..].to_vec();
-        if let Some(first) = out.first() {
-            self.forget(first.tick);
-        }
+        self.forget(0);
         out
     }
 }
@@ -94,6 +95,11 @@ impl Recent {
 static SHARED: OnceLock<Arc<Shared>> = OnceLock::new();
 static TX: OnceLock<Sender<Event>> = OnceLock::new();
 static HOOK: AtomicPtr<core::ffi::c_void> = AtomicPtr::new(null_mut());
+static MHOOK: AtomicPtr<core::ffi::c_void> = AtomicPtr::new(null_mut());
+/// Tag on our own key-up/mask injections (see `WM_RELEASE_MOD`).
+const MASK_MAGIC: usize = 0x6D61_736B_6E73_6221; // "masknsb!"
+/// Unassigned virtual key used to mask a lone Win/Alt release (as AutoHotkey does).
+const VK_MASK: u16 = 0xE8;
 static HOOK_TID: AtomicU32 = AtomicU32::new(0);
 static QPC_FREQ: AtomicI64 = AtomicI64::new(0);
 
@@ -134,11 +140,26 @@ struct Detector {
     digits_total: u32,
     /// The code the attempt counters belong to; a new code resets them.
     last_want: u32,
+    /// QPC time (us) a Win/Ctrl/Alt key went down, while it is held (0 = up).
+    mod_down: [u64; 3],
+    /// Key-downs that were delivered to Windows (so their key-up must be too).
+    delivered: [u64; 4],
 }
 
 impl Detector {
     const fn new() -> Self {
-        Detector { downs: [0; RING], n_downs: 0, head: 0, dwells: [0; 8], n_dwells: 0, dhead: 0, down_at: [0; 256], code_buf: [0; 6], code_len: 0, last_digit_us: 0, digits_total: 0, last_want: 0 }
+        Detector { downs: [0; RING], n_downs: 0, head: 0, dwells: [0; 8], n_dwells: 0, dhead: 0, down_at: [0; 256], code_buf: [0; 6], code_len: 0, last_digit_us: 0, digits_total: 0, last_want: 0, mod_down: [0; 3], delivered: [0; 4] }
+    }
+    fn set_delivered(&mut self, vk: usize, on: bool) {
+        let (w, b) = (vk / 64, vk % 64);
+        if on {
+            self.delivered[w] |= 1 << b;
+        } else {
+            self.delivered[w] &= !(1 << b);
+        }
+    }
+    fn was_delivered(&self, vk: usize) -> bool {
+        self.delivered[vk / 64] & (1 << (vk % 64)) != 0
     }
     fn reset_timing(&mut self) {
         self.n_downs = 0;
@@ -208,6 +229,20 @@ thread_local! {
     static RECENT: RefCell<Recent> = const { RefCell::new(Recent::new()) };
 }
 
+/// 0 = Win, 1 = Ctrl, 2 = Alt.
+fn mod_index(vk: usize) -> Option<usize> {
+    match vk {
+        0x5B | 0x5C => Some(0),
+        0x11 | 0xA2 | 0xA3 => Some(1),
+        0x12 | 0xA4 | 0xA5 => Some(2),
+        _ => None,
+    }
+}
+
+fn is_modifier(vk: usize) -> bool {
+    mod_index(vk).is_some() || matches!(vk, 0x10 | 0xA0 | 0xA1)
+}
+
 fn digit(vk: u32) -> Option<u8> {
     match vk {
         0x30..=0x39 => Some((vk - 0x30) as u8),
@@ -239,6 +274,10 @@ unsafe extern "system" fn hook_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -
         shared.selftest_seen.store(true, Release);
         return 1;
     }
+    // Our own masked releases (see WM_RELEASE_MOD) must reach Windows.
+    if injected && k.dwExtraInfo == MASK_MAGIC {
+        return unsafe { CallNextHookEx(hook, code, wparam, lparam) };
+    }
     if !shared.armed.load(Relaxed) {
         return unsafe { CallNextHookEx(hook, code, wparam, lparam) };
     }
@@ -247,6 +286,34 @@ unsafe extern "system" fn hook_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -
     let ev = KeyEvent { vk: k.vkCode as u16, scan: k.scanCode as u16, flags: k.flags, up, injected, time: k.time, tick: tick_ms() };
 
     if shared.blocking() {
+        // A key whose press was delivered before the hold began must be released, or it sticks
+        // (and a stuck Win/Ctrl/Alt turns later keys into shortcuts). Win and Alt are released
+        // through a masked injection so the Start menu / menu bar does not open.
+        if up {
+            let release = DET.with(|d| {
+                let mut d = d.borrow_mut();
+                if d.was_delivered(vk) {
+                    d.set_delivered(vk, false);
+                    if let Some(i) = mod_index(vk) {
+                        d.mod_down[i] = 0;
+                    }
+                    Some(matches!(vk, 0x5B | 0x5C | 0x12 | 0xA4 | 0xA5))
+                } else {
+                    None
+                }
+            });
+            match release {
+                Some(true) => {
+                    let tid = HOOK_TID.load(Relaxed);
+                    if tid != 0 {
+                        unsafe { PostThreadMessageW(tid, WM_RELEASE_MOD, vk, 0) };
+                    }
+                    return 1;
+                }
+                Some(false) => return unsafe { CallNextHookEx(hook, code, wparam, lparam) },
+                None => {}
+            }
+        }
         shared.keys_blocked_total.fetch_add(1, Relaxed);
         send(Event::Key(ev));
         // Unlock code: typed digits while an unknown keyboard is held. Hardware keys only
@@ -307,6 +374,37 @@ unsafe extern "system" fn hook_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -
         return 1;
     }
 
+    // R0 machine chord: a BadUSB sends `GUI r` / `CTRL ALT t` as ONE USB report, so Windows
+    // sees the modifier and the key a few microseconds apart. Fingers are never that tight.
+    // Catching it on the chord itself blocks WIN+R before the Run box opens.
+    if !injected && !up && shared.cfg.typing_guard.load(Relaxed) && !is_modifier(vk) {
+        let chord_us = DET.with(|d| {
+            let d = d.borrow();
+            d.mod_down.iter().filter(|&&m| m != 0).map(|&m| t.saturating_sub(m)).min()
+        });
+        if let Some(gap) = chord_us {
+            if gap <= CHORD_US {
+                let settle = shared.cfg.settle_ms.load(Relaxed) as u64;
+                if let Some(started) = shared.block_for(settle, BlockReason::TypingBurst) {
+                    let until = shared.block_until.load(Acquire);
+                    send(Event::Burst { rule: TimingRule::Chord, ms: (gap / 1000) as u32 });
+                    send(if started {
+                        Event::BlockStart { reason: BlockReason::TypingBurst, until }
+                    } else {
+                        Event::BlockExtended { reason: BlockReason::TypingBurst, until }
+                    });
+                }
+                let tid = HOOK_TID.load(Relaxed);
+                if tid != 0 {
+                    unsafe { PostThreadMessageW(tid, WM_SLIPPED_RULE, 0, 0) };
+                }
+                shared.keys_blocked_total.fetch_add(1, Relaxed);
+                send(Event::Key(ev));
+                return 1;
+            }
+        }
+    }
+
     // Typing-speed guard: hardware keystrokes faster or more regular than a human types.
     // Injected input (password managers, AutoHotkey, OSK, IME) cannot come from a USB device.
     if !injected && shared.cfg.typing_guard.load(Relaxed) {
@@ -353,12 +451,52 @@ unsafe extern "system" fn hook_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -
     if !injected {
         RECENT.with(|r| r.borrow_mut().push(ev));
     }
+    DET.with(|d| {
+        let mut d = d.borrow_mut();
+        d.set_delivered(vk, !up);
+        if let Some(i) = mod_index(vk) {
+            d.mod_down[i] = if up || injected { 0 } else if d.mod_down[i] == 0 { t } else { d.mod_down[i] };
+        }
+    });
+    unsafe { CallNextHookEx(hook, code, wparam, lparam) }
+}
+
+/// Max microseconds between a modifier press and a key press for R0 (one USB report).
+const CHORD_US: u64 = 4_000;
+
+/// `WH_MOUSE_LL`: while a threat hold is active (an untrusted keyboard or mouse is held, or a
+/// typing rule fired), mouse input is blocked too: a BadUSB can be a mouse. Ctrl+Alt+Del,
+/// unplugging and the hook-side unlock code still work.
+unsafe extern "system" fn mouse_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    let hook = MHOOK.load(Relaxed);
+    if code != HC_ACTION as i32 || lparam == 0 {
+        return unsafe { CallNextHookEx(hook, code, wparam, lparam) };
+    }
+    let Some(shared) = SHARED.get() else {
+        return unsafe { CallNextHookEx(hook, code, wparam, lparam) };
+    };
+    let m = unsafe { &*(lparam as *const MSLLHOOKSTRUCT) };
+    let _injected = m.flags & LLMHF_INJECTED != 0;
+    if shared.armed.load(Relaxed) && shared.mouse_blocked() {
+        shared.mouse_blocked_total.fetch_add(1, Relaxed);
+        return 1;
+    }
     unsafe { CallNextHookEx(hook, code, wparam, lparam) }
 }
 
 fn install_new() -> Result<*mut core::ffi::c_void, u32> {
     let h = unsafe { SetWindowsHookExW(WH_KEYBOARD_LL, Some(hook_proc), GetModuleHandleW(std::ptr::null()), 0) };
     if h.is_null() { Err(unsafe { GetLastError() }) } else { Ok(h) }
+}
+
+fn install_mouse() {
+    let h = unsafe { SetWindowsHookExW(WH_MOUSE_LL, Some(mouse_proc), GetModuleHandleW(std::ptr::null()), 0) };
+    if !h.is_null() {
+        let old = MHOOK.swap(h, AcqRel);
+        if !old.is_null() {
+            unsafe { UnhookWindowsHookEx(old) };
+        }
+    }
 }
 
 /// Make-before-break: the new hook is live before the old one is removed, so there is
@@ -370,6 +508,7 @@ fn reinstall() -> (bool, u32) {
             if !old.is_null() {
                 unsafe { UnhookWindowsHookEx(old) };
             }
+            install_mouse();
             if let Some(s) = SHARED.get() {
                 s.hook_ok.store(true, Release);
             }
@@ -383,6 +522,10 @@ fn uninstall() {
     let h = HOOK.swap(null_mut(), AcqRel);
     if !h.is_null() {
         unsafe { UnhookWindowsHookEx(h) };
+    }
+    let m = MHOOK.swap(null_mut(), AcqRel);
+    if !m.is_null() {
+        unsafe { UnhookWindowsHookEx(m) };
     }
     if let Some(s) = SHARED.get() {
         s.hook_ok.store(false, Release);
@@ -409,12 +552,17 @@ pub fn spawn_thread() -> Option<u32> {
                 if r == 0 || r == -1 {
                     break;
                 }
+                if msg.hwnd.is_null() && msg.message == WM_RELEASE_MOD {
+                    release_masked(msg.wParam as u16);
+                    continue;
+                }
                 if msg.hwnd.is_null() && msg.message == WM_SLIPPED_RULE {
-                    // After a USB arrival in the last minute: everything since the EARLIEST such
-                    // arrival (time-bounded, cannot be hidden by pauses or by plugging in a
-                    // second device). Otherwise only the machine-speed run, which keeps the
-                    // user's own earlier typing off the screen.
-                    let since = super::watch::earliest_arrival_within(60_000);
+                    // If a keyboard-class device arrived in the last minute: everything since
+                    // the earliest such arrival, capped at 10 s back (time-bounded, cannot be
+                    // hidden by pauses). Otherwise only the machine-speed run, which keeps the
+                    // user's own earlier typing off the screen. The ring is cleared either way.
+                    let now = tick_ms();
+                    let since = super::watch::earliest_keyboard_arrival_within(60_000).map(|t| t.max(now.saturating_sub(10_000)));
                     let slipped = RECENT.with(|r| match since {
                         Some(t) => r.borrow_mut().take_after(t),
                         None => r.borrow_mut().take_burst(),
@@ -468,6 +616,17 @@ pub fn request_slipped(since_tick: u64) {
     if tid != 0 {
         unsafe { PostThreadMessageW(tid, WM_SLIPPED, since_tick as usize, 0) };
     }
+}
+
+/// Releases a Win/Alt key whose press reached Windows before a hold: a masked key first, so
+/// Windows sees "Win + something" and does not open the Start menu (or the menu bar for Alt).
+fn release_masked(vk: u16) {
+    let mk = |v: u16, flags| INPUT {
+        r#type: INPUT_KEYBOARD,
+        Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: v, wScan: 0, dwFlags: flags, time: 0, dwExtraInfo: MASK_MAGIC } },
+    };
+    let inputs = [mk(VK_MASK, 0), mk(VK_MASK, KEYEVENTF_KEYUP), mk(vk, KEYEVENTF_KEYUP)];
+    unsafe { SendInput(inputs.len() as u32, inputs.as_ptr(), std::mem::size_of::<INPUT>() as i32) };
 }
 
 /// Injects the tagged F24 press/release. The hook swallows it and sets `selftest_seen`.

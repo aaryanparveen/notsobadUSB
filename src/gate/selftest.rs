@@ -144,10 +144,13 @@ pub fn blocked_in_setupapi(instance: &str) -> bool {
     let text = String::from_utf8_lossy(&bytes[bytes.len().saturating_sub(4 << 20)..]).to_lowercase();
     let head = format!("device install (hardware initiated) - {}]", instance.to_lowercase());
     let Some(start) = text.rfind(&head) else { return false };
-    let section = &text[start..];
-    let end = section.find("<<<  [exit status").map(|e| e + 40).unwrap_or(section.len().min(20_000));
-    let sec = &section[..end.min(section.len())];
-    sec.contains("blocked by policy") || sec.contains("0xe0000248")
+    // This instance's own section only: never past the next section header.
+    let rest = &text[start + head.len()..];
+    let section = &rest[..rest.find(">>>  [").unwrap_or(rest.len())];
+    // It must have finished, with Windows' policy-block status, and say why.
+    let Some(exit) = section.find("<<<  [exit status:") else { return false };
+    let exit_line = section[exit..].lines().next().unwrap_or("");
+    exit_line.contains("failure(0xe0000248)") && section[..exit].contains("installation of device is blocked by policy")
 }
 
 /// Waits until a probe's block shows up in the install log (and it still has no driver).
@@ -283,5 +286,9 @@ mod tests {
     fn parses_blocked_probe_from_real_log() {
         assert!(super::blocked_in_setupapi(r"SWD\notsobadUSB\GateProbe62208734"));
         assert!(!super::blocked_in_setupapi(r"SWD\notsobadUSB\DoesNotExist1"));
+        assert!(super::blocked_in_setupapi(r"SWD\notsobadUSB\GateCompat63982859"));
+        // An installed probe has no blocked section (allowed devices install through the
+        // kernel fast path and leave no install section at all).
+        assert!(!super::blocked_in_setupapi(r"SWD\notsobadUSB\GateControl63982859"));
     }
 }
