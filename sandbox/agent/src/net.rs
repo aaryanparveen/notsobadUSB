@@ -681,7 +681,7 @@ mod tests {
         b.extend([6, 8, 10, 0, 0, 1, 8, 8, 8, 8]);
         b.extend([51, 4, 0, 0, 0x0E, 0x10]);
         // PoisonTap: the whole IPv4 space in two halves, via the device.
-        b.extend([121, 10, 1, 0, 10, 0, 0, 1, 1, 128, 10, 0, 0, 1]);
+        b.extend([121, 12, 1, 0, 10, 0, 0, 1, 1, 128, 10, 0, 0, 1]);
         let wpad = b"http://10.0.0.1/wpad.dat";
         b.push(252);
         b.push(wpad.len() as u8);

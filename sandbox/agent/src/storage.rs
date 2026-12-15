@@ -453,6 +453,9 @@ mod tests {
         let e = &mut d[root + 32..root + 64];
         e[0..11].copy_from_slice(b"EVIL    EXE");
         e[11] = 0x02;
+        let e = &mut d[root + 64..root + 96];
+        e[0..11].copy_from_slice(b"TESTVOL    ");
+        e[11] = 0x08; // volume label entry
         d[4 * 512..4 * 512 + 20].copy_from_slice(b"[autorun]\r\nopen=x\r\n\0");
         d
     }

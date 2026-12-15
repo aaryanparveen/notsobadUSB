@@ -305,7 +305,7 @@ pub mod tests {
     #[test]
     fn hostile_strings_are_tidied() {
         let mut b = device_bytes("1-4", 1, 5, 3, 1, 2, 0);
-        b[0..6].copy_from_slice(b"a\tb\nc");
+        b[0..6].copy_from_slice(b"a\tb\nc\0");
         b[256..288].fill(b'x'); // no terminator at all
         let d = parse_device(&b).unwrap();
         assert_eq!(d.path, "abc");
