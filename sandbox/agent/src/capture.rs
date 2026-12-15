@@ -9,11 +9,11 @@ use std::io::{BufWriter, Write};
 use std::os::fd::{AsRawFd, RawFd};
 use std::path::Path;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicI32, AtomicU64, Ordering};
 use std::sync::mpsc::{RecvTimeoutError, sync_channel};
 use std::time::Duration;
 
-use crate::agent::{self, config, out, stopping};
+use crate::agent::{self, config, incomplete_once, out, stopping};
 use crate::usbmon::{
     self, HDR_LEN, Hdr, MON_IOCG_STATS, MON_IOCT_RING_SIZE, MON_IOCX_GET, SetupMemory,
 };
@@ -31,6 +31,12 @@ struct Pcap {
 
 static PCAP: Mutex<Option<Pcap>> = Mutex::new(None);
 static PKT_DROPPED: AtomicU64 = AtomicU64::new(0);
+/// PKT_DROPPED as last reported.
+static PKT_REPORTED: AtomicU64 = AtomicU64::new(0);
+/// The usbmon fd (for its drop counter), -1 before start.
+static MON_FD: AtomicI32 = AtomicI32::new(-1);
+/// The kernel ring's drop count as last reported.
+static RING_REPORTED: AtomicU64 = AtomicU64::new(0);
 
 #[repr(C)]
 struct MonGet {
@@ -83,6 +89,7 @@ pub fn start() {
         }
     };
     let fd = f.as_raw_fd();
+    MON_FD.store(fd, Ordering::Release);
     let _ = crate::sys::ioctl_int(fd, MON_IOCT_RING_SIZE, RING);
     match File::create(PCAP_PATH) {
         Ok(pf) => {
@@ -98,7 +105,7 @@ pub fn start() {
         Err(e) => out().error(&format!("usbmon: cannot create {PCAP_PATH}: {e}")),
     }
     let (tx, rx) = sync_channel::<Item>(1024);
-    std::thread::spawn(move || emitter(rx, fd));
+    std::thread::spawn(move || emitter(rx));
     std::thread::spawn(move || reader(f, tx));
     out().status(&format!("usbmon: capturing all buses into {PCAP_PATH}"));
 }
@@ -165,43 +172,60 @@ fn reader(f: File, tx: std::sync::mpsc::SyncSender<Item>) {
     }
 }
 
-fn emitter(rx: std::sync::mpsc::Receiver<Item>, fd: RawFd) {
-    let mut reported = 0u64;
+fn emitter(rx: std::sync::mpsc::Receiver<Item>) {
+    let mut checked = std::time::Instant::now();
     loop {
         match rx.recv_timeout(Duration::from_secs(2)) {
             Ok(it) => {
-                if stopping() {
-                    continue;
+                if !stopping() {
+                    if let Some(f) = usbmon::pkt_fields(&it.hdr, &it.data, it.class, it.setup) {
+                        let refs: Vec<&str> = f.iter().map(String::as_str).collect();
+                        out().emit("PKT", &refs);
+                    }
                 }
-                if let Some(f) = usbmon::pkt_fields(&it.hdr, &it.data, it.class, it.setup) {
-                    let refs: Vec<&str> = f.iter().map(String::as_str).collect();
-                    out().emit("PKT", &refs);
-                }
-                continue;
             }
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => return,
         }
-        if stopping() {
-            continue;
+        // Every 2 s, busy or idle.
+        if checked.elapsed() >= Duration::from_secs(2) && !stopping() {
+            checked = std::time::Instant::now();
+            report_drops();
         }
-        let d = PKT_DROPPED.load(Ordering::Relaxed);
-        if d > reported {
-            out().status(&format!(
-                "usbmon: {} packet line(s) not sent, the host link is too slow (they are in the pcap)",
-                d - reported
-            ));
-            reported = d;
-        }
-        let mut stats = [0u32; 2];
-        // SAFETY: MON_IOCG_STATS fills struct mon_bin_stats { u32 queued; u32 dropped }.
-        if unsafe { crate::sys::ioctl_ptr(fd, MON_IOCG_STATS, stats.as_mut_ptr()) }.is_ok()
-            && stats[1] > 0
-        {
-            out().status(&format!(
-                "usbmon: the kernel ring lost {} event(s)",
-                stats[1]
-            ));
+    }
+}
+
+/// Packet lines that never went out (the link is too slow) and events the kernel's ring
+/// lost: said as STATUS with the count, and once as INCOMPLETE. Also called by STOP before
+/// FINAL, so drops right before the end are not missed.
+pub fn report_drops() {
+    let d = PKT_DROPPED.load(Ordering::Relaxed);
+    let before = PKT_REPORTED.swap(d, Ordering::AcqRel);
+    if d > before {
+        out().status(&format!(
+            "usbmon: {} packet line(s) not sent, the host link is too slow (they are in the guest's pcap)",
+            d - before
+        ));
+        incomplete_once(
+            "usbmon-pkt",
+            "usbmon: some USB packets were not sent to the host (the link was too slow); the packet view is incomplete",
+        );
+    }
+    let fd: RawFd = MON_FD.load(Ordering::Acquire);
+    if fd < 0 {
+        return;
+    }
+    let mut stats = [0u32; 2];
+    // SAFETY: MON_IOCG_STATS fills struct mon_bin_stats { u32 queued; u32 dropped }.
+    if unsafe { crate::sys::ioctl_ptr(fd, MON_IOCG_STATS, stats.as_mut_ptr()) }.is_ok() {
+        let lost = u64::from(stats[1]);
+        let before = RING_REPORTED.swap(lost, Ordering::AcqRel);
+        if lost > before {
+            out().status(&format!("usbmon: the kernel ring lost {lost} event(s)"));
+            incomplete_once(
+                "usbmon-ring",
+                "usbmon: the kernel's capture ring overflowed and lost USB events",
+            );
         }
     }
 }

@@ -369,6 +369,7 @@ fn stop() -> ! {
     attach::detach_all();
     // Let usbmon and the watchers see the disconnect before the capture is closed.
     std::thread::sleep(Duration::from_millis(700));
+    capture::report_drops();
     for unit in storage::kill_children() {
         out().emit(
             "INCOMPLETE",

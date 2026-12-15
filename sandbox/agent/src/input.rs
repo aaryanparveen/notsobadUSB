@@ -8,6 +8,8 @@ pub const EV_KEY: u16 = 1;
 pub const EV_REL: u16 = 2;
 pub const EV_ABS: u16 = 3;
 pub const EV_LED: u16 = 0x11;
+/// EV_SYN code: the kernel's event buffer overflowed and events were thrown away.
+pub const SYN_DROPPED: u16 = 3;
 pub const LED_NUML: u16 = 0;
 pub const LED_CAPSL: u16 = 1;
 /// _IOW('E', 0x90, int)
@@ -29,6 +31,41 @@ pub fn parse_events(b: &[u8]) -> Vec<Event> {
             value: i32::from_le_bytes([c[20], c[21], c[22], c[23]]),
         })
         .collect()
+}
+
+/// The kernel lost events of this device (its evdev buffer overflowed).
+pub fn is_syn_dropped(ev: &Event) -> bool {
+    ev.typ == EV_SYN && ev.code == SYN_DROPPED
+}
+
+/// Key tokens waiting to go out together: a device typing fast costs one line per batch,
+/// never a dropped key.
+#[derive(Default)]
+pub struct KeyBatch {
+    toks: Vec<String>,
+}
+
+impl KeyBatch {
+    /// Tokens per line at most (a line stays far below the host's 64 KiB cap).
+    pub const MAX: usize = 256;
+
+    pub fn push(&mut self, t: String) {
+        self.toks.push(t);
+    }
+
+    pub fn full(&self) -> bool {
+        self.toks.len() >= Self::MAX
+    }
+
+    /// The line to send: `KEY <token>` for one, `KEYS <token>\t<token>...` for more (the
+    /// host turns it back into one KEY per token). Tokens never hold a tab or line break.
+    pub fn take(&mut self) -> Option<(&'static str, Vec<String>)> {
+        match self.toks.len() {
+            0 => None,
+            1 => Some(("KEY", std::mem::take(&mut self.toks))),
+            _ => Some(("KEYS", std::mem::take(&mut self.toks))),
+        }
+    }
 }
 
 /// An event to write to an evdev node (time zero: the kernel stamps it).
@@ -559,6 +596,41 @@ mod tests {
             k.feed(&key(c, 1));
         }
         assert!(k.down.len() <= 32);
+    }
+
+    #[test]
+    fn keys_are_batched_never_dropped() {
+        let mut b = KeyBatch::default();
+        assert!(b.take().is_none());
+        b.push("a".into());
+        assert_eq!(b.take(), Some(("KEY", vec!["a".to_string()])));
+        assert!(b.take().is_none());
+        let mut k = Keys::default();
+        let mut typed = 0;
+        for i in 0..1000u32 {
+            let code = [30u16, 48, 46, 57, 28][i as usize % 5];
+            if let Some(t) = k.feed(&key(code, 1)) {
+                b.push(t);
+                typed += 1;
+            }
+            k.feed(&key(code, 0));
+        }
+        assert!(b.full());
+        let (kind, toks) = b.take().unwrap();
+        assert_eq!(kind, "KEYS");
+        assert_eq!(toks.len(), typed);
+        assert_eq!(&toks[..5], &["a", "b", "c", " ", "ENTER"]);
+        assert!(toks.iter().all(|t| !t.contains(['\t', '\r', '\n'])));
+        assert!(is_syn_dropped(&Event {
+            typ: EV_SYN,
+            code: SYN_DROPPED,
+            value: 0
+        }));
+        assert!(!is_syn_dropped(&Event {
+            typ: EV_SYN,
+            code: 0,
+            value: 0
+        }));
     }
 
     #[test]

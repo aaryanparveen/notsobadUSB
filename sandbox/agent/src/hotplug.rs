@@ -10,8 +10,8 @@ use std::path::Path;
 use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
-use crate::agent::{out, stopping};
-use crate::input::{self, Keys, Mouse};
+use crate::agent::{incomplete_once, out, stopping};
+use crate::input::{self, KeyBatch, Keys, Mouse};
 use crate::proto::{escape, hex, tidy};
 use crate::{net, storage, sys, sysfs, tty};
 
@@ -164,10 +164,22 @@ fn grab_failed(name: &str, why: &str) {
         out().status(&format!(
             "input: {name} went away before it could be grabbed ({why})"
         ));
+        incomplete_once(
+            &format!("grab-{name}"),
+            &format!(
+                "input {name}: went away before it could be grabbed; anything it typed meanwhile is not recorded"
+            ),
+        );
         return;
     }
     out().status(&format!("input: {name}: {why}"));
     out().error(&format!("input {name} could not be grabbed; detaching"));
+    incomplete_once(
+        &format!("grab-{name}"),
+        &format!(
+            "input {name}: could not be held exclusively ({why}); the device was detached, so what it would type is not recorded"
+        ),
+    );
     crate::attach::detach_for_safety();
 }
 
@@ -182,40 +194,58 @@ fn input_reader(name: String, f: File, label: String) {
             .push((name.clone(), c));
     }
     let mut f = f;
+    let fd = f.as_raw_fd();
     let mut keys = Keys::default();
     let mut buf = vec![0u8; input::EVENT_LEN * 64];
-    let (mut window, mut shown, mut dropped) = (Instant::now(), 0u32, 0u32);
-    let why = loop {
-        let n = match f.read(&mut buf) {
-            Ok(0) => break "end of file".to_string(),
-            Ok(n) => n,
-            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
-            Err(e) => break e.to_string(),
-        };
-        for ev in input::parse_events(&buf[..n]) {
-            if let Some(t) = keys.feed(&ev) {
-                if window.elapsed() >= Duration::from_secs(1) {
-                    if dropped > 0 {
-                        out().emit(
-                            "RAW",
-                            &[&format!(
-                                "{dropped} more keys in that second (too fast to show one by one)"
-                            )],
-                        );
-                    }
-                    (window, shown, dropped) = (Instant::now(), 0, 0);
-                }
-                shown += 1;
-                if shown <= 500 {
-                    out().emit("KEY", &[&t]);
-                } else {
-                    dropped += 1;
-                }
-            } else {
-                MOUSE.lock().unwrap_or_else(|p| p.into_inner()).feed(&ev);
-            }
+    // Keys go out in batches: whatever arrived within 100 ms (at most KeyBatch::MAX) is one
+    // line, so a device typing faster than the link never loses a key here. If the reader
+    // still falls behind, the kernel says SYN_DROPPED and the record says INCOMPLETE.
+    const WINDOW: Duration = Duration::from_millis(100);
+    let mut batch = KeyBatch::default();
+    let mut oldest: Option<Instant> = None;
+    let flush = |b: &mut KeyBatch| {
+        if let Some((kind, toks)) = b.take() {
+            let refs: Vec<&str> = toks.iter().map(String::as_str).collect();
+            out().emit(kind, &refs);
         }
     };
+    let why = loop {
+        let wait = oldest.map_or(1000, |t| {
+            WINDOW.saturating_sub(t.elapsed()).as_millis().max(1) as i32
+        });
+        if sys::poll_in(fd, wait).unwrap_or(true) {
+            let n = match f.read(&mut buf) {
+                Ok(0) => break "end of file".to_string(),
+                Ok(n) => n,
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(e) => break e.to_string(),
+            };
+            for ev in input::parse_events(&buf[..n]) {
+                if input::is_syn_dropped(&ev) {
+                    incomplete_once(
+                        &format!("syn-dropped-{name}"),
+                        &format!(
+                            "input {name}: the kernel dropped input events (its buffer overflowed); some keys may be missing"
+                        ),
+                    );
+                } else if let Some(t) = keys.feed(&ev) {
+                    oldest.get_or_insert_with(Instant::now);
+                    batch.push(t);
+                    if batch.full() {
+                        flush(&mut batch);
+                        oldest = None;
+                    }
+                } else {
+                    MOUSE.lock().unwrap_or_else(|p| p.into_inner()).feed(&ev);
+                }
+            }
+        }
+        if oldest.is_some_and(|t| t.elapsed() >= WINDOW) {
+            flush(&mut batch);
+            oldest = None;
+        }
+    };
+    flush(&mut batch);
     GRABBED
         .lock()
         .unwrap_or_else(|p| p.into_inner())
@@ -353,7 +383,13 @@ fn net_capture(name: String) {
         let frame = &buf[..n.min(buf.len())];
         if window.elapsed() >= Duration::from_secs(1) {
             if dropped > 0 {
-                out().status(&format!("net: {dropped} more frame(s) on {name} in that second not shown (they are in the pcap)"));
+                out().status(&format!("net: {dropped} more frame(s) on {name} in that second not shown (they are in the guest's pcap)"));
+                incomplete_once(
+                    &format!("net-rate-{name}"),
+                    &format!(
+                        "net {name}: more than 100 frames a second; some frames are not shown"
+                    ),
+                );
             }
             (window, shown, dropped) = (Instant::now(), 0, 0);
         }
