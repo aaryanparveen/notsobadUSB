@@ -947,11 +947,12 @@ struct Extractor<'a> {
 #[derive(Clone, Copy)]
 enum FileData<'c> {
     Clusters(Span<'c>),
-    /// The unnamed $DATA of an MFT record, or the named stream.
+    /// The unnamed $DATA of an MFT record, or the named stream at this index with this raw
+    /// name.
     Mft {
         vol: &'c NtfsVol,
         rec: u64,
-        stream: Option<&'c str>,
+        stream: Option<(usize, &'c str)>,
     },
 }
 
@@ -2995,6 +2996,19 @@ fn ex_entry(
 fn parse_exfat_dir(data: &[u8], cap: usize) -> ExDir {
     let mut d = ExDir::default();
     let n = data.len() / 32;
+    // The `sc` entries after `i` are present and every one is a secondary of the given kind
+    // (live: 0xC0..=0xFF; deleted: InUse clear, 0x40..=0x7F).
+    let secondaries = |i: usize, sc: usize, live: bool| {
+        i + sc < n
+            && (1..=sc).all(|k| {
+                let t = byte(ent(data, i + k), 0);
+                if live {
+                    t >= 0xC0
+                } else {
+                    (0x40..=0x7F).contains(&t)
+                }
+            })
+    };
     let mut i = 0;
     while i < n {
         let e = ent(data, i);
@@ -3004,18 +3018,20 @@ fn parse_exfat_dir(data: &[u8], cap: usize) -> ExDir {
         }
         let sc = usize::from(byte(e, 1));
         if t == 0x05 {
-            // A deleted File entry set: its checksum covered the InUse bits, so it is not
-            // checked; the stream and name entries must still be there.
-            if (2..=18).contains(&sc) && i + sc < n {
-                if d.gone.len() < MAX_DELETED {
-                    if let Some(g) = ex_entry(data, i, sc, 0x40, 0x41, true) {
+            // A deleted File entry set. Its checksum covered the InUse bits, so it cannot be
+            // checked; it is taken (and skipped as a whole) only when all its secondaries are
+            // deleted secondaries and it parses. Anything else advances one entry, so a crafted
+            // deleted entry cannot swallow the live sets after it.
+            if (2..=18).contains(&sc) && secondaries(i, sc, false) {
+                if let Some(g) = ex_entry(data, i, sc, 0x40, 0x41, true) {
+                    if d.gone.len() < MAX_DELETED {
                         d.gone.push(g);
                     }
+                    i += sc + 1;
+                    continue;
                 }
-                i += sc + 1;
-            } else {
-                i += 1;
             }
+            i += 1;
             continue;
         }
         if t & 0x80 == 0 {
@@ -3031,16 +3047,9 @@ fn parse_exfat_dir(data: &[u8], cap: usize) -> ExDir {
                 i += 1;
             }
             0x85 => {
-                if !(2..=18).contains(&sc) {
-                    d.bad_sets += 1;
-                    i += 1;
-                    continue;
-                }
-                if i + sc >= n {
-                    d.bad_sets += 1;
-                    break;
-                }
-                if byte(ent(data, i + 1), 0) != 0xC0 {
+                // A rejected set advances one entry only: its real secondaries are then
+                // skipped as strays, and no File entry hidden inside it is lost.
+                if !(2..=18).contains(&sc) || !secondaries(i, sc, true) {
                     d.bad_sets += 1;
                     i += 1;
                     continue;
@@ -3048,15 +3057,21 @@ fn parse_exfat_dir(data: &[u8], cap: usize) -> ExDir {
                 let set = data.get(i * 32..(i + sc + 1) * 32).unwrap_or(&[]);
                 if exfat_set_checksum(set) != u16_at(e, 2) {
                     d.bad_csum += 1;
-                    i += sc + 1;
+                    i += 1;
                     continue;
                 }
                 match ex_entry(data, i, sc, 0xC0, 0xC1, false) {
-                    Some(x) if d.entries.len() < cap => d.entries.push(x),
-                    Some(_) => {}
-                    None => d.bad_sets += 1,
+                    Some(x) => {
+                        if d.entries.len() < cap {
+                            d.entries.push(x);
+                        }
+                        i += sc + 1;
+                    }
+                    None => {
+                        d.bad_sets += 1;
+                        i += 1;
+                    }
                 }
-                i += sc + 1;
             }
             _ => i += 1, // bitmap, upcase, GUID, padding, stray secondaries
         }
@@ -3705,8 +3720,8 @@ struct NtNode {
     atime: u64,
     /// A record no longer in use: what is left of a deleted file.
     deleted: bool,
-    /// Alternate data streams: name and size.
-    streams: Vec<(String, u64)>,
+    /// Alternate data streams: raw name, name as shown, size.
+    streams: Vec<(String, String, u64)>,
     streams_capped: bool,
 }
 
@@ -3761,7 +3776,7 @@ impl NtNode {
             streams: m
                 .streams
                 .iter()
-                .map(|(n, d)| (clean_name(n), d.size))
+                .map(|(n, d)| (n.clone(), clean_name(n), d.size))
                 .collect(),
             streams_capped: m.streams_capped,
         })
@@ -4068,6 +4083,34 @@ fn extend_system_file(rel: &str) -> bool {
             .is_some_and(|d| d.len() == 20 && d.bytes().all(|b| b.is_ascii_digit()))
 }
 
+/// Listing paths for streams shown as `shown` on `host`: `host:name`, with `<2>`, `<3>`...
+/// added when different raw names show the same; true when that happened.
+fn stream_paths(host: &str, shown: &[&str]) -> (Vec<String>, bool) {
+    let mut used: HashSet<String> = HashSet::new();
+    let mut collided = false;
+    let mut out = Vec::with_capacity(shown.len());
+    for name in shown {
+        let mut p = format!("{host}:{name}");
+        let mut k = 2;
+        while used.contains(&p) && k < 64 {
+            collided = true;
+            p = format!("{host}:{name}<{k}>");
+            k += 1;
+        }
+        used.insert(p.clone());
+        out.push(p);
+    }
+    (out, collided)
+}
+
+fn stream_tag(name: &str) -> &'static str {
+    if name == "Zone.Identifier" {
+        FLAG_ZONE_ID
+    } else {
+        FLAG_ADS
+    }
+}
+
 /// One NTFS name ready to be listed.
 struct NtItem {
     path: String,
@@ -4075,9 +4118,10 @@ struct NtItem {
     name: String,
     meta: FileMeta,
     extra: Vec<&'static str>,
-    /// The MFT record holding the data, when there is one, and the stream for an ADS.
+    /// The MFT record holding the data, when there is one, and for an ADS the stream's
+    /// index in the record and its raw name (the shown name may be ambiguous).
     rec: Option<u64>,
-    stream: Option<String>,
+    stream: Option<(usize, String)>,
 }
 
 /// What extract() needs to reach MFT records.
@@ -4350,6 +4394,7 @@ fn walk_ntfs(ctx: &mut Ctx, b: &[u8], vol_off: u64) -> Option<String> {
     let (mut orphans, mut deep, mut capped, mut in_meta, mut sys_meta, mut ads_capped) =
         (0usize, 0, 0, 0, 0, 0);
     let mut multi: Vec<(u64, Vec<String>)> = Vec::new();
+    let mut collisions: Vec<u64> = Vec::new();
     let mut in_root: HashSet<(u64, &str)> = HashSet::new();
     for (&no, r) in recs.iter().chain(gone.iter()) {
         capped += usize::from(r.capped);
@@ -4415,23 +4460,23 @@ fn walk_ntfs(ctx: &mut Ctx, b: &[u8], vol_off: u64) -> Option<String> {
         // Alternate data streams hang off the record's first listed name.
         if let (Some(host), false) = (paths.first(), r.deleted) {
             ads_capped += usize::from(r.streams_capped);
-            for (sname, ssize) in &r.streams {
-                let tag = if sname == "Zone.Identifier" {
-                    FLAG_ZONE_ID
-                } else {
-                    FLAG_ADS
-                };
+            let shown: Vec<&str> = r.streams.iter().map(|(_, c, _)| c.as_str()).collect();
+            let (spaths, collided) = stream_paths(host, &shown);
+            if collided {
+                collisions.push(no);
+            }
+            for (k, ((raw, sname, ssize), spath)) in r.streams.iter().zip(spaths).enumerate() {
                 items.push(NtItem {
-                    path: format!("{host}:{sname}"),
+                    path: spath,
                     name: sname.clone(),
                     meta: FileMeta {
                         dir: false,
                         size: *ssize,
                         ..m
                     },
-                    extra: vec![tag],
+                    extra: vec![stream_tag(sname)],
                     rec: Some(no),
-                    stream: Some(sname.clone()),
+                    stream: Some((k, raw.clone())),
                 });
             }
         }
@@ -4484,10 +4529,15 @@ fn walk_ntfs(ctx: &mut Ctx, b: &[u8], vol_off: u64) -> Option<String> {
     // Streams on the root directory itself (`\:name`): record 5 is otherwise never listed.
     if let Some(r) = &root_rec {
         ads_capped += usize::from(r.streams_capped);
-        for (n, d) in &r.streams {
-            let name = clean_name(n);
+        let shown: Vec<String> = r.streams.iter().map(|(n, _)| clean_name(n)).collect();
+        let shown_ref: Vec<&str> = shown.iter().map(String::as_str).collect();
+        let (spaths, collided) = stream_paths("\\", &shown_ref);
+        if collided {
+            collisions.push(NTFS_ROOT);
+        }
+        for (k, (((raw, d), name), spath)) in r.streams.iter().zip(shown).zip(spaths).enumerate() {
             items.push(NtItem {
-                path: format!("\\:{name}"),
+                path: spath,
                 meta: FileMeta {
                     dir: false,
                     size: d.size,
@@ -4499,13 +4549,9 @@ fn walk_ntfs(ctx: &mut Ctx, b: &[u8], vol_off: u64) -> Option<String> {
                     deleted: false,
                     ntfs: true,
                 },
-                extra: vec![if name == "Zone.Identifier" {
-                    FLAG_ZONE_ID
-                } else {
-                    FLAG_ADS
-                }],
+                extra: vec![stream_tag(&name)],
                 rec: Some(NTFS_ROOT),
-                stream: Some(name.clone()),
+                stream: Some((k, raw.clone())),
                 name,
             });
         }
@@ -4526,7 +4572,7 @@ fn walk_ntfs(ctx: &mut Ctx, b: &[u8], vol_off: u64) -> Option<String> {
         let data = it.rec.map(|rec| FileData::Mft {
             vol: &vol,
             rec,
-            stream: it.stream.as_deref(),
+            stream: it.stream.as_ref().map(|(k, raw)| (*k, raw.as_str())),
         });
         ctx.push_file(e, data);
     }
@@ -4562,6 +4608,12 @@ fn walk_ntfs(ctx: &mut Ctx, b: &[u8], vol_off: u64) -> Option<String> {
                 "{capped} MFT records have more than {MAX_LINKS} names; the rest are not listed"
             ),
         );
+    }
+    collisions.sort_unstable();
+    for no in collisions.iter().take(16) {
+        ctx.note(format!(
+            "MFT record {no}: alternate data streams whose names differ only in characters that cannot be shown; the later ones are listed as name<2>, name<3>..."
+        ));
     }
     if ads_capped > 0 {
         ctx.gap(
@@ -4857,7 +4909,7 @@ fn extract_mft(
     entry: &Entry,
     vol: &NtfsVol,
     rec: u64,
-    stream: Option<&str>,
+    stream: Option<(usize, &str)>,
     cap: Cap,
 ) {
     let raw = match rec.checked_mul(vol.rs) {
@@ -4889,10 +4941,11 @@ fn extract_mft(
             res: m.data_res.take(),
             runs: m.data_runs.take(),
         }),
-        Some(name) => {
-            let i = m.streams.iter().position(|(n, _)| clean_name(n) == name);
-            i.map(|i| m.streams.swap_remove(i).1)
-        }
+        // The listed stream by index, and only if its raw name is still the same.
+        Some((i, raw)) => match m.streams.get(i) {
+            Some((n, _)) if n == raw => Some(m.streams.swap_remove(i).1),
+            _ => None,
+        },
     };
     let Some(d) = data else {
         if m.attr_list {
@@ -4906,7 +4959,10 @@ fn extract_mft(
         } else if stream.is_some() {
             ctx.gap(
                 reason::EXTRACT_SKIPPED,
-                format!("{}: stream not found on a second read", entry.path),
+                format!(
+                    "{}: the stream changed or vanished on a second read; not extracted",
+                    entry.path
+                ),
             );
         } else {
             FileOut::new(entry, 0).finish(ctx); // no unnamed $DATA: an empty stream
@@ -7790,5 +7846,85 @@ mod tests {
         assert!(!odd_time(Some(0), None, None, false));
         assert_eq!(days_from_civil(2000, 2, 29), 11_016);
         assert_eq!(unix_time(2024, 1, 2, 3, 4, 0), Some(1_704_164_640));
+    }
+
+    #[test]
+    fn exfat_sets_cannot_swallow_live_sets() {
+        let pad = |mut v: Vec<u8>| {
+            v.resize(40 * 32, 0);
+            v
+        };
+        // A deleted File entry claiming 18 secondaries, right before a live set.
+        let mut del = vec![0u8; 32];
+        del[0] = 0x05;
+        del[1] = 18;
+        let data = pad([del, ex_set("live.exe", 0x20, 6, 10, 0x01)].concat());
+        let d = parse_exfat_dir(&data, 100);
+        let names: Vec<&str> = d.entries.iter().map(|e| e.name.as_str()).collect();
+        assert_eq!(names, ["live.exe"]);
+        assert!(d.gone.is_empty());
+        // A live File entry with 18 "secondaries" and a bad checksum.
+        let mut bad = vec![0u8; 32];
+        bad[0] = 0x85;
+        bad[1] = 18;
+        let data = pad([bad, ex_set("live.exe", 0x20, 6, 10, 0x01)].concat());
+        let d = parse_exfat_dir(&data, 100);
+        assert_eq!(d.entries.len(), 1);
+        assert_eq!(d.entries[0].name, "live.exe");
+        // A set with a valid checksum whose second "secondary" is the next File entry.
+        let b = ex_set("inner.exe", 0x20, 6, 10, 0x01);
+        let mut a = ex_set("outer.txt", 0x20, 6, 10, 0x01);
+        a[1] = 2;
+        a.truncate(64);
+        a.extend_from_slice(&b[..32]);
+        let c = exfat_set_checksum(&a);
+        put16(&mut a, 2, c);
+        let data = pad([a, b[32..].to_vec()].concat());
+        let d = parse_exfat_dir(&data, 100);
+        let names: Vec<&str> = d.entries.iter().map(|e| e.name.as_str()).collect();
+        assert_eq!(names, ["inner.exe"]);
+        // A genuine deleted set is still read and skipped as a whole.
+        let mut g = ex_set("gone.exe", 0x20, 8, 10, 0x01);
+        for k in 0..g.len() / 32 {
+            g[k * 32] &= 0x7F;
+        }
+        let data = pad([g, ex_set("live.exe", 0x20, 6, 10, 0x01)].concat());
+        let d = parse_exfat_dir(&data, 100);
+        assert_eq!(d.gone.len(), 1);
+        assert_eq!(d.gone[0].name, "gone.exe");
+        assert_eq!(d.entries.len(), 1);
+    }
+
+    #[test]
+    fn ntfs_streams_with_colliding_shown_names() {
+        let mut img = ntfs_image();
+        let rec = nt_record(
+            1,
+            1,
+            &[
+                nt_si(0x20, FT),
+                nt_fn(30, 1, "doc.txt", 3),
+                nt_attr_res(0x80, b"hello"),
+                nt_attr_res_named(0x80, "x\u{1}", b"first"),
+                nt_attr_res_named(0x80, "x\u{2}", b"second"),
+            ],
+        );
+        put(&mut img, nt_rec_off(31), &rec);
+        let f = run(img.clone());
+        let a = find(&f, "\\folder\\doc.txt:x\u{FFFD}");
+        let b = find(&f, "\\folder\\doc.txt:x\u{FFFD}<2>");
+        assert_eq!((a.size, b.size), (5, 6));
+        assert!(has_note(&f, "cannot be shown"), "{f:#?}");
+        let (_, got) = extract_with(
+            &mut Mem::new(img, 512),
+            Limits::default(),
+            ExtractLimits::default(),
+            &|e| e.path.contains(":x"),
+        );
+        assert_eq!(got["\\folder\\doc.txt:x\u{FFFD}"].data, b"first");
+        assert_eq!(got["\\folder\\doc.txt:x\u{FFFD}<2>"].data, b"second");
+        let (p, c) = stream_paths("\\f", &["a", "a<2>", "a"]);
+        assert!(c);
+        assert_eq!(p, ["\\f:a", "\\f:a<2>", "\\f:a<3>"]);
     }
 }
