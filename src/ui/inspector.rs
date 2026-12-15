@@ -34,7 +34,7 @@ pub fn show(app: &mut App, ctx: &Context, ui: &mut Ui, r: Rect) {
         if has("double-extension") || has("rtl-override") || (has("shortcut") && has("hidden-dir"))
         {
             2
-        } else if c.files.iter().any(|f| !f.flags.is_empty()) {
+        } else if c.files.iter().any(|f| !f.flags.is_empty()) || c.listing_incomplete() {
             1
         } else {
             0
@@ -2056,6 +2056,9 @@ fn storage_summary(c: &CaptureView) -> String {
     let files = c.files.iter().filter(|f| !f.dir).count();
     let risky: Vec<&CapFile> = c.files.iter().filter(|f| !f.flags.is_empty()).collect();
     out.push(format!("{files} files, {} folders", c.files.len() - files));
+    if c.listing_incomplete() {
+        out.push("The listing is incomplete (a limit or read error cut it short).".into());
+    }
     if !risky.is_empty() {
         out.push(format!("{} to look at:", risky.len()));
         for f in risky.iter().take(6) {
@@ -2171,6 +2174,18 @@ fn captured_storage(cx: &mut Cx, ui: &Ui, p: &Painter, c: &mut Col, cap: &Captur
     );
     c.y += 12.0;
     sec(cx, p, c, "FILES", Some(&note));
+    if cap.listing_incomplete() {
+        wrap_text(
+            cx,
+            p,
+            c,
+            "Incomplete listing: a limit or read error cut it short, so files may be missing. The notes above say where.",
+            ui_f(12.5),
+            AMBER,
+            17.0,
+        );
+        c.y += 4.0;
+    }
     if cap.files.is_empty() {
         wrap_text(
             cx,

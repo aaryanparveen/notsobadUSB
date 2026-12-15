@@ -172,6 +172,17 @@ pub struct CapFile {
     pub flags: Vec<String>,
 }
 
+impl CaptureView {
+    /// The stick's listing is incomplete: a limit, budget, loop or read error cut it short
+    /// (the parser prefixes those notes with "incomplete: "), files were dropped, or a unit
+    /// could not be read at all. Whatever was not listed can't be called clean.
+    pub fn listing_incomplete(&self) -> bool {
+        self.files_dropped > 0
+            || self.disk_notes.iter().any(|n| n.contains("incomplete: "))
+            || self.disks.iter().any(|d| !d.error.is_empty())
+    }
+}
+
 impl CapDisk {
     fn parse(t: &str) -> Option<CapDisk> {
         let f: Vec<&str> = t.split('\t').collect();
