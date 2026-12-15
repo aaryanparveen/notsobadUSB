@@ -137,3 +137,114 @@ pub fn data_dir() -> std::path::PathBuf {
         .unwrap_or_else(|| std::path::PathBuf::from("."));
     base.join("goodUSB")
 }
+
+/// A Win32 handle closed on drop.
+pub struct Handle(pub windows_sys::Win32::Foundation::HANDLE);
+
+impl Drop for Handle {
+    fn drop(&mut self) {
+        if !self.0.is_null() && self.0 != windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE {
+            unsafe { windows_sys::Win32::Foundation::CloseHandle(self.0) };
+        }
+    }
+}
+
+/// Opens a device path for metadata queries only (no read/write access requested).
+pub fn open_device(path: &str) -> Option<Handle> {
+    open_device_access(path, 0)
+}
+
+pub fn open_device_access(path: &str, access: u32) -> Option<Handle> {
+    use windows_sys::Win32::Storage::FileSystem::{CreateFileW, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING};
+    let w = wide(path);
+    let h = unsafe {
+        CreateFileW(w.as_ptr(), access, FILE_SHARE_READ | FILE_SHARE_WRITE, std::ptr::null(), OPEN_EXISTING, 0, std::ptr::null_mut())
+    };
+    if h == windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE || h.is_null() { None } else { Some(Handle(h)) }
+}
+
+/// DeviceIoControl with byte buffers. Returns bytes written or the Win32 error.
+pub fn ioctl(h: &Handle, code: u32, input: &[u8], output: &mut [u8]) -> Result<usize, u32> {
+    let mut ret = 0u32;
+    let ok = unsafe {
+        windows_sys::Win32::System::IO::DeviceIoControl(
+            h.0,
+            code,
+            if input.is_empty() { std::ptr::null() } else { input.as_ptr() as *const _ },
+            input.len() as u32,
+            if output.is_empty() { std::ptr::null_mut() } else { output.as_mut_ptr() as *mut _ },
+            output.len() as u32,
+            &mut ret,
+            std::ptr::null_mut(),
+        )
+    };
+    if ok != 0 { Ok(ret as usize) } else { Err(unsafe { windows_sys::Win32::Foundation::GetLastError() }) }
+}
+
+/// In-place variant: the same buffer is input and output (hub IOCTLs work this way).
+pub fn ioctl_inplace(h: &Handle, code: u32, buf: &mut [u8]) -> Result<usize, u32> {
+    let mut ret = 0u32;
+    let ok = unsafe {
+        windows_sys::Win32::System::IO::DeviceIoControl(
+            h.0,
+            code,
+            buf.as_ptr() as *const _,
+            buf.len() as u32,
+            buf.as_mut_ptr() as *mut _,
+            buf.len() as u32,
+            &mut ret,
+            std::ptr::null_mut(),
+        )
+    };
+    if ok != 0 { Ok(ret as usize) } else { Err(unsafe { windows_sys::Win32::Foundation::GetLastError() }) }
+}
+
+pub fn le16(b: &[u8], off: usize) -> u16 {
+    b.get(off..off + 2).map(|s| u16::from_le_bytes([s[0], s[1]])).unwrap_or(0)
+}
+pub fn le32(b: &[u8], off: usize) -> u32 {
+    b.get(off..off + 4).map(|s| u32::from_le_bytes([s[0], s[1], s[2], s[3]])).unwrap_or(0)
+}
+pub fn le64(b: &[u8], off: usize) -> u64 {
+    b.get(off..off + 8).map(|s| u64::from_le_bytes(s.try_into().unwrap())).unwrap_or(0)
+}
+
+/// Reads a GUID stored little-endian at `off`.
+pub fn guid_at(b: &[u8], off: usize) -> Option<GUID> {
+    let s = b.get(off..off + 16)?;
+    Some(GUID {
+        data1: u32::from_le_bytes([s[0], s[1], s[2], s[3]]),
+        data2: u16::from_le_bytes([s[4], s[5]]),
+        data3: u16::from_le_bytes([s[6], s[7]]),
+        data4: s[8..16].try_into().ok()?,
+    })
+}
+
+/// FILETIME (100 ns since 1601, UTC) to local `YYYY-MM-DD HH:MM:SS`.
+pub fn filetime_local(ft: u64) -> String {
+    use windows_sys::Win32::Foundation::{FILETIME, SYSTEMTIME};
+    use windows_sys::Win32::System::Time::{FileTimeToSystemTime, SystemTimeToTzSpecificLocalTime};
+    let f = FILETIME { dwLowDateTime: ft as u32, dwHighDateTime: (ft >> 32) as u32 };
+    let mut utc: SYSTEMTIME = unsafe { std::mem::zeroed() };
+    let mut loc: SYSTEMTIME = unsafe { std::mem::zeroed() };
+    unsafe {
+        if FileTimeToSystemTime(&f, &mut utc) == 0 {
+            return format!("FILETIME {ft}");
+        }
+        if SystemTimeToTzSpecificLocalTime(std::ptr::null(), &utc, &mut loc) == 0 {
+            loc = utc;
+        }
+    }
+    format!("{:04}-{:02}-{:02} {:02}:{:02}:{:02}", loc.wYear, loc.wMonth, loc.wDay, loc.wHour, loc.wMinute, loc.wSecond)
+}
+
+pub fn human_bytes(n: u64) -> String {
+    const U: [&str; 6] = ["B", "KB", "MB", "GB", "TB", "PB"];
+    let mut v = n as f64;
+    let mut i = 0;
+    while v >= 1000.0 && i < U.len() - 1 {
+        v /= 1000.0;
+        i += 1;
+    }
+    if i == 0 { format!("{n} B") } else { format!("{v:.2} {}", U[i]) }
+}

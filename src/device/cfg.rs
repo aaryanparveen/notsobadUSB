@@ -103,22 +103,44 @@ pub fn instance_from_path(path: &str) -> String {
     s.replace('#', "\\").to_uppercase()
 }
 
-/// Walks up the device tree from `instance` and returns the first `USB\` ancestor (or itself).
+/// The USB *device* node (the one attached to a hub port) that `instance` belongs to.
+/// Climbs from a HID/storage/interface child through `USB\..&MI_xx` composite nodes and
+/// stops below the first hub.
 pub fn usb_root(instance: &str) -> Option<String> {
     let mut dn = locate(instance, false)?;
-    for _ in 0..10 {
+    let mut best = None;
+    for _ in 0..12 {
         let id = device_id(dn)?;
-        if id.len() > 4 && id[..4].eq_ignore_ascii_case("USB\\") && !is_hub_or_controller(&id) {
-            return Some(id);
+        let is_usb = id.len() > 4 && id[..4].eq_ignore_ascii_case("USB\\");
+        if is_usb {
+            if is_hub(dn, &id) {
+                break;
+            }
+            best = Some(id);
+        } else if best.is_some() {
+            break;
         }
-        dn = parent(dn)?;
+        match parent(dn) {
+            Some(p) => dn = p,
+            None => break,
+        }
     }
-    None
+    best
 }
 
-fn is_hub_or_controller(id: &str) -> bool {
-    let u = id.to_uppercase();
-    u.starts_with("USB\\ROOT_HUB")
+/// True for root hubs and external hubs.
+pub fn is_hub(dn: u32, id: &str) -> bool {
+    if id.to_uppercase().starts_with("USB\\ROOT_HUB") {
+        return true;
+    }
+    use windows_sys::Win32::Devices::Properties::DEVPKEY_Device_Service;
+    match prop_str(dn, &DEVPKEY_Device_Service) {
+        Some(s) => {
+            let s = s.to_ascii_lowercase();
+            s == "usbhub" || s == "usbhub3" || s == "usbhub20"
+        }
+        None => false,
+    }
 }
 
 // ---------------------------------------------------------------- properties
@@ -259,4 +281,50 @@ pub fn all_props(dn: u32) -> Vec<(DEVPROPKEY, PropValue)> {
 
 pub fn key_id(k: &DEVPROPKEY) -> String {
     format!("{{{}}} {}", guid_str(&k.fmtid), k.pid)
+}
+
+/// Present device-interface paths of class `guid` that belong to `instance`.
+pub fn interfaces_of(guid: &GUID, instance: &str) -> Vec<String> {
+    use windows_sys::Win32::Devices::DeviceAndDriverInstallation::{
+        CM_GET_DEVICE_INTERFACE_LIST_PRESENT, CM_Get_Device_Interface_ListW, CM_Get_Device_Interface_List_SizeW,
+    };
+    let w = wide(instance);
+    for _ in 0..3 {
+        let mut len = 0u32;
+        if unsafe { CM_Get_Device_Interface_List_SizeW(&mut len, guid, w.as_ptr(), CM_GET_DEVICE_INTERFACE_LIST_PRESENT) } != CR_SUCCESS {
+            return Vec::new();
+        }
+        if len <= 1 {
+            return Vec::new();
+        }
+        let mut buf = vec![0u16; len as usize];
+        let r = unsafe { CM_Get_Device_Interface_ListW(guid, w.as_ptr(), buf.as_mut_ptr(), len, CM_GET_DEVICE_INTERFACE_LIST_PRESENT) };
+        if r == CR_SUCCESS {
+            return multi_sz(&buf);
+        }
+        if r != CR_BUFFER_SMALL {
+            break;
+        }
+    }
+    Vec::new()
+}
+
+/// Reads a string value from a device node's hardware (`software == false`) or driver key.
+pub fn devnode_reg_string(dn: u32, software: bool, name: &str) -> Option<String> {
+    use windows_sys::Win32::Devices::DeviceAndDriverInstallation::{
+        CM_Open_DevNode_Key, CM_REGISTRY_HARDWARE, CM_REGISTRY_SOFTWARE, RegDisposition_OpenExisting,
+    };
+    use windows_sys::Win32::System::Registry::{HKEY, KEY_READ, RegCloseKey, RegQueryValueExW};
+    let mut hk: HKEY = std::ptr::null_mut();
+    let flags = if software { CM_REGISTRY_SOFTWARE } else { CM_REGISTRY_HARDWARE };
+    if unsafe { CM_Open_DevNode_Key(dn, KEY_READ, 0, RegDisposition_OpenExisting, &mut hk, flags) } != CR_SUCCESS {
+        return None;
+    }
+    let n = wide(name);
+    let mut buf = [0u16; 512];
+    let mut cb = (buf.len() * 2) as u32;
+    let mut ty = 0u32;
+    let r = unsafe { RegQueryValueExW(hk, n.as_ptr(), std::ptr::null(), &mut ty, buf.as_mut_ptr() as *mut u8, &mut cb) };
+    unsafe { RegCloseKey(hk) };
+    (r == 0).then(|| from_wide(&buf[..(cb as usize / 2).min(buf.len())]))
 }

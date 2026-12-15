@@ -161,7 +161,7 @@ fn on_interface(arrival: bool, class_guid: GUID, path: String) {
         };
         if now_empty {
             let _ = ctx.tx.send(Event::KeyboardGone { instance });
-            shared.shorten_to(3_000);
+            shared.end_reason(BlockReason::NewKeyboard, 3_000);
         }
     }
 }

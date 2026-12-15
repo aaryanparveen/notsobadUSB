@@ -224,7 +224,7 @@ pub fn spawn(engine: Engine, rx: Receiver<Event>, ui: Sender<Stamped>, wake: Box
             if outgoing.is_empty() && !quit {
                 continue;
             }
-            let record_keys = episode_threat || shared.threat.load(Acquire) || shared.cfg.log_all_keys.load(Relaxed);
+            let record_keys = shared.cfg.journal_keys.load(Relaxed);
             let stamp = local_timestamp();
             let clock = local_clock();
             let tick = tick_ms();

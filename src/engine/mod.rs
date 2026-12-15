@@ -171,14 +171,20 @@ pub struct Config {
     pub typing_guard: AtomicBool,
     pub burst_keys: AtomicU32,
     pub burst_avg_ms: AtomicU32,
-    pub log_all_keys: AtomicBool,
+    /// Write keystroke codes to the journal. Off by default: the hook cannot tell keyboards
+    /// apart, so the capture can include the user's own typing. Captures stay in memory and
+    /// the user exports them explicitly.
+    pub journal_keys: AtomicBool,
     pub selftest_every_s: AtomicU32,
 }
 
 /// State shared by every engine thread.
 pub struct Shared {
     pub armed: AtomicBool,
+    /// Max of `deadlines`; the only thing the hook reads per keystroke.
     pub block_until: AtomicU64,
+    /// One deadline per [`BlockReason`], so ending one reason never ends another.
+    pub deadlines: [AtomicU64; 5],
     pub threat: AtomicBool,
     pub reason: AtomicU32,
     pub keys_blocked_total: AtomicU64,
@@ -195,6 +201,7 @@ impl Shared {
         Shared {
             armed: AtomicBool::new(false),
             block_until: AtomicU64::new(0),
+            deadlines: [const { AtomicU64::new(0) }; 5],
             threat: AtomicBool::new(false),
             reason: AtomicU32::new(0),
             keys_blocked_total: AtomicU64::new(0),
@@ -207,7 +214,7 @@ impl Shared {
                 typing_guard: AtomicBool::new(true),
                 burst_keys: AtomicU32::new(8),
                 burst_avg_ms: AtomicU32::new(20),
-                log_all_keys: AtomicBool::new(false),
+                journal_keys: AtomicBool::new(false),
                 selftest_every_s: AtomicU32::new(120),
             },
             baseline: RwLock::new(HashSet::new()),
@@ -229,12 +236,13 @@ impl Shared {
         reason_from(self.reason.load(Relaxed))
     }
 
-    /// Extends the block window to at least `ms` from now. Lock-free; hook-safe.
+    /// Extends the block window for `reason` to at least `ms` from now. Lock-free; hook-safe.
     /// Returns `Some(true)` if this started a new block, `Some(false)` if it extended one,
     /// `None` if the existing window already covered it.
     pub fn block_for(&self, ms: u64, reason: BlockReason) -> Option<bool> {
         let now = tick_ms();
         let until = now + ms;
+        self.deadlines[reason as usize].fetch_max(until, AcqRel);
         let prev = self.block_until.fetch_max(until, AcqRel);
         if reason.is_threat() {
             self.threat.store(true, Release);
@@ -246,10 +254,35 @@ impl Shared {
         if prev >= until { None } else { Some(started) }
     }
 
-    /// Ends the block window `ms` from now unless it already ends sooner.
-    pub fn shorten_to(&self, ms: u64) {
-        let target = tick_ms() + ms;
-        let _ = self.block_until.fetch_min(target, AcqRel);
+    /// Ends `reason`'s part of the block `grace_ms` from now. Other reasons keep their deadlines.
+    pub fn end_reason(&self, reason: BlockReason, grace_ms: u64) {
+        let target = tick_ms() + grace_ms;
+        let _ = self.deadlines[reason as usize].fetch_min(target, AcqRel);
+        self.recompute();
+    }
+
+    /// Clears every deadline (user override / disarm).
+    pub fn clear_all(&self) {
+        for d in &self.deadlines {
+            d.store(0, Release);
+        }
+        self.block_until.store(0, Release);
+    }
+
+    fn recompute(&self) {
+        let max = self.deadlines.iter().map(|d| d.load(Acquire)).max().unwrap_or(0);
+        self.block_until.store(max, Release);
+        // The strongest reason still active becomes the displayed reason.
+        let now = tick_ms();
+        let best = [BlockReason::NewKeyboard, BlockReason::TypingBurst, BlockReason::Manual, BlockReason::KeyboardArrival, BlockReason::NewDevice]
+            .into_iter()
+            .find(|r| self.deadlines[*r as usize].load(Acquire) > now);
+        if let Some(r) = best {
+            self.reason.store(reason_code(r), Relaxed);
+            if !r.is_threat() && !self.deadlines.iter().enumerate().any(|(i, d)| reason_from(i as u32).is_threat() && d.load(Acquire) > now) {
+                self.threat.store(false, Release);
+            }
+        }
     }
 
     pub fn is_known(&self, instance_upper: &str) -> bool {
@@ -335,7 +368,7 @@ impl Engine {
             return;
         }
         self.shared.armed.store(false, Release);
-        self.shared.block_until.store(0, Release);
+        self.shared.clear_all();
         self.shared.threat.store(false, Release);
         if let Some(tid) = self.hook_thread.lock().unwrap().take() {
             hook::stop_thread(tid);
@@ -352,7 +385,7 @@ impl Engine {
 
     /// Ends the current block immediately (user override).
     pub fn release(&self) {
-        self.shared.block_until.store(0, Release);
+        self.shared.clear_all();
         if let Ok(mut k) = self.shared.new_keyboards.lock() {
             k.clear();
         }
