@@ -1,7 +1,9 @@
-//! Reading what a captured HID device sends: a small, bounded HID report-descriptor walk (to
-//! find which report ID is the keyboard and which the mouse, and where the consumer-control
-//! and system-control fields are) and decoders that turn keyboard reports into what the device
-//! tried to type, and media/launch/power reports into the buttons it pressed. Everything here
+//! Reading what a captured HID device sends. A bounded walk of the HID report descriptor
+//! builds a field map for every report ID (where each Input field sits, its usages, logical
+//! range and size, with Push/Pop, Report ID and extended usages handled as Windows' parser
+//! handles them), and decoders turn reports into what the device tried to type (every Input
+//! field on usage page 0x07, array or bitmap, at any bit offset and in any collection), the
+//! media/launch/power buttons it pressed and how it moved the pointer. Everything here
 //! handles device-supplied bytes, so every loop is bounded and every index is checked.
 
 /// Report IDs of the device's keyboard and mouse collections (None = no report IDs used, or
@@ -9,9 +11,13 @@
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Layout {
     pub uses_ids: bool,
+    /// The first report ID that carries input in a Keyboard or Keypad collection (or is
+    /// declared inside one). Decoding does not depend on it: see [`ReportMap`].
     pub keyboard_id: Option<u8>,
     pub mouse_id: Option<u8>,
+    /// A Keyboard (01:06) or Keypad (01:07) top-level collection, extended usages included.
     pub has_keyboard: bool,
+    /// A Mouse (01:02) or Pointer (01:01) top-level collection.
     pub has_mouse: bool,
     /// A Consumer Control collection (usage page 0x0C, usage 0x01): media and launch keys.
     pub has_consumer: bool,
@@ -61,16 +67,227 @@ pub struct CtlReport {
     pub n_fields: u8,
 }
 
+// ------------------------------------------------------------------ report field map
+
+/// Report descriptors are read up to this size; a transfer is never decoded past it either.
+pub const MAX_DESCRIPTOR: usize = 4096;
+/// Most keys decoded as held at once in one report (an NKRO bitmap has about 110 real keys);
+/// more is flagged in [`Keys::overflow`].
+pub const MAX_HELD: usize = 256;
+/// Most reports decoded from one transfer; more is flagged by [`ReportMap::split`].
+pub const MAX_PIECES: usize = 512;
+/// Push items nested deeper than this make the map lossy.
+const MAX_PUSH: usize = 64;
+
+/// The kind of top-level collection an item sits in, as Windows binds its drivers.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Tlc {
+    #[default]
+    Other,
+    /// Keyboard (01:06) or Keypad (01:07): kbdhid.
+    Keyboard,
+    /// Mouse (01:02) or Pointer (01:01): mouhid.
+    Mouse,
+    /// Consumer Control (0C:01).
+    Consumer,
+    /// System Control (01:80).
+    System,
+}
+
+/// One Input field of a report, as the descriptor declares it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Field {
+    /// Bit offset in the report payload (report ID removed).
+    pub bit: u32,
+    /// Bits per element, 1..=32.
+    pub size: u8,
+    /// Elements.
+    pub count: u32,
+    /// Array (each element holds the index of a pressed usage) rather than variable (one
+    /// element per usage: a bitmap, or values).
+    pub array: bool,
+    pub relative: bool,
+    pub logical_min: i32,
+    pub logical_max: i32,
+    /// Usages in declared order as (page, first, last) runs: a Usage item is a run of one, a
+    /// Usage Minimum/Maximum pair a longer one. Short usages carry the Usage Page in force
+    /// at the main item (as Windows reads them); extended (4-byte) ones their own page.
+    pub usages: Vec<(u16, u16, u16)>,
+    /// Usages counted through each run (for lookups by index).
+    ends: Vec<u64>,
+    pub tlc: Tlc,
+}
+
+/// The Input fields of one report ID.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Report {
+    /// Report ID (0 when the descriptor uses none).
+    pub id: u8,
+    /// Input bits declared for it (payload, report ID excluded), padding included.
+    pub bits: u32,
+    pub fields: Vec<Field>,
+    /// Some field holds keyboard usages (page 0x07).
+    pub keys: bool,
+    /// Some field is a pointer's: in a Mouse/Pointer collection, X/Y/wheel, or a digitizer.
+    pub pointer: bool,
+    /// Some field holds consumer controls (page 0x0C, outside a mouse) or system controls.
+    pub controls: bool,
+}
+
+impl Report {
+    /// Payload bytes (report ID excluded).
+    pub fn byte_len(&self) -> usize {
+        (self.bits as usize).div_ceil(8)
+    }
+
+    /// It types, points or presses something we decode.
+    pub fn decodable(&self) -> bool {
+        self.keys || self.pointer || self.controls
+    }
+}
+
+/// Every report ID of one HID interface and its Input fields.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ReportMap {
+    pub uses_ids: bool,
+    pub reports: Vec<Report>,
+    /// Why decoding may miss input this descriptor declares (empty: nothing known).
+    pub lossy: Vec<String>,
+}
+
+/// One report taken from a transfer.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Piece {
+    /// Report ID (None without report IDs).
+    pub id: Option<u8>,
+    /// Bytes of the transfer it took, report ID included.
+    pub len: usize,
+    /// None: it matches no keyboard, pointer or consumer/system control report of the map
+    /// (an undeclared report ID, or a report of fields we do not decode).
+    pub decoded: Option<Decoded>,
+}
+
+/// What one report holds.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Decoded {
+    /// Some when the report has key fields (even with nothing held).
+    pub keys: Option<Keys>,
+    /// Consumer/system controls held, as (page, usage); Some when the report has such fields.
+    pub controls: Option<Vec<(u16, u16)>>,
+    pub pointer: Option<Pointer>,
+    /// More keys or controls were held than decoded ([`MAX_HELD`] of each).
+    pub overflow: bool,
+}
+
+/// The keys one report holds.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Keys {
+    /// Modifiers as in a boot report: LCTRL LSHIFT LALT LWIN RCTRL RSHIFT RALT RWIN.
+    pub mods: u8,
+    /// Other keys held (page 0x07 usages), in report order, each once.
+    pub held: Vec<u16>,
+    /// ErrorRollOver, POSTFail or ErrorUndefined: the keyboard cannot tell which keys are
+    /// held, and the report changes nothing (Windows keeps the previous state).
+    pub rollover: bool,
+    /// More than [`MAX_HELD`] keys held: the rest were not decoded.
+    pub overflow: bool,
+}
+
+/// What one report does with the pointer.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Pointer {
+    /// Buttons held (bit 0 = button 1; a digitizer's tip switch counts as button 1).
+    pub buttons: u32,
+    /// Relative movement.
+    pub dx: i32,
+    pub dy: i32,
+    pub wheel: i32,
+    /// Absolute position (tablets, touch, absolute mice).
+    pub x: Option<i32>,
+    pub y: Option<i32>,
+}
+
+impl ReportMap {
+    pub fn report(&self, id: u8) -> Option<&Report> {
+        self.reports.iter().find(|r| r.id == id)
+    }
+
+    /// The longest input report in bytes, report ID included: the size Windows reads in one
+    /// interrupt transfer.
+    pub fn max_input_len(&self) -> usize {
+        self.reports
+            .iter()
+            .map(|r| r.byte_len().saturating_add(self.uses_ids as usize))
+            .max()
+            .unwrap_or(0)
+            .min(MAX_DESCRIPTOR)
+    }
+
+    /// Splits one transfer into reports and decodes each. A transfer can carry several
+    /// reports back to back (Windows' HID class driver splits them the same way), so after
+    /// each report the next starts where its declared length ends. A short report is
+    /// decoded as far as it goes. The flag is set when more than [`MAX_PIECES`] reports were
+    /// in it (the rest are not decoded).
+    pub fn split(&self, data: &[u8]) -> (Vec<Piece>, bool) {
+        let mut rest = &data[..data.len().min(MAX_DESCRIPTOR)];
+        let mut out = Vec::new();
+        while !rest.is_empty() {
+            if out.len() >= MAX_PIECES {
+                return (out, true);
+            }
+            let (id, body) = if self.uses_ids {
+                (Some(rest[0]), &rest[1..])
+            } else {
+                (None, rest)
+            };
+            let Some(r) = self.report(id.unwrap_or(0)) else {
+                out.push(Piece {
+                    id,
+                    len: rest.len(),
+                    decoded: None,
+                });
+                break;
+            };
+            let n = r.byte_len();
+            let (this, next) = if n == 0 || body.len() <= n {
+                (body, &body[body.len()..])
+            } else {
+                body.split_at(n)
+            };
+            out.push(Piece {
+                id,
+                len: this.len() + self.uses_ids as usize,
+                decoded: r.decodable().then(|| decode(r, this)),
+            });
+            rest = next;
+        }
+        (out, false)
+    }
+}
+
 /// Global items that matter for field layout (saved by Push, restored by Pop).
 #[derive(Clone, Copy, Default)]
 struct Globals {
-    page: u32,
+    page: u16,
     lmin: i32,
-    lmax: i32,
     lmax_raw: u32,
+    lmax_size: u8,
     rsize: u32,
     rcount: u32,
     rid: u8,
+}
+
+impl Globals {
+    /// Logical Maximum, signed unless that puts it below the minimum (a descriptor writing
+    /// 255 as `25 FF` means 255).
+    fn lmax(&self) -> i32 {
+        let s = signed(self.lmax_raw, self.lmax_size as usize);
+        if s < self.lmin {
+            self.lmax_raw.min(i32::MAX as u32) as i32
+        } else {
+            s
+        }
+    }
 }
 
 /// A Usage, Usage Minimum or Usage Maximum: (its own page if it carried one, usage ID).
@@ -85,31 +302,75 @@ fn signed(data: u32, size: usize) -> i32 {
     }
 }
 
-/// Walks a report descriptor (at most 4 KiB, 2048 items).
+/// The collection kind of the first usage that names one.
+fn tlc_of(runs: &[(u16, u16, u16)]) -> Tlc {
+    for &(p, u, _) in runs {
+        match (p, u) {
+            (0x01, 0x06 | 0x07) => return Tlc::Keyboard,
+            (0x01, 0x01 | 0x02) => return Tlc::Mouse,
+            (0x0C, 0x01) => return Tlc::Consumer,
+            (0x01, 0x80) => return Tlc::System,
+            _ => {}
+        }
+    }
+    Tlc::Other
+}
+
+/// A usage run of the next main item; inside a delimiter set only the set's first counts.
+type Run = (Option<u16>, u16, u16);
+
+fn take(runs: &mut Vec<Run>, delimiter: &mut Option<bool>, run: Run) {
+    match delimiter {
+        Some(true) => {}
+        Some(false) => {
+            runs.push(run);
+            *delimiter = Some(true);
+        }
+        None => runs.push(run),
+    }
+}
+
+fn note_lossy(map: &mut ReportMap, why: &str) {
+    if !map.lossy.iter().any(|w| w == why) {
+        map.lossy.push(why.to_string());
+    }
+}
+
+/// Walks a report descriptor (at most [`MAX_DESCRIPTOR`] bytes).
 pub fn layout(desc: &[u8]) -> Layout {
-    let desc = &desc[..desc.len().min(4096)];
+    parse(desc).0
+}
+
+/// The field map of a report descriptor (at most [`MAX_DESCRIPTOR`] bytes).
+pub fn report_map(desc: &[u8]) -> ReportMap {
+    parse(desc).1
+}
+
+/// Both [`layout`] and [`report_map`] in one walk.
+pub fn parse(desc: &[u8]) -> (Layout, ReportMap) {
+    let desc = &desc[..desc.len().min(MAX_DESCRIPTOR)];
     let mut l = Layout::default();
-    let (mut page, mut usage, mut depth) = (0u32, 0u32, 0u32);
-    let mut kind: u8 = 0; // 1 keyboard, 2 mouse, 3 consumer, 4 system, 0 other (top level)
-    // For the consumer/system field layout: globals (with a small Push/Pop stack), the local
-    // usages of the next main item, and input bits so far per report ID.
+    let mut map = ReportMap::default();
+    let mut depth = 0u32;
+    let mut tlc = Tlc::Other;
     let mut g = Globals::default();
     let mut pushed: Vec<Globals> = Vec::new();
-    // (page if the usage carried one, usage): the Usage Page in force at the main item applies
-    // to the others.
+    // The local usages of the next main item in declared order, as (own page, first, last).
+    // Inside a delimiter set only its first usage counts (the others are aliases of it).
+    let mut runs: Vec<Run> = Vec::new();
+    let (mut lo, mut hi): (Option<LocalUsage>, Option<LocalUsage>) = (None, None);
+    let mut delimiter: Option<bool> = None; // Some(a usage was taken) inside a set
+    // For the consumer/system control layout (Layout::consumer/system): explicit usages and
+    // the minimum/maximum, as that decoder reads them.
     let mut usages: Vec<LocalUsage> = Vec::new();
     let (mut umin, mut umax): (Option<LocalUsage>, Option<LocalUsage>) = (None, None);
-    let mut ext_page: Option<u32> = None;
-    let mut offsets = [0u32; 256];
     let mut i = 0usize;
-    let mut items = 0;
-    while i < desc.len() && items < 2048 {
-        items += 1;
+    while i < desc.len() {
         let b = desc[i];
         if b == 0xFE {
             // Long item: size in the next byte.
             let size = *desc.get(i + 1).unwrap_or(&0) as usize;
-            i += 3 + size;
+            i = i.saturating_add(3 + size);
             continue;
         }
         let size = match b & 0x03 {
@@ -121,50 +382,144 @@ pub fn layout(desc: &[u8]) -> Layout {
             data |= (*desc.get(i + 1 + k).unwrap_or(&0) as u32) << (8 * k);
         }
         // A 4-byte usage carries its own page in the high half.
-        let local = ((size == 4).then_some((data >> 16) as u16), data as u16);
+        let local: LocalUsage = ((size == 4).then_some((data >> 16) as u16), data as u16);
         match b & 0xFC {
-            0x04 => {
-                // Usage Page
-                page = data;
-                g.page = data;
-            }
-            0x08 => {
-                // Usage
-                usage = if size == 4 { data & 0xFFFF } else { data };
-                ext_page = (size == 4).then_some(data >> 16);
-                if usages.len() < MAX_USAGES {
-                    usages.push(local);
-                }
-            }
-            0x18 => umin = Some(local), // Usage Minimum
-            0x28 => umax = Some(local), // Usage Maximum
+            0x04 => g.page = data as u16, // Usage Page
             0x14 => g.lmin = signed(data, size),
             0x24 => {
-                g.lmax = signed(data, size);
                 g.lmax_raw = data;
+                g.lmax_size = size as u8;
             }
             0x74 => g.rsize = data,
             0x94 => g.rcount = data,
+            0x84 => {
+                // Report ID: a global, in force for every main item until the next one.
+                l.uses_ids = true;
+                map.uses_ids = true;
+                let id = data as u8;
+                g.rid = id;
+                match tlc {
+                    Tlc::Keyboard if l.keyboard_id.is_none() => l.keyboard_id = Some(id),
+                    Tlc::Mouse if l.mouse_id.is_none() => l.mouse_id = Some(id),
+                    _ => {}
+                }
+            }
             0xA4 => {
                 // Push
-                if pushed.len() < 8 {
+                if pushed.len() < MAX_PUSH {
                     pushed.push(g);
+                } else {
+                    note_lossy(&mut map, "Push items are nested too deep to follow");
                 }
             }
             0xB4 => {
                 // Pop
                 if let Some(p) = pushed.pop() {
                     g = p;
-                    page = p.page;
                 }
             }
+            0x08 => {
+                // Usage
+                take(&mut runs, &mut delimiter, (local.0, local.1, local.1));
+                if usages.len() < MAX_USAGES {
+                    usages.push(local);
+                }
+            }
+            0x18 => {
+                // Usage Minimum
+                umin = Some(local);
+                lo = Some(local);
+                if let Some(h) = hi.take() {
+                    take(&mut runs, &mut delimiter, (local.0, local.1, h.1));
+                    lo = None;
+                }
+            }
+            0x28 => {
+                // Usage Maximum
+                umax = Some(local);
+                hi = Some(local);
+                if let Some(m) = lo.take() {
+                    take(&mut runs, &mut delimiter, (m.0, m.1, local.1));
+                    hi = None;
+                }
+            }
+            0xA8 => delimiter = (data != 0).then_some(false), // Delimiter: open/close a set
             0x80 => {
-                // Input: a data field inside a consumer/system collection is recorded.
-                let slot = g.rid as usize;
-                let off = offsets[slot];
-                let report = match kind {
-                    3 => Some(&mut l.consumer),
-                    4 => Some(&mut l.system),
+                // Input
+                let resolved: Vec<(u16, u16, u16)> = runs
+                    .iter()
+                    .map(|&(p, a, z)| (p.unwrap_or(g.page), a.min(z), a.max(z)))
+                    .collect();
+                let touches = |page: u16, from: u16, to: u16| {
+                    resolved
+                        .iter()
+                        .any(|&(p, a, z)| p == page && a <= to && z >= from)
+                };
+                let has_keys = touches(0x07, 0, 0xFFFF);
+                let rid = g.rid;
+                let ri = match map.reports.iter().position(|r| r.id == rid) {
+                    Some(ri) => ri,
+                    None => {
+                        map.reports.push(Report {
+                            id: rid,
+                            ..Default::default()
+                        });
+                        map.reports.len() - 1
+                    }
+                };
+                let off = map.reports[ri].bits;
+                map.reports[ri].bits = off.saturating_add(g.rsize.saturating_mul(g.rcount));
+                if !resolved.is_empty() && g.rsize > 0 && g.rcount > 0 {
+                    if g.rsize > 32 {
+                        if has_keys {
+                            note_lossy(&mut map, "a key field has elements over 32 bits");
+                        }
+                    } else if off as usize >= MAX_DESCRIPTOR * 8 {
+                        if has_keys {
+                            note_lossy(&mut map, "a key field lies past the first 4 KiB of its report");
+                        }
+                    } else {
+                        let mut ends = Vec::with_capacity(resolved.len());
+                        let mut n = 0u64;
+                        for &(_, a, z) in &resolved {
+                            n += (z - a) as u64 + 1;
+                            ends.push(n);
+                        }
+                        let pointer = tlc == Tlc::Mouse
+                            || touches(0x01, 0x30, 0x31)
+                            || touches(0x01, 0x38, 0x38)
+                            || touches(0x0D, 0, 0xFFFF);
+                        let controls = (tlc != Tlc::Mouse && touches(0x0C, 1, 0xFFFF))
+                            || touches(0x01, 0x81, 0xB7);
+                        let r = &mut map.reports[ri];
+                        r.keys |= has_keys;
+                        r.pointer |= pointer;
+                        r.controls |= controls;
+                        r.fields.push(Field {
+                            bit: off,
+                            size: g.rsize as u8,
+                            count: g.rcount,
+                            array: data & 0x02 == 0,
+                            relative: data & 0x04 != 0,
+                            logical_min: g.lmin,
+                            logical_max: g.lmax(),
+                            usages: resolved.clone(),
+                            ends,
+                            tlc,
+                        });
+                    }
+                }
+                match tlc {
+                    Tlc::Keyboard if l.keyboard_id.is_none() && l.uses_ids => {
+                        l.keyboard_id = Some(rid)
+                    }
+                    Tlc::Mouse if l.mouse_id.is_none() && l.uses_ids => l.mouse_id = Some(rid),
+                    _ => {}
+                }
+                // The consumer/system control layout: a data field inside such a collection.
+                let report = match tlc {
+                    Tlc::Consumer => Some(&mut l.consumer),
+                    Tlc::System => Some(&mut l.system),
                     _ => None,
                 };
                 if let Some(report) = report {
@@ -173,7 +528,7 @@ pub fn layout(desc: &[u8]) -> Layout {
                         && g.rcount >= 1
                         && off <= u16::MAX as u32
                     {
-                        let id = l.uses_ids.then_some(g.rid);
+                        let id = l.uses_ids.then_some(rid);
                         let r = report.get_or_insert(CtlReport {
                             id,
                             ..Default::default()
@@ -185,13 +540,9 @@ pub fn layout(desc: &[u8]) -> Layout {
                                 size: g.rsize as u8,
                                 count: g.rcount.min(255) as u8,
                                 array: data & 0x02 == 0,
-                                page: first.and_then(|u| u.0).unwrap_or(page as u16),
+                                page: first.and_then(|u| u.0).unwrap_or(g.page),
                                 logical_min: g.lmin,
-                                logical_max: if g.lmax < g.lmin {
-                                    g.lmax_raw.min(i32::MAX as u32) as i32
-                                } else {
-                                    g.lmax
-                                },
+                                logical_max: g.lmax(),
                                 usage_min: umin.map_or(0, |u| u.1),
                                 usage_max: umax.map_or(0, |u| u.1),
                                 n_usages: usages.len() as u8,
@@ -207,248 +558,48 @@ pub fn layout(desc: &[u8]) -> Layout {
                 }
                 l.consumer_id = l.consumer.and_then(|r| r.id);
                 l.system_id = l.system.and_then(|r| r.id);
-                offsets[slot] = off.saturating_add(g.rsize.saturating_mul(g.rcount));
-            }
-            0x84 => {
-                // Report ID
-                l.uses_ids = true;
-                let id = data as u8;
-                g.rid = id;
-                match kind {
-                    1 if l.keyboard_id.is_none() => l.keyboard_id = Some(id),
-                    2 if l.mouse_id.is_none() => l.mouse_id = Some(id),
-                    _ => {}
-                }
             }
             0xA0 => {
-                // Collection
+                // Collection: a top-level one decides the kind of everything inside it. Its
+                // usage may be extended (`0B 06 00 01 00` is Keyboard whatever the page).
                 if depth == 0 {
-                    kind = match (page, usage) {
-                        (0x01, 0x06) => {
-                            l.has_keyboard = true;
-                            1
-                        }
-                        (0x01, 0x02) => {
-                            l.has_mouse = true;
-                            2
-                        }
-                        _ => match (ext_page.unwrap_or(page), usage) {
-                            (0x0C, 0x01) => {
-                                l.has_consumer = true;
-                                3
-                            }
-                            (0x01, 0x80) => {
-                                l.has_system = true;
-                                4
-                            }
-                            _ => 0,
-                        },
-                    };
+                    let resolved: Vec<(u16, u16, u16)> = runs
+                        .iter()
+                        .map(|&(p, a, z)| (p.unwrap_or(g.page), a, z))
+                        .collect();
+                    tlc = tlc_of(&resolved);
+                    match tlc {
+                        Tlc::Keyboard => l.has_keyboard = true,
+                        Tlc::Mouse => l.has_mouse = true,
+                        Tlc::Consumer => l.has_consumer = true,
+                        Tlc::System => l.has_system = true,
+                        Tlc::Other => {}
+                    }
                 }
-                depth = depth.saturating_add(1).min(64);
+                depth = depth.saturating_add(1);
             }
             0xC0 => {
                 depth = depth.saturating_sub(1);
                 if depth == 0 {
-                    kind = 0;
+                    tlc = Tlc::Other;
                 }
             }
             _ => {}
         }
         // Local items last only until the next main item.
         if matches!(b & 0xFC, 0x80 | 0x90 | 0xB0 | 0xA0 | 0xC0) {
+            runs.clear();
+            lo = None;
+            hi = None;
+            delimiter = None;
             usages.clear();
             umin = None;
             umax = None;
         }
         i += 1 + size;
     }
-    l
+    (l, map)
 }
-
-/// Turns a stream of keyboard reports into what was typed.
-#[derive(Default)]
-pub struct KeyDecoder {
-    prev: Vec<u8>,
-}
-
-const MOD_NAMES: [&str; 8] = ["CTRL", "SHIFT", "ALT", "WIN", "CTRL", "SHIFT", "ALT", "WIN"];
-
-impl KeyDecoder {
-    /// One keyboard report payload (report ID already removed): `mods, reserved, keys...`
-    /// (boot layout). Returns a token for each newly pressed key: a character, or a name in
-    /// capitals for special keys and shortcuts ("WIN+R", "ENTER").
-    pub fn feed(&mut self, payload: &[u8]) -> Vec<String> {
-        if payload.is_empty() {
-            return Vec::new();
-        }
-        let mods = payload[0];
-        let keys: Vec<u8> = payload
-            .get(2..)
-            .unwrap_or(&[])
-            .iter()
-            .take(16)
-            .copied()
-            .filter(|&k| k >= 4)
-            .collect();
-        let mut out = Vec::new();
-        for &k in &keys {
-            if self.prev.contains(&k) {
-                continue;
-            }
-            out.push(token(mods, k));
-        }
-        self.prev = keys;
-        out
-    }
-}
-
-fn token(mods: u8, key: u8) -> String {
-    let shift = mods & 0x22 != 0;
-    let combo: Vec<&str> = (0..8)
-        .filter(|b| mods & (1 << b) != 0 && b % 4 != 1)
-        .map(|b| MOD_NAMES[b as usize])
-        .collect();
-    let printable = printable(key, shift);
-    match (combo.is_empty(), printable) {
-        (true, Some(c)) => c.to_string(),
-        _ => {
-            let mut combo: Vec<&str> = combo;
-            combo.dedup();
-            let name = printable
-                .map(|c| c.to_ascii_uppercase().to_string())
-                .unwrap_or_else(|| special(key));
-            if combo.is_empty() {
-                name
-            } else {
-                format!("{}+{}", combo.join("+"), name)
-            }
-        }
-    }
-}
-
-fn printable(key: u8, shift: bool) -> Option<char> {
-    const UNSHIFTED: &[u8] = b"1234567890";
-    const SHIFTED: &[u8] = b"!@#$%^&*()";
-    Some(match key {
-        0x04..=0x1D => {
-            let c = (b'a' + key - 0x04) as char;
-            if shift { c.to_ascii_uppercase() } else { c }
-        }
-        0x1E..=0x27 => (if shift { SHIFTED } else { UNSHIFTED })[(key - 0x1E) as usize] as char,
-        0x2C => ' ',
-        0x2D => {
-            if shift {
-                '_'
-            } else {
-                '-'
-            }
-        }
-        0x2E => {
-            if shift {
-                '+'
-            } else {
-                '='
-            }
-        }
-        0x2F => {
-            if shift {
-                '{'
-            } else {
-                '['
-            }
-        }
-        0x30 => {
-            if shift {
-                '}'
-            } else {
-                ']'
-            }
-        }
-        0x31 => {
-            if shift {
-                '|'
-            } else {
-                '\\'
-            }
-        }
-        0x33 => {
-            if shift {
-                ':'
-            } else {
-                ';'
-            }
-        }
-        0x34 => {
-            if shift {
-                '"'
-            } else {
-                '\''
-            }
-        }
-        0x35 => {
-            if shift {
-                '~'
-            } else {
-                '`'
-            }
-        }
-        0x36 => {
-            if shift {
-                '<'
-            } else {
-                ','
-            }
-        }
-        0x37 => {
-            if shift {
-                '>'
-            } else {
-                '.'
-            }
-        }
-        0x38 => {
-            if shift {
-                '?'
-            } else {
-                '/'
-            }
-        }
-        _ => return None,
-    })
-}
-
-fn special(key: u8) -> String {
-    match key {
-        0x28 => "ENTER".into(),
-        0x29 => "ESC".into(),
-        0x2A => "BACKSPACE".into(),
-        0x2B => "TAB".into(),
-        0x39 => "CAPSLOCK".into(),
-        0x3A..=0x45 => format!("F{}", key - 0x39),
-        0x46 => "PRINTSCREEN".into(),
-        0x49 => "INSERT".into(),
-        0x4A => "HOME".into(),
-        0x4B => "PAGEUP".into(),
-        0x4C => "DELETE".into(),
-        0x4D => "END".into(),
-        0x4E => "PAGEDOWN".into(),
-        0x4F => "RIGHT".into(),
-        0x50 => "LEFT".into(),
-        0x51 => "DOWN".into(),
-        0x52 => "UP".into(),
-        0x65 => "MENU".into(),
-        k => format!("KEY_{k:02X}"),
-    }
-}
-
-/// Mouse report payload (report ID removed): `buttons, dx, dy, [wheel]`. Returns
-/// (buttons, dx, dy).
-pub fn mouse(payload: &[u8]) -> Option<(u8, i8, i8)> {
-    (payload.len() >= 3).then(|| (payload[0], payload[1] as i8, payload[2] as i8))
-}
-
-// ------------------------------------------------------------------ consumer / system control
 
 /// `n` bits (1..=32) at bit `at`, little-endian; `None` past the end of the report.
 fn bits(p: &[u8], at: usize, n: u8) -> Option<u32> {
@@ -460,6 +611,477 @@ fn bits(p: &[u8], at: usize, n: u8) -> Option<u32> {
     }
     Some(v)
 }
+
+impl Field {
+    /// The `k`-th usage of the field's list.
+    fn usage_at(&self, k: u64) -> Option<(u16, u16)> {
+        let i = self.ends.partition_point(|&e| e <= k);
+        let &(p, a, _) = self.usages.get(i)?;
+        let before = if i == 0 { 0 } else { self.ends[i - 1] };
+        Some((p, a + (k - before) as u16))
+    }
+
+    /// Calls `f(page, usage, value)` for every element that names a usage: for an array, each
+    /// element holding a usage index (value 1); for a variable field, every element with its
+    /// value (elements past the usage list take its last usage, as the HID spec says).
+    fn each(&self, payload: &[u8], f: &mut dyn FnMut(u16, u16, i64)) {
+        let total: u64 = self.ends.last().copied().unwrap_or(0);
+        if total == 0 {
+            return;
+        }
+        let last = self.usage_at(total - 1);
+        for i in 0..self.count as u64 {
+            let at = self.bit as u64 + i * self.size as u64;
+            if at >= payload.len() as u64 * 8 {
+                break;
+            }
+            let Some(raw) = bits(payload, at as usize, self.size) else {
+                break;
+            };
+            let v = if self.logical_min < 0 && self.size < 32 && raw & (1 << (self.size - 1)) != 0
+            {
+                raw as i64 - (1i64 << self.size)
+            } else if self.logical_min < 0 {
+                raw as i32 as i64
+            } else {
+                raw as i64
+            };
+            if self.array {
+                // The element holds which usage is pressed: an index into the usage list
+                // counted from the logical minimum. Below it, or past the list: nothing.
+                // (The logical maximum is not enforced: a value Windows would ignore is
+                // shown rather than a key it would type hidden.)
+                let idx = v - self.logical_min as i64;
+                if idx < 0 {
+                    continue;
+                }
+                if let Some((p, u)) = self.usage_at(idx as u64) {
+                    f(p, u, 1);
+                }
+            } else if let Some((p, u)) = self.usage_at(i).or(last) {
+                f(p, u, v);
+            }
+        }
+    }
+}
+
+/// Decodes one report payload (report ID removed) by its fields.
+fn decode(r: &Report, payload: &[u8]) -> Decoded {
+    let mut keys = Keys::default();
+    let mut controls: Vec<(u16, u16)> = Vec::new();
+    let mut ptr = Pointer::default();
+    // Seen usages (page 0x07, and page 0x0C then system controls), so a hostile report full
+    // of set bits costs one pass, not a search per bit.
+    let mut seen_keys = [0u64; 1024];
+    let mut seen_ctl = [0u64; 1025];
+    fn first(seen: &mut [u64], u: usize) -> bool {
+        let (w, b) = (u / 64, 1u64 << (u % 64));
+        let new = seen.get(w).is_some_and(|x| x & b == 0);
+        if let Some(x) = seen.get_mut(w) {
+            *x |= b;
+        }
+        new
+    }
+    let mut ctl_overflow = false;
+    for fl in &r.fields {
+        fl.each(payload, &mut |page, usage, v| match (page, usage) {
+            (0x07, 0x00) => {}
+            (0x07, 0x01..=0x03) => {
+                if v != 0 {
+                    keys.rollover = true;
+                }
+            }
+            (0x07, 0xE0..=0xE7) => {
+                if v != 0 {
+                    keys.mods |= 1 << (usage - 0xE0);
+                }
+            }
+            (0x07, k) => {
+                if v != 0 && first(&mut seen_keys, k as usize) {
+                    if keys.held.len() < MAX_HELD {
+                        keys.held.push(k);
+                    } else {
+                        keys.overflow = true;
+                    }
+                }
+            }
+            (0x0C, u) if fl.tlc != Tlc::Mouse && u != 0 => {
+                // A relative Volume control: up or down by its sign.
+                let u = match u {
+                    0xE0 if v > 0 => 0xE9,
+                    0xE0 if v < 0 => 0xEA,
+                    0xE0 => 0,
+                    u if v != 0 => u,
+                    _ => 0,
+                };
+                if u != 0 && first(&mut seen_ctl, u as usize) {
+                    if controls.len() < MAX_HELD {
+                        controls.push((0x0C, u));
+                    } else {
+                        ctl_overflow = true;
+                    }
+                }
+            }
+            (0x01, 0x81..=0xB7) => {
+                // System controls fit in the last word of the seen set (0x81..=0xB7 - 0x80).
+                if v != 0 && first(&mut seen_ctl, 1024 * 64 + (usage - 0x80) as usize) {
+                    if controls.len() < MAX_HELD {
+                        controls.push((0x01, usage));
+                    } else {
+                        ctl_overflow = true;
+                    }
+                }
+            }
+            (0x01, 0x30 | 0x31) => {
+                let v = v.clamp(i32::MIN as i64, i32::MAX as i64) as i32;
+                match (usage == 0x30, fl.relative) {
+                    (true, true) => ptr.dx = ptr.dx.saturating_add(v),
+                    (false, true) => ptr.dy = ptr.dy.saturating_add(v),
+                    (true, false) => ptr.x = Some(v),
+                    (false, false) => ptr.y = Some(v),
+                }
+            }
+            (0x01, 0x38) => {
+                ptr.wheel = ptr
+                    .wheel
+                    .saturating_add(v.clamp(i32::MIN as i64, i32::MAX as i64) as i32)
+            }
+            (0x09, b @ 1..=32) => {
+                if v != 0 {
+                    ptr.buttons |= 1 << (b - 1);
+                }
+            }
+            (0x0D, 0x42) => {
+                if v != 0 {
+                    ptr.buttons |= 1; // tip switch
+                }
+            }
+            _ => {}
+        });
+    }
+    let overflow = (r.keys && keys.overflow) || (r.controls && ctl_overflow);
+    Decoded {
+        keys: r.keys.then_some(keys),
+        controls: r.controls.then_some(controls),
+        pointer: r.pointer.then_some(ptr),
+        overflow,
+    }
+}
+
+// ------------------------------------------------------------------ typing
+
+/// Turns key states into what was typed, across every keyboard report of a device: a
+/// modifier held in one report applies to keys sent in another (Windows keeps one keyboard
+/// state for all of them), and a modifier pressed and released on its own is a keystroke too
+/// (WIN alone opens the Start menu).
+#[derive(Default)]
+pub struct Typist {
+    /// Per source (report of an interface): modifiers and keys held.
+    held: Vec<(u32, u8, Vec<u16>)>,
+    /// Modifiers pressed since all were last up, and whether a key came meanwhile.
+    tap: u8,
+    tap_spoiled: bool,
+}
+
+impl Typist {
+    /// One report's keys from `source` (any number naming the interface and report ID).
+    /// Returns a token for each newly pressed key: a character, or a name in capitals for
+    /// special keys and shortcuts ("WIN+R", "ENTER", "CTRL+SHIFT+ENTER"), and the modifiers'
+    /// names when they were tapped alone ("WIN").
+    pub fn feed(&mut self, source: u32, k: &Keys) -> Vec<String> {
+        if k.rollover {
+            return Vec::new();
+        }
+        let i = match self.held.iter().position(|h| h.0 == source) {
+            Some(i) => i,
+            None => {
+                self.held.push((source, 0, Vec::new()));
+                self.held.len() - 1
+            }
+        };
+        let prev = std::mem::replace(&mut self.held[i].2, k.held.clone());
+        self.held[i].1 = k.mods;
+        let mods = self.held.iter().fold(0u8, |m, h| m | h.1);
+        let mut out = Vec::new();
+        // Released before the new keys go down (Windows sends the breaks first).
+        if mods == 0 {
+            if self.tap != 0 && !self.tap_spoiled {
+                out.push(combo(self.tap).join("+"));
+            }
+            self.tap = 0;
+            self.tap_spoiled = false;
+        }
+        for &key in &k.held {
+            if prev.contains(&key) {
+                continue;
+            }
+            out.push(token(mods, key));
+            if mods != 0 {
+                self.tap_spoiled = true;
+            }
+        }
+        self.tap |= mods;
+        out
+    }
+}
+
+/// Turns a stream of boot-layout keyboard reports into what was typed.
+#[derive(Default)]
+pub struct KeyDecoder {
+    typist: Typist,
+}
+
+impl KeyDecoder {
+    /// One keyboard report payload (report ID already removed): `mods, reserved, keys...`
+    /// (boot layout, up to 16 keys). Returns a token for each newly pressed key (see
+    /// [`Typist::feed`]). A device's own layout is decoded with [`ReportMap`] and [`Decoder`].
+    pub fn feed(&mut self, payload: &[u8]) -> Vec<String> {
+        let Some(&mods) = payload.first() else {
+            return Vec::new();
+        };
+        let mut k = Keys {
+            mods,
+            ..Default::default()
+        };
+        for &b in payload.get(2..).unwrap_or(&[]).iter().take(16) {
+            match b {
+                0 => {}
+                1..=3 => k.rollover = true,
+                0xE0..=0xE7 => k.mods |= 1 << (b - 0xE0),
+                _ if !k.held.contains(&(b as u16)) => k.held.push(b as u16),
+                _ => {}
+            }
+        }
+        self.typist.feed(0, &k)
+    }
+}
+
+/// Modifier names (left and right alike) in the order CTRL, SHIFT, ALT, WIN.
+fn combo(mods: u8) -> Vec<&'static str> {
+    let m = (mods | (mods >> 4)) & 0x0F;
+    ["CTRL", "SHIFT", "ALT", "WIN"]
+        .into_iter()
+        .enumerate()
+        .filter(|(b, _)| m & (1 << b) != 0)
+        .map(|(_, n)| n)
+        .collect()
+}
+
+fn token(mods: u8, key: u16) -> String {
+    let m = (mods | (mods >> 4)) & 0x0F;
+    let shift = m & 0x02 != 0;
+    // Only SHIFT (or nothing): the character it types.
+    if m & 0x0D == 0 {
+        if let Some(c) = printable(key, shift) {
+            return c.to_string();
+        }
+    }
+    // A shortcut or a special key: modifiers by name, SHIFT included (SHIFT+TAB,
+    // CTRL+SHIFT+ENTER), and the key by its unshifted name.
+    let name = printable(key, false)
+        .map(|c| c.to_ascii_uppercase().to_string())
+        .unwrap_or_else(|| special(key));
+    let mut parts: Vec<&str> = combo(m);
+    parts.push(&name);
+    parts.join("+")
+}
+
+fn printable(key: u16, shift: bool) -> Option<char> {
+    const UNSHIFTED: &[u8] = b"1234567890";
+    const SHIFTED: &[u8] = b"!@#$%^&*()";
+    let pick = |plain: char, shifted: char| if shift { shifted } else { plain };
+    Some(match key {
+        0x04..=0x1D => {
+            let c = (b'a' + (key - 0x04) as u8) as char;
+            if shift { c.to_ascii_uppercase() } else { c }
+        }
+        0x1E..=0x27 => (if shift { SHIFTED } else { UNSHIFTED })[(key - 0x1E) as usize] as char,
+        0x2C => ' ',
+        0x2D => pick('-', '_'),
+        0x2E => pick('=', '+'),
+        0x2F => pick('[', '{'),
+        0x30 => pick(']', '}'),
+        // 0x32 (non-US # ~) and 0x64 (non-US \ |) type the backslash key on a US layout.
+        0x31 | 0x32 | 0x64 => pick('\\', '|'),
+        0x33 => pick(';', ':'),
+        0x34 => pick('\'', '"'),
+        0x35 => pick('`', '~'),
+        0x36 => pick(',', '<'),
+        0x37 => pick('.', '>'),
+        0x38 => pick('/', '?'),
+        _ => return None,
+    })
+}
+
+fn special(key: u16) -> String {
+    match key {
+        0x28 => "ENTER".into(),
+        0x29 => "ESC".into(),
+        0x2A => "BACKSPACE".into(),
+        0x2B => "TAB".into(),
+        0x39 => "CAPSLOCK".into(),
+        0x3A..=0x45 => format!("F{}", key - 0x39),
+        0x46 => "PRINTSCREEN".into(),
+        0x47 => "SCROLLLOCK".into(),
+        0x48 => "PAUSE".into(),
+        0x49 => "INSERT".into(),
+        0x4A => "HOME".into(),
+        0x4B => "PAGEUP".into(),
+        0x4C => "DELETE".into(),
+        0x4D => "END".into(),
+        0x4E => "PAGEDOWN".into(),
+        0x4F => "RIGHT".into(),
+        0x50 => "LEFT".into(),
+        0x51 => "DOWN".into(),
+        0x52 => "UP".into(),
+        0x53 => "NUMLOCK".into(),
+        0x54 => "KP_/".into(),
+        0x55 => "KP_*".into(),
+        0x56 => "KP_-".into(),
+        0x57 => "KP_+".into(),
+        0x58 => "KP_ENTER".into(),
+        0x59..=0x61 => format!("KP_{}", key - 0x58),
+        0x62 => "KP_0".into(),
+        0x63 => "KP_.".into(),
+        0x65 => "MENU".into(),
+        0x66 => "POWER".into(),
+        0x67 => "KP_=".into(),
+        0x68..=0x73 => format!("F{}", key - 0x68 + 13),
+        0x74 => "EXECUTE".into(),
+        0x75 => "HELP".into(),
+        0x76 => "MENU".into(),
+        0x77 => "SELECT".into(),
+        0x78 => "STOP".into(),
+        0x79 => "AGAIN".into(),
+        0x7A => "UNDO".into(),
+        0x7B => "CUT".into(),
+        0x7C => "COPY".into(),
+        0x7D => "PASTE".into(),
+        0x7E => "FIND".into(),
+        0x7F => "MUTE".into(),
+        0x80 => "VOLUME UP".into(),
+        0x81 => "VOLUME DOWN".into(),
+        0x85 => "KP_,".into(),
+        0x87..=0x8F => format!("INTL{}", key - 0x86),
+        0x90..=0x98 => format!("LANG{}", key - 0x8F),
+        0x9A => "SYSREQ".into(),
+        0xE0..=0xE7 => combo(1 << (key - 0xE0)).join(""),
+        k if k <= 0xFF => format!("KEY_{k:02X}"),
+        k => format!("KEY_{k:04X}"),
+    }
+}
+
+/// Turns decoded reports into what the app is told: typed tokens and control presses (KEY
+/// lines) and pointer activity. One per capture, shared by every HID interface of the device,
+/// so modifiers held in one report apply to keys sent in another.
+#[derive(Default)]
+pub struct Decoder {
+    typist: Typist,
+    controls: Vec<(u32, Vec<&'static str>)>,
+}
+
+/// What one decoded report amounts to.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Events {
+    /// Newly pressed keys, then newly pressed controls ("VOLUME UP", "AL COMMAND LINE").
+    pub tokens: Vec<String>,
+    pub pointer: Option<Pointer>,
+    /// More keys were held than decoded ([`MAX_HELD`]).
+    pub overflow: bool,
+}
+
+impl Decoder {
+    /// `source` names the interface and report ID the report came from.
+    pub fn feed(&mut self, source: u32, d: &Decoded) -> Events {
+        let mut ev = Events {
+            pointer: d.pointer,
+            ..Default::default()
+        };
+        ev.overflow = d.overflow;
+        if let Some(k) = &d.keys {
+            ev.tokens.extend(self.typist.feed(source, k));
+        }
+        if let Some(c) = &d.controls {
+            let mut now: Vec<&'static str> = Vec::new();
+            for &(p, u) in c {
+                let n = usage_name(p, u);
+                if !now.contains(&n) {
+                    now.push(n);
+                }
+            }
+            let i = match self.controls.iter().position(|x| x.0 == source) {
+                Some(i) => i,
+                None => {
+                    self.controls.push((source, Vec::new()));
+                    self.controls.len() - 1
+                }
+            };
+            let prev = std::mem::replace(&mut self.controls[i].1, now.clone());
+            ev.tokens.extend(
+                now.into_iter()
+                    .filter(|n| !prev.contains(n))
+                    .map(String::from),
+            );
+        }
+        ev
+    }
+}
+
+/// The boot keyboard report descriptor (HID 1.11, Appendix B.1).
+pub const BOOT_KEYBOARD: &[u8] = &[
+    0x05, 0x01, 0x09, 0x06, 0xA1, 0x01, 0x05, 0x07, 0x19, 0xE0, 0x29, 0xE7, 0x15, 0x00, 0x25,
+    0x01, 0x75, 0x01, 0x95, 0x08, 0x81, 0x02, 0x95, 0x01, 0x75, 0x08, 0x81, 0x01, 0x95, 0x05,
+    0x75, 0x01, 0x05, 0x08, 0x19, 0x01, 0x29, 0x05, 0x91, 0x02, 0x95, 0x01, 0x75, 0x03, 0x91,
+    0x01, 0x95, 0x06, 0x75, 0x08, 0x15, 0x00, 0x25, 0x65, 0x05, 0x07, 0x19, 0x00, 0x29, 0x65,
+    0x81, 0x00, 0xC0,
+];
+
+/// The boot mouse report descriptor (HID 1.11, Appendix B.2).
+pub const BOOT_MOUSE: &[u8] = &[
+    0x05, 0x01, 0x09, 0x02, 0xA1, 0x01, 0x09, 0x01, 0xA1, 0x00, 0x05, 0x09, 0x19, 0x01, 0x29,
+    0x03, 0x15, 0x00, 0x25, 0x01, 0x95, 0x03, 0x75, 0x01, 0x81, 0x02, 0x95, 0x01, 0x75, 0x05,
+    0x81, 0x01, 0x05, 0x01, 0x09, 0x30, 0x09, 0x31, 0x15, 0x81, 0x25, 0x7F, 0x75, 0x08, 0x95,
+    0x02, 0x81, 0x06, 0xC0, 0xC0,
+];
+
+/// wDescriptorLength of the report descriptor named in interface `iface`'s HID descriptor
+/// (alternate setting 0) inside a configuration descriptor: the length Windows asks for.
+pub fn report_descriptor_len(config: &[u8], iface: u8) -> Option<u16> {
+    let mut i = 0usize;
+    let mut ours = false;
+    while i + 2 <= config.len() {
+        let len = config[i] as usize;
+        if len < 2 {
+            break;
+        }
+        let d = &config[i..(i + len).min(config.len())];
+        match d[1] {
+            0x04 => ours = d.len() >= 4 && d[2] == iface && d[3] == 0,
+            0x21 if ours && d.len() >= 6 => {
+                for k in 0..d[5] as usize {
+                    if let Some(e) = d.get(6 + 3 * k..9 + 3 * k) {
+                        if e[0] == 0x22 {
+                            return Some(u16::from_le_bytes([e[1], e[2]]));
+                        }
+                    }
+                }
+                return None;
+            }
+            _ => {}
+        }
+        i += len;
+    }
+    None
+}
+
+/// Mouse report payload (report ID removed): `buttons, dx, dy, [wheel]`. Returns
+/// (buttons, dx, dy).
+pub fn mouse(payload: &[u8]) -> Option<(u8, i8, i8)> {
+    (payload.len() >= 3).then(|| (payload[0], payload[1] as i8, payload[2] as i8))
+}
+
+// ------------------------------------------------------------------ consumer / system control
+
 
 /// The (page, usage) pairs active in one report.
 fn active(r: &CtlReport, payload: &[u8]) -> Vec<(u16, u16)> {
@@ -1046,5 +1668,486 @@ mod tests {
             let _ = system(&l, &payload);
             let _ = controls(&l, payload.first().copied(), &payload);
         }
+    }
+
+    // ---------------------------------------------------------- field map and typing
+
+    /// Tokens as the app shows them: characters as typed, names in brackets.
+    fn shown(tokens: &[String]) -> String {
+        tokens
+            .iter()
+            .map(|t| {
+                if t.chars().count() == 1 {
+                    t.clone()
+                } else {
+                    format!("[{t}]")
+                }
+            })
+            .collect()
+    }
+
+    /// Feeds whole transfers through the map and one decoder; every report must decode.
+    fn type_out(map: &ReportMap, transfers: &[Vec<u8>]) -> Vec<String> {
+        let mut d = Decoder::default();
+        let mut out = Vec::new();
+        for t in transfers {
+            let (pieces, cut) = map.split(t);
+            assert!(!cut);
+            for p in pieces {
+                let dec = p
+                    .decoded
+                    .unwrap_or_else(|| panic!("report {:?} of {t:02X?} not decodable", p.id));
+                out.extend(d.feed(p.id.unwrap_or(0) as u32, &dec).tokens);
+            }
+        }
+        out
+    }
+
+    /// `len` bytes with `(bit, size, value)` fields packed little-endian.
+    fn pack(len: usize, fields: &[(usize, u8, u32)]) -> Vec<u8> {
+        let mut v = vec![0u8; len];
+        for &(at, n, val) in fields {
+            for k in 0..n as usize {
+                if (val >> k) & 1 != 0 {
+                    v[(at + k) / 8] |= 1 << ((at + k) % 8);
+                }
+            }
+        }
+        v
+    }
+
+    /// A boot keyboard's input fields (modifier bitmap, reserved byte, 6-key array).
+    const BOOT_FIELDS: &[u8] = &[
+        0x05, 0x07, 0x19, 0xE0, 0x29, 0xE7, 0x15, 0x00, 0x25, 0x01, 0x75, 0x01, 0x95, 0x08, 0x81,
+        0x02, 0x95, 0x01, 0x75, 0x08, 0x81, 0x01, 0x95, 0x06, 0x75, 0x08, 0x15, 0x00, 0x25, 0x65,
+        0x19, 0x00, 0x29, 0x65, 0x81, 0x00,
+    ];
+
+    fn with(head: &[u8], body: &[u8], tail: &[u8]) -> Vec<u8> {
+        let mut d = head.to_vec();
+        d.extend_from_slice(body);
+        d.extend_from_slice(tail);
+        d
+    }
+
+    /// WIN+R, "cmd", ENTER as 8-byte boot reports with a release after each.
+    fn win_r_cmd_enter(id: Option<u8>) -> Vec<Vec<u8>> {
+        let mut v = Vec::new();
+        for (m, k) in [(0x08u8, 0x15u8), (0, 0x06), (0, 0x10), (0, 0x07), (0, 0x28)] {
+            for r in [[m, 0, k, 0, 0, 0, 0, 0], [0; 8]] {
+                let mut x: Vec<u8> = id.into_iter().collect();
+                x.extend_from_slice(&r);
+                v.push(x);
+            }
+        }
+        v
+    }
+
+    #[test]
+    fn report_id_before_the_collection_is_the_keyboards() {
+        // 05 01 09 06 85 01 A1 01 ...: the Report ID is a global in force inside.
+        let mut d = with(&[0x05, 0x01, 0x09, 0x06, 0x85, 0x01, 0xA1, 0x01], BOOT_FIELDS, &[0xC0]);
+        d.extend_from_slice(&[
+            0x05, 0x01, 0x09, 0x02, 0x85, 0x02, 0xA1, 0x01, 0x09, 0x01, 0xA1, 0x00, 0x05, 0x09,
+            0x19, 0x01, 0x29, 0x03, 0x15, 0x00, 0x25, 0x01, 0x95, 0x03, 0x75, 0x01, 0x81, 0x02,
+            0x95, 0x01, 0x75, 0x05, 0x81, 0x01, 0x05, 0x01, 0x09, 0x30, 0x09, 0x31, 0x15, 0x81,
+            0x25, 0x7F, 0x75, 0x08, 0x95, 0x02, 0x81, 0x06, 0xC0, 0xC0,
+        ]);
+        let (l, map) = parse(&d);
+        assert_eq!((l.keyboard_id, l.mouse_id), (Some(1), Some(2)));
+        assert!(l.has_keyboard && l.has_mouse && map.uses_ids && map.lossy.is_empty());
+        assert_eq!(shown(&type_out(&map, &win_r_cmd_enter(Some(1)))), "[WIN+R]cmd[ENTER]");
+        let (p, _) = map.split(&[2, 0x01, 5, 0xFB]);
+        let ptr = p[0].decoded.as_ref().unwrap().pointer.unwrap();
+        assert_eq!((ptr.buttons, ptr.dx, ptr.dy), (1, 5, -5));
+    }
+
+    #[test]
+    fn extended_usages_name_a_keyboard() {
+        // Usage Page FF, then Usage 0001:0006 (extended): Windows sees a Keyboard collection.
+        let mut d = with(
+            &[0x05, 0xFF, 0x0B, 0x06, 0x00, 0x01, 0x00, 0xA1, 0x01, 0x85, 0x07],
+            BOOT_FIELDS,
+            &[0xC0],
+        );
+        // Key usages given as extended usages under a vendor page, in a vendor collection.
+        d.extend_from_slice(&[
+            0x06, 0x00, 0xFF, 0x09, 0x01, 0xA1, 0x01, 0x85, 0x08, 0x1B, 0x00, 0x00, 0x07, 0x00,
+            0x2B, 0x65, 0x00, 0x07, 0x00, 0x15, 0x00, 0x25, 0x65, 0x75, 0x08, 0x95, 0x02, 0x81,
+            0x00, 0xC0,
+        ]);
+        let (l, map) = parse(&d);
+        assert!(l.has_keyboard);
+        assert_eq!(l.keyboard_id, Some(7));
+        assert_eq!(shown(&type_out(&map, &win_r_cmd_enter(Some(7)))), "[WIN+R]cmd[ENTER]");
+        assert_eq!(
+            type_out(&map, &[vec![8, 0x0B, 0x0C], vec![8, 0, 0]]),
+            vec!["h", "i"]
+        );
+    }
+
+    #[test]
+    fn keypad_collection_is_a_keyboard() {
+        let d = [
+            0x05, 0x01, 0x09, 0x07, 0xA1, 0x01, 0x05, 0x07, 0x19, 0x00, 0x29, 0xFF, 0x15, 0x00,
+            0x26, 0xFF, 0x00, 0x75, 0x08, 0x95, 0x04, 0x81, 0x00, 0xC0,
+        ];
+        let (l, map) = parse(&d);
+        assert!(l.has_keyboard && !l.uses_ids);
+        assert_eq!(
+            type_out(
+                &map,
+                &[vec![0x59, 0, 0, 0], vec![0x62, 0, 0, 0], vec![0x58, 0, 0, 0]]
+            ),
+            vec!["KP_1", "KP_0", "KP_ENTER"]
+        );
+    }
+
+    #[test]
+    fn every_keyboard_report_id_is_decoded() {
+        // Report 1: boot-like; report 3: a second keyboard collection with an NKRO bitmap.
+        let mut d = KEYBOARD_1.to_vec();
+        d.extend_from_slice(&[
+            0x05, 0x01, 0x09, 0x06, 0xA1, 0x01, 0x85, 0x03, 0x05, 0x07, 0x19, 0xE0, 0x29, 0xE7,
+            0x15, 0x00, 0x25, 0x01, 0x75, 0x01, 0x95, 0x08, 0x81, 0x02, 0x19, 0x00, 0x29, 0x77,
+            0x95, 0x78, 0x81, 0x02, 0xC0,
+        ]);
+        let (l, map) = parse(&d);
+        assert_eq!(l.keyboard_id, Some(1), "the first one, as before");
+        let r3 = |mods: u32, keys: &[u32]| {
+            let mut f = vec![(0usize, 8u8, 3u32), (8, 8, mods)];
+            f.extend(keys.iter().map(|&k| (16 + k as usize, 1u8, 1u32)));
+            pack(17, &f)
+        };
+        assert_eq!(
+            shown(&type_out(
+                &map,
+                &[r3(0x08, &[0x15]), r3(0, &[]), r3(0, &[0x06]), r3(0, &[0x06, 0x10])]
+            )),
+            "[WIN+R]cm"
+        );
+        // Report 1 still decodes alongside.
+        assert_eq!(
+            type_out(&map, &[vec![1, 0, 0, 0x28, 0, 0, 0, 0, 0]]),
+            vec!["ENTER"]
+        );
+    }
+
+    #[test]
+    fn keys_first_and_modifiers_last() {
+        let d = [
+            0x05, 0x01, 0x09, 0x06, 0xA1, 0x01, 0x05, 0x07, 0x19, 0x00, 0x29, 0xFF, 0x15, 0x00,
+            0x26, 0xFF, 0x00, 0x75, 0x08, 0x95, 0x06, 0x81, 0x00, 0x19, 0xE0, 0x29, 0xE7, 0x15,
+            0x00, 0x25, 0x01, 0x75, 0x01, 0x95, 0x08, 0x81, 0x02, 0xC0,
+        ];
+        let map = report_map(&d);
+        assert_eq!(map.max_input_len(), 7);
+        assert_eq!(
+            type_out(
+                &map,
+                &[vec![0x15, 0, 0, 0, 0, 0, 0x08], vec![0; 7], vec![0x1E, 0, 0, 0, 0, 0, 0x20]]
+            ),
+            vec!["WIN+R", "!"]
+        );
+    }
+
+    #[test]
+    fn nkro_bitmap_without_report_ids() {
+        let d = [
+            0x05, 0x01, 0x09, 0x06, 0xA1, 0x01, 0x05, 0x07, 0x19, 0xE0, 0x29, 0xE7, 0x15, 0x00,
+            0x25, 0x01, 0x75, 0x01, 0x95, 0x08, 0x81, 0x02, 0x19, 0x00, 0x29, 0x77, 0x95, 0x78,
+            0x81, 0x02, 0xC0,
+        ];
+        let map = report_map(&d);
+        let r = |mods: u32, keys: &[u32]| {
+            let mut f = vec![(0usize, 8u8, mods)];
+            f.extend(keys.iter().map(|&k| (8 + k as usize, 1u8, 1u32)));
+            pack(16, &f)
+        };
+        let word = [0x11, 0x12, 0x17, 0x08, 0x13, 0x04, 0x07];
+        let t: Vec<Vec<u8>> = word.iter().flat_map(|&k| [r(0, &[k]), r(0, &[])]).collect();
+        assert_eq!(type_out(&map, &t).concat(), "notepad");
+        // Seven keys at once (more than a boot report holds) come in usage order, as Windows
+        // reads a bitmap; then shift+a.
+        assert_eq!(
+            type_out(&map, &[r(0, &word), r(0, &[]), r(0x02, &[0x04])]).concat(),
+            "adenoptA"
+        );
+    }
+
+    #[test]
+    fn sixteen_bit_usages_and_other_logical_ranges() {
+        // 16-bit array over usages 0..0x3FF.
+        let d = [
+            0x05, 0x01, 0x09, 0x06, 0xA1, 0x01, 0x05, 0x07, 0x19, 0xE0, 0x29, 0xE7, 0x15, 0x00,
+            0x25, 0x01, 0x75, 0x01, 0x95, 0x08, 0x81, 0x02, 0x19, 0x00, 0x2A, 0xFF, 0x03, 0x15,
+            0x00, 0x26, 0xFF, 0x03, 0x75, 0x10, 0x95, 0x03, 0x81, 0x00, 0xC0,
+        ];
+        let map = report_map(&d);
+        assert_eq!(
+            type_out(&map, &[vec![0, 0x0B, 0x00, 0x23, 0x01, 0, 0]]),
+            vec!["h", "KEY_0123"]
+        );
+        // Logical minimum 1: element value v is usage v-1; 0 is nothing.
+        let d = [
+            0x05, 0x01, 0x09, 0x06, 0xA1, 0x01, 0x05, 0x07, 0x15, 0x01, 0x25, 0x66, 0x19, 0x00,
+            0x29, 0x65, 0x75, 0x08, 0x95, 0x06, 0x81, 0x00, 0xC0,
+        ];
+        let map = report_map(&d);
+        assert_eq!(
+            type_out(&map, &[vec![0x16, 0, 0, 0, 0, 0]]),
+            vec!["r"],
+            "value 0x16 is usage 0x15"
+        );
+        // An explicit usage list indexed by 2-bit elements (1 = r, 2 = n, 3 = ENTER).
+        let d = [
+            0x05, 0x01, 0x09, 0x06, 0xA1, 0x01, 0x05, 0x07, 0x09, 0x15, 0x09, 0x11, 0x09, 0x28,
+            0x15, 0x01, 0x25, 0x03, 0x75, 0x02, 0x95, 0x04, 0x81, 0x00, 0xC0,
+        ];
+        let map = report_map(&d);
+        assert_eq!(
+            type_out(&map, &[vec![0b0011_1001], vec![0]]),
+            vec!["r", "n", "ENTER"]
+        );
+    }
+
+    #[test]
+    fn keys_at_any_bit_offset() {
+        // Modifiers, 3 padding bits, then three 7-bit array elements from bit 11.
+        let d = [
+            0x05, 0x01, 0x09, 0x06, 0xA1, 0x01, 0x05, 0x07, 0x19, 0xE0, 0x29, 0xE7, 0x15, 0x00,
+            0x25, 0x01, 0x75, 0x01, 0x95, 0x08, 0x81, 0x02, 0x75, 0x03, 0x95, 0x01, 0x81, 0x01,
+            0x19, 0x00, 0x29, 0x7F, 0x15, 0x00, 0x25, 0x7F, 0x75, 0x07, 0x95, 0x03, 0x81, 0x00,
+            0xC0,
+        ];
+        let map = report_map(&d);
+        assert_eq!(map.max_input_len(), 4);
+        let r = pack(4, &[(0, 8, 0x02), (11, 7, 0x04), (18, 7, 0x05)]);
+        assert_eq!(type_out(&map, &[r]), vec!["A", "B"]);
+    }
+
+    #[test]
+    fn push_and_pop_restore_page_sizes_and_report_id() {
+        let d = [
+            0x05, 0x01, 0x09, 0x06, 0xA1, 0x01, 0x85, 0x01, 0x05, 0x07, 0x75, 0x08, 0x95, 0x06,
+            0x15, 0x00, 0x25, 0x65, 0xA4, // Push
+            0x85, 0x09, 0x05, 0x01, 0x75, 0x01, 0x95, 0x01, 0xB4, // Pop
+            0x19, 0x00, 0x29, 0x65, 0x81, 0x00, 0xC0,
+        ];
+        let map = report_map(&d);
+        assert_eq!(map.reports.len(), 1);
+        assert_eq!((map.reports[0].id, map.reports[0].bits), (1, 48));
+        assert_eq!(type_out(&map, &[vec![1, 0x15, 0, 0, 0, 0, 0]]), vec!["r"]);
+    }
+
+    #[test]
+    fn delimited_aliases_take_one_slot() {
+        // bit 0: LCTRL (alias RCTRL inside a delimiter set), bit 1: LSHIFT.
+        let d = [
+            0x05, 0x01, 0x09, 0x06, 0xA1, 0x01, 0x05, 0x07, 0x15, 0x00, 0x25, 0x01, 0x75, 0x01,
+            0x95, 0x02, 0xA9, 0x01, 0x09, 0xE0, 0x09, 0xE4, 0xA9, 0x00, 0x09, 0xE1, 0x81, 0x02,
+            0x75, 0x06, 0x95, 0x01, 0x81, 0x01, 0x15, 0x00, 0x25, 0x65, 0x19, 0x00, 0x29, 0x65,
+            0x75, 0x08, 0x95, 0x01, 0x81, 0x00, 0xC0,
+        ];
+        let map = report_map(&d);
+        assert_eq!(type_out(&map, &[vec![0b10, 0x04]]), vec!["A"]);
+    }
+
+    /// Rubber Ducky-like: the boot keyboard descriptor, no report IDs, 8-byte reports.
+    #[test]
+    fn rubber_ducky_like_payload() {
+        let (l, map) = parse(BOOT_KEYBOARD);
+        assert!(l.has_keyboard && !l.uses_ids && l.keyboard_id.is_none());
+        assert_eq!(map.max_input_len(), 8);
+        let mut t = win_r_cmd_enter(None);
+        t.truncate(8); // WIN+R, c, m, d
+        let mut press = |m: u8, k: u8| {
+            t.push(vec![m, 0, k, 0, 0, 0, 0, 0]);
+            t.push(vec![0; 8]);
+        };
+        // " /c E", then CTRL+SHIFT+ENTER (run elevated from the Run box), ALT+Y on the
+        // consent prompt.
+        press(0, 0x2C);
+        press(0, 0x38);
+        press(0, 0x06);
+        press(0, 0x2C);
+        press(0x02, 0x08);
+        press(0x03, 0x28);
+        press(0x04, 0x1C);
+        assert_eq!(
+            shown(&type_out(&map, &t)),
+            "[WIN+R]cmd /c E[CTRL+SHIFT+ENTER][ALT+Y]"
+        );
+    }
+
+    /// Flipper Zero-like: keyboard (1), mouse (2), consumer control (3) on one interface.
+    #[test]
+    fn flipper_like_typing_pointing_and_media() {
+        let map = report_map(&flipper_like());
+        assert_eq!(map.max_input_len(), 9);
+        assert_eq!(
+            shown(&type_out(&map, &win_r_cmd_enter(Some(1)))),
+            "[WIN+R]cmd[ENTER]"
+        );
+        let consumer = vec![vec![3, 0x92, 0x01, 0, 0], vec![3, 0, 0, 0, 0]];
+        assert_eq!(type_out(&map, &consumer), vec!["AL CALCULATOR"]);
+        let (p, _) = map.split(&[2, 0x01, 0x10, 0xF0, 0x00]);
+        let ptr = p[0].decoded.as_ref().unwrap().pointer.unwrap();
+        assert_eq!((ptr.buttons, ptr.dx, ptr.dy), (1, 16, -16));
+        assert!(p[0].decoded.as_ref().unwrap().keys.is_none());
+    }
+
+    #[test]
+    fn several_reports_in_one_transfer() {
+        let map = report_map(&flipper_like());
+        let mut t = vec![1, 0x08, 0, 0x15, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0];
+        t.extend_from_slice(&[1, 0, 0, 0x11, 0, 0, 0, 0, 0, 1, 0, 0, 0x12, 0, 0, 0, 0, 0]);
+        t.extend_from_slice(&[3, 0xE9, 0x00, 0, 0]);
+        let (pieces, cut) = map.split(&t);
+        assert!(!cut);
+        assert_eq!(pieces.len(), 5);
+        assert_eq!(
+            type_out(&map, &[t]),
+            vec!["WIN+R", "n", "o", "VOLUME UP"]
+        );
+    }
+
+    #[test]
+    fn undeclared_and_vendor_reports_are_not_decodable() {
+        let map = report_map(&logitech_like());
+        let (p, _) = map.split(&[0x10, 1, 2, 3, 4, 5, 6]);
+        assert_eq!((p.len(), p[0].id, p[0].len), (1, Some(0x10), 7));
+        assert!(p[0].decoded.is_none(), "vendor page");
+        let (p, _) = map.split(&[0x55, 1, 2]);
+        assert!(p[0].decoded.is_none() && p[0].len == 3, "undeclared");
+        // A keyboard report followed by junk: the junk is a piece of its own.
+        let (p, _) = map.split(&[1, 0, 0, 4, 0, 0, 0, 0, 0, 0x77]);
+        assert_eq!(p.len(), 2);
+        assert!(p[0].decoded.is_some() && p[1].decoded.is_none());
+        // Logitech-like consumer, system and mouse reports through the field map.
+        let t = vec![
+            vec![3, 0xA0, 0x01, 0xE2, 0x00],
+            vec![3, 0xA0, 0x01, 0xE2, 0x00],
+            vec![4, 0x02],
+            vec![2, 0, 0, 0, 0, 0, 0, 0x01],
+        ];
+        assert_eq!(
+            type_out(&map, &t),
+            vec!["AL COMMAND LINE", "MUTE", "SYSTEM POWER DOWN"],
+            "a held control repeats nothing; the mouse's AC Pan is not a control"
+        );
+    }
+
+    #[test]
+    fn too_many_reports_in_a_transfer_are_flagged() {
+        let d = [
+            0x05, 0x01, 0x09, 0x06, 0xA1, 0x01, 0x85, 0x01, 0x05, 0x07, 0x19, 0x00, 0x29, 0x65,
+            0x15, 0x00, 0x25, 0x65, 0x75, 0x08, 0x95, 0x01, 0x81, 0x00, 0xC0,
+        ];
+        let map = report_map(&d);
+        let t: Vec<u8> = (0..4096).map(|i| if i % 2 == 0 { 1 } else { 0 }).collect();
+        let (p, cut) = map.split(&t);
+        assert!(cut && p.len() == MAX_PIECES);
+    }
+
+    #[test]
+    fn rollover_keeps_the_previous_state() {
+        let map = report_map(BOOT_KEYBOARD);
+        let t = vec![
+            vec![0, 0, 0x04, 0, 0, 0, 0, 0],
+            vec![0, 0, 1, 1, 1, 1, 1, 1],
+            vec![0, 0, 0x04, 0, 0, 0, 0, 0],
+            vec![0; 8],
+            vec![0, 0, 0x04, 0, 0, 0, 0, 0],
+        ];
+        assert_eq!(type_out(&map, &t), vec!["a", "a"]);
+    }
+
+    #[test]
+    fn modifiers_tapped_alone_and_across_reports() {
+        let mut t = Typist::default();
+        let k = |mods: u8, held: &[u16]| Keys {
+            mods,
+            held: held.to_vec(),
+            ..Default::default()
+        };
+        assert!(t.feed(1, &k(0x08, &[])).is_empty());
+        assert_eq!(t.feed(1, &k(0, &[])), vec!["WIN"], "WIN alone opens Start");
+        // WIN released and r pressed in one report: WIN first, then r.
+        assert!(t.feed(1, &k(0x80, &[])).is_empty());
+        assert_eq!(t.feed(1, &k(0, &[0x15])), vec!["WIN", "r"]);
+        assert!(t.feed(1, &k(0, &[])).is_empty());
+        // SHIFT held by one report, a key sent by another.
+        assert!(t.feed(1, &k(0x02, &[])).is_empty());
+        assert_eq!(t.feed(2, &k(0, &[0x04])), vec!["A"]);
+        assert!(t.feed(2, &k(0, &[])).is_empty());
+        assert!(t.feed(1, &k(0, &[])).is_empty(), "used with a key: no tap");
+        // Left and right alike; SHIFT named with special keys.
+        assert_eq!(t.feed(3, &k(0x11, &[0x29])), vec!["CTRL+ESC"]);
+        assert_eq!(t.feed(3, &k(0x13, &[0x29])), Vec::<String>::new(), "held");
+        t.feed(3, &k(0, &[]));
+        assert_eq!(t.feed(3, &k(0x23, &[0x29])), vec!["CTRL+SHIFT+ESC"]);
+        t.feed(3, &k(0, &[]));
+        assert_eq!(t.feed(3, &k(0x02, &[0x2B])), vec!["SHIFT+TAB"]);
+        t.feed(3, &k(0, &[]));
+        assert_eq!(t.feed(3, &k(0x04, &[0x3D])), vec!["ALT+F4"]);
+    }
+
+    #[test]
+    fn hid_descriptor_length_from_the_configuration() {
+        let mut cfg = vec![9u8, 2, 0, 0, 2, 1, 0, 0x80, 50];
+        cfg.extend([9, 4, 0, 0, 1, 3, 1, 1, 0]);
+        cfg.extend([9, 0x21, 0x11, 0x01, 0, 1, 0x22, 0x3F, 0x00]);
+        cfg.extend([7, 5, 0x81, 3, 8, 0, 10]);
+        cfg.extend([9, 4, 1, 0, 1, 3, 0, 0, 0]);
+        cfg.extend([9, 0x21, 0x11, 0x01, 0, 1, 0x22, 0x23, 0x01]);
+        cfg.extend([7, 5, 0x82, 3, 64, 0, 1]);
+        assert_eq!(report_descriptor_len(&cfg, 0), Some(63));
+        assert_eq!(report_descriptor_len(&cfg, 1), Some(0x123));
+        assert_eq!(report_descriptor_len(&cfg, 2), None);
+        assert_eq!(report_descriptor_len(&cfg[..20], 0), None);
+        assert_eq!(report_descriptor_len(&[0, 0, 0], 0), None);
+    }
+
+    #[test]
+    fn hostile_maps_do_not_panic_and_are_flagged() {
+        let mut deep = vec![0x05, 0x07];
+        deep.extend(std::iter::repeat_n(0xA4, 70));
+        deep.extend_from_slice(&[0x19, 0x00, 0x29, 0x65, 0x75, 0x08, 0x95, 0x06, 0x81, 0x00]);
+        assert!(!report_map(&deep).lossy.is_empty());
+        let wide = [0x05, 0x07, 0x19, 0x00, 0x29, 0x65, 0x75, 0x40, 0x95, 0x01, 0x81, 0x00];
+        assert!(!report_map(&wide).lossy.is_empty());
+        let mut x = 0x1234_5678u32;
+        let mut rnd = move || {
+            x ^= x << 13;
+            x ^= x >> 17;
+            x ^= x << 5;
+            x
+        };
+        let mut dec = Decoder::default();
+        for _ in 0..3000 {
+            let n = (rnd() % 400) as usize;
+            let mut desc: Vec<u8> = (0..n).map(|_| rnd() as u8).collect();
+            if rnd() % 2 == 0 {
+                desc.splice(0..0, [0x05, 0x07, 0x19, 0x00, 0x2A, 0xFF, 0xFF]);
+            }
+            let map = report_map(&desc);
+            let _ = map.max_input_len();
+            let payload: Vec<u8> = (0..(rnd() % 80)).map(|_| rnd() as u8).collect();
+            let (pieces, _) = map.split(&payload);
+            for p in pieces {
+                if let Some(d) = p.decoded {
+                    let _ = dec.feed(p.id.unwrap_or(0) as u32, &d);
+                }
+            }
+        }
+        // All bits set in a huge bitmap: bounded, flagged.
+        let d = [
+            0x05, 0x07, 0x19, 0x00, 0x2A, 0xFF, 0xFF, 0x15, 0x00, 0x25, 0x01, 0x75, 0x01, 0x96,
+            0xFF, 0x7F, 0x81, 0x02,
+        ];
+        let (p, _) = report_map(&d).split(&[0xFF; 4096]);
+        let k = p[0].decoded.as_ref().unwrap().keys.as_ref().unwrap();
+        assert!(k.overflow && k.held.len() == MAX_HELD);
     }
 }
