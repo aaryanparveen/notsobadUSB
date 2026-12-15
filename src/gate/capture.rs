@@ -1314,6 +1314,16 @@ impl HidSink {
                     ),
                 );
             }
+            if ev.suspicious_rollover {
+                self.once(
+                    out,
+                    iface,
+                    "rollover",
+                    format!(
+                        "suspicious rollover: a report said ErrorRollOver (keys unknown) and sent real keys too; those are shown, other keys in that field may be missing (interface {iface})"
+                    ),
+                );
+            }
             for t in ev.tokens {
                 self.typed = self.typed.saturating_add(1);
                 self.keys.push(out, t);

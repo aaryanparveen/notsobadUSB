@@ -177,6 +177,8 @@ pub struct Decoded {
     pub pointer: Option<Pointer>,
     /// More keys or controls were held than decoded ([`MAX_HELD`] of each).
     pub overflow: bool,
+    /// ErrorRollOver together with real keys ([`Keys::suspicious`]).
+    pub suspicious_rollover: bool,
 }
 
 /// The keys one report holds.
@@ -186,11 +188,26 @@ pub struct Keys {
     pub mods: u8,
     /// Other keys held (page 0x07 usages), in report order, each once.
     pub held: Vec<u16>,
-    /// ErrorRollOver, POSTFail or ErrorUndefined: the keyboard cannot tell which keys are
-    /// held, and the report changes nothing (Windows keeps the previous state).
+    /// Some field sent ErrorRollOver, POSTFail or ErrorUndefined: that keyboard cannot tell
+    /// which of its keys are held, so the keys that field covers keep their previous state
+    /// (`keep`); every other field is decoded as usual.
     pub rollover: bool,
+    /// Page 0x07 usage runs (first, last) of the fields that sent a rollover code...
+    pub keep: Vec<(u16, u16)>,
+    /// ...and of the fields that did not (what they say about a key stands).
+    pub fresh: Vec<(u16, u16)>,
+    /// A rollover code came with real keys in the same report (a keyboard in phantom state
+    /// reports none): those keys are still in `held`, and the report is suspicious.
+    pub suspicious: bool,
     /// More than [`MAX_HELD`] keys held: the rest were not decoded.
     pub overflow: bool,
+}
+
+impl Keys {
+    fn kept(&self, usage: u16) -> bool {
+        let within = |runs: &[(u16, u16)]| runs.iter().any(|&(a, z)| a <= usage && usage <= z);
+        within(&self.keep) && !within(&self.fresh)
+    }
 }
 
 /// What one report does with the pointer.
@@ -316,17 +333,27 @@ fn tlc_of(runs: &[(u16, u16, u16)]) -> Tlc {
     Tlc::Other
 }
 
-/// A usage run of the next main item; inside a delimiter set only the set's first counts.
+/// A usage run of the next main item: (its own page if extended, first, last).
 type Run = (Option<u16>, u16, u16);
 
-fn take(runs: &mut Vec<Run>, delimiter: &mut Option<bool>, run: Run) {
-    match delimiter {
-        Some(true) => {}
-        Some(false) => {
-            runs.push(run);
-            *delimiter = Some(true);
-        }
+fn take(runs: &mut Vec<Run>, set: &mut Option<Vec<Run>>, run: Run) {
+    match set {
+        Some(s) => s.push(run),
         None => runs.push(run),
+    }
+}
+
+/// Closes an open delimiter set. Its usages are aliases for one control: the set takes one
+/// slot of the usage list, decoded as its first (preferred) usage, and the whole set is kept
+/// so the field counts as a keyboard/consumer/system field if any alias is one.
+fn close_set(runs: &mut Vec<Run>, set: &mut Option<Vec<Run>>, sets: &mut Vec<Vec<Run>>) {
+    if let Some(s) = set.take() {
+        if let Some(&first) = s.first() {
+            runs.push(first);
+            if s.len() > 1 {
+                sets.push(s);
+            }
+        }
     }
 }
 
@@ -355,11 +382,12 @@ pub fn parse(desc: &[u8]) -> (Layout, ReportMap) {
     let mut tlc = Tlc::Other;
     let mut g = Globals::default();
     let mut pushed: Vec<Globals> = Vec::new();
-    // The local usages of the next main item in declared order, as (own page, first, last).
-    // Inside a delimiter set only its first usage counts (the others are aliases of it).
+    // The local usages of the next main item in declared order, as (own page, first, last),
+    // and the delimiter sets among them (an open one collects its aliases until closed).
     let mut runs: Vec<Run> = Vec::new();
+    let mut set: Option<Vec<Run>> = None;
+    let mut sets: Vec<Vec<Run>> = Vec::new();
     let (mut lo, mut hi): (Option<LocalUsage>, Option<LocalUsage>) = (None, None);
-    let mut delimiter: Option<bool> = None; // Some(a usage was taken) inside a set
     // For the consumer/system control layout (Layout::consumer/system): explicit usages and
     // the minimum/maximum, as that decoder reads them.
     let mut usages: Vec<LocalUsage> = Vec::new();
@@ -383,6 +411,10 @@ pub fn parse(desc: &[u8]) -> (Layout, ReportMap) {
         }
         // A 4-byte usage carries its own page in the high half.
         let local: LocalUsage = ((size == 4).then_some((data >> 16) as u16), data as u16);
+        let main = matches!(b & 0xFC, 0x80 | 0x90 | 0xB0 | 0xA0 | 0xC0);
+        if main {
+            close_set(&mut runs, &mut set, &mut sets);
+        }
         match b & 0xFC {
             0x04 => g.page = data as u16, // Usage Page
             0x14 => g.lmin = signed(data, size),
@@ -420,7 +452,7 @@ pub fn parse(desc: &[u8]) -> (Layout, ReportMap) {
             }
             0x08 => {
                 // Usage
-                take(&mut runs, &mut delimiter, (local.0, local.1, local.1));
+                take(&mut runs, &mut set, (local.0, local.1, local.1));
                 if usages.len() < MAX_USAGES {
                     usages.push(local);
                 }
@@ -430,7 +462,7 @@ pub fn parse(desc: &[u8]) -> (Layout, ReportMap) {
                 umin = Some(local);
                 lo = Some(local);
                 if let Some(h) = hi.take() {
-                    take(&mut runs, &mut delimiter, (local.0, local.1, h.1));
+                    take(&mut runs, &mut set, (local.0, local.1, h.1));
                     lo = None;
                 }
             }
@@ -439,23 +471,44 @@ pub fn parse(desc: &[u8]) -> (Layout, ReportMap) {
                 umax = Some(local);
                 hi = Some(local);
                 if let Some(m) = lo.take() {
-                    take(&mut runs, &mut delimiter, (m.0, m.1, local.1));
+                    take(&mut runs, &mut set, (m.0, m.1, local.1));
                     hi = None;
                 }
             }
-            0xA8 => delimiter = (data != 0).then_some(false), // Delimiter: open/close a set
+            0xA8 => {
+                // Delimiter: open (1) or close (0) a set of aliases.
+                close_set(&mut runs, &mut set, &mut sets);
+                if data != 0 {
+                    set = Some(Vec::new());
+                }
+            }
             0x80 => {
                 // Input
-                let resolved: Vec<(u16, u16, u16)> = runs
+                let resolve =
+                    |&(p, a, z): &Run| (p.unwrap_or(g.page), a.min(z), a.max(z));
+                let resolved: Vec<(u16, u16, u16)> = runs.iter().map(resolve).collect();
+                // What the field is: its usages and every alias of them.
+                let all: Vec<(u16, u16, u16)> = resolved
                     .iter()
-                    .map(|&(p, a, z)| (p.unwrap_or(g.page), a.min(z), a.max(z)))
+                    .copied()
+                    .chain(sets.iter().flatten().map(resolve))
                     .collect();
                 let touches = |page: u16, from: u16, to: u16| {
-                    resolved
-                        .iter()
+                    all.iter()
                         .any(|&(p, a, z)| p == page && a <= to && z >= from)
                 };
                 let has_keys = touches(0x07, 0, 0xFFFF);
+                if has_keys
+                    && sets.iter().any(|s| {
+                        let r: Vec<_> = s.iter().map(resolve).collect();
+                        r.iter().any(|x| *x != r[0])
+                    })
+                {
+                    note_lossy(
+                        &mut map,
+                        "a key field names different keys as aliases of one control; the first of each set is decoded",
+                    );
+                }
                 let rid = g.rid;
                 let ri = match map.reports.iter().position(|r| r.id == rid) {
                     Some(ri) => ri,
@@ -565,6 +618,7 @@ pub fn parse(desc: &[u8]) -> (Layout, ReportMap) {
                 if depth == 0 {
                     let resolved: Vec<(u16, u16, u16)> = runs
                         .iter()
+                        .chain(sets.iter().flatten())
                         .map(|&(p, a, z)| (p.unwrap_or(g.page), a, z))
                         .collect();
                     tlc = tlc_of(&resolved);
@@ -587,11 +641,11 @@ pub fn parse(desc: &[u8]) -> (Layout, ReportMap) {
             _ => {}
         }
         // Local items last only until the next main item.
-        if matches!(b & 0xFC, 0x80 | 0x90 | 0xB0 | 0xA0 | 0xC0) {
+        if main {
             runs.clear();
+            sets.clear();
             lo = None;
             hi = None;
-            delimiter = None;
             usages.clear();
             umin = None;
             umax = None;
@@ -684,11 +738,12 @@ fn decode(r: &Report, payload: &[u8]) -> Decoded {
     }
     let mut ctl_overflow = false;
     for fl in &r.fields {
+        let mut field_rollover = false;
         fl.each(payload, &mut |page, usage, v| match (page, usage) {
             (0x07, 0x00) => {}
             (0x07, 0x01..=0x03) => {
                 if v != 0 {
-                    keys.rollover = true;
+                    field_rollover = true;
                 }
             }
             (0x07, 0xE0..=0xE7) => {
@@ -758,13 +813,25 @@ fn decode(r: &Report, payload: &[u8]) -> Decoded {
             }
             _ => {}
         });
+        // Only this field's keys keep their previous state; real keys it also listed stay
+        // in `held` (shown, and the report marked suspicious below).
+        let runs = fl.usages.iter().filter(|u| u.0 == 0x07).map(|u| (u.1, u.2));
+        if field_rollover {
+            keys.rollover = true;
+            keys.keep.extend(runs);
+        } else {
+            keys.fresh.extend(runs);
+        }
     }
+    keys.suspicious = keys.rollover && !keys.held.is_empty();
     let overflow = (r.keys && keys.overflow) || (r.controls && ctl_overflow);
+    let suspicious_rollover = r.keys && keys.suspicious;
     Decoded {
         keys: r.keys.then_some(keys),
         controls: r.controls.then_some(controls),
         pointer: r.pointer.then_some(ptr),
         overflow,
+        suspicious_rollover,
     }
 }
 
@@ -789,9 +856,6 @@ impl Typist {
     /// special keys and shortcuts ("WIN+R", "ENTER", "CTRL+SHIFT+ENTER"), and the modifiers'
     /// names when they were tapped alone ("WIN").
     pub fn feed(&mut self, source: u32, k: &Keys) -> Vec<String> {
-        if k.rollover {
-            return Vec::new();
-        }
         let i = match self.held.iter().position(|h| h.0 == source) {
             Some(i) => i,
             None => {
@@ -799,8 +863,23 @@ impl Typist {
                 self.held.len() - 1
             }
         };
-        let prev = std::mem::replace(&mut self.held[i].2, k.held.clone());
-        self.held[i].1 = k.mods;
+        // Keys (and modifiers) covered by a field that sent a rollover code stay as they were.
+        let mut now = k.held.clone();
+        let mut now_mods = k.mods;
+        if k.rollover {
+            for &p in &self.held[i].2 {
+                if k.kept(p) && !now.contains(&p) {
+                    now.push(p);
+                }
+            }
+            for b in 0..8u16 {
+                if k.kept(0xE0 + b) {
+                    now_mods |= self.held[i].1 & (1 << b);
+                }
+            }
+        }
+        let prev = std::mem::replace(&mut self.held[i].2, now.clone());
+        self.held[i].1 = now_mods;
         let mods = self.held.iter().fold(0u8, |m, h| m | h.1);
         let mut out = Vec::new();
         // Released before the new keys go down (Windows sends the breaks first).
@@ -811,7 +890,7 @@ impl Typist {
             self.tap = 0;
             self.tap_spoiled = false;
         }
-        for &key in &k.held {
+        for &key in &now {
             if prev.contains(&key) {
                 continue;
             }
@@ -846,12 +925,18 @@ impl KeyDecoder {
         for &b in payload.get(2..).unwrap_or(&[]).iter().take(16) {
             match b {
                 0 => {}
-                1..=3 => k.rollover = true,
+                1..=3 => {
+                    // The array's keys stay as they were; byte 0 still decides modifiers.
+                    k.rollover = true;
+                    k.keep = vec![(0, 0xFF)];
+                    k.fresh = vec![(0xE0, 0xE7)];
+                }
                 0xE0..=0xE7 => k.mods |= 1 << (b - 0xE0),
                 _ if !k.held.contains(&(b as u16)) => k.held.push(b as u16),
                 _ => {}
             }
         }
+        k.suspicious = k.rollover && !k.held.is_empty();
         self.typist.feed(0, &k)
     }
 }
@@ -988,6 +1073,8 @@ pub struct Events {
     pub pointer: Option<Pointer>,
     /// More keys were held than decoded ([`MAX_HELD`]).
     pub overflow: bool,
+    /// ErrorRollOver together with real keys: shown, but suspicious.
+    pub suspicious_rollover: bool,
 }
 
 impl Decoder {
@@ -998,6 +1085,7 @@ impl Decoder {
             ..Default::default()
         };
         ev.overflow = d.overflow;
+        ev.suspicious_rollover = d.suspicious_rollover;
         if let Some(k) = &d.keys {
             ev.tokens.extend(self.typist.feed(source, k));
         }
@@ -1951,6 +2039,32 @@ mod tests {
         ];
         let map = report_map(&d);
         assert_eq!(type_out(&map, &[vec![0b10, 0x04]]), vec!["A"]);
+        // LCTRL and RCTRL are different keys: said, not picked silently.
+        assert_eq!(map.lossy.len(), 1, "{:?}", map.lossy);
+        // A set repeating one usage is no ambiguity.
+        let mut same = d.to_vec();
+        same[21] = 0xE0;
+        assert!(report_map(&same).lossy.is_empty());
+    }
+
+    #[test]
+    fn any_alias_makes_a_keyboard_field_or_collection() {
+        // A vendor collection whose usage set aliases Keyboard, holding one 8-bit field whose
+        // set is (vendor usage, key 'a'): both count as keyboard for what they are.
+        let d = [
+            0xA9, 0x01, 0x0B, 0x01, 0x00, 0x00, 0xFF, 0x0B, 0x06, 0x00, 0x01, 0x00, 0xA9, 0x00,
+            0xA1, 0x01, 0x85, 0x05, 0x15, 0x00, 0x25, 0x01, 0x75, 0x01, 0x95, 0x01, 0xA9, 0x01,
+            0x0B, 0x01, 0x00, 0x00, 0xFF, 0x0B, 0x04, 0x00, 0x07, 0x00, 0xA9, 0x00, 0x81, 0x02,
+            0x75, 0x07, 0x81, 0x01, 0xC0,
+        ];
+        let (l, map) = parse(&d);
+        assert!(l.has_keyboard);
+        assert_eq!(l.keyboard_id, Some(5));
+        let r = map.report(5).unwrap();
+        assert!(r.keys && r.decodable());
+        assert!(!map.lossy.is_empty(), "aliases mean different things");
+        let (p, _) = map.split(&[5, 0x01]);
+        assert!(p[0].decoded.as_ref().unwrap().keys.is_some());
     }
 
     /// Rubber Ducky-like: the boot keyboard descriptor, no report IDs, 8-byte reports.
@@ -2061,6 +2175,43 @@ mod tests {
             vec![0, 0, 0x04, 0, 0, 0, 0, 0],
         ];
         assert_eq!(type_out(&map, &t), vec!["a", "a"]);
+    }
+
+    #[test]
+    fn rollover_keeps_only_its_own_field() {
+        // Modifiers, a 3-slot array over 0..0x1D (letters and the error codes), a bitmap of
+        // the digit keys, padding.
+        let d = [
+            0x05, 0x01, 0x09, 0x06, 0xA1, 0x01, 0x05, 0x07, 0x19, 0xE0, 0x29, 0xE7, 0x15, 0x00,
+            0x25, 0x01, 0x75, 0x01, 0x95, 0x08, 0x81, 0x02, 0x19, 0x00, 0x29, 0x1D, 0x15, 0x00,
+            0x25, 0x1D, 0x75, 0x08, 0x95, 0x03, 0x81, 0x00, 0x19, 0x1E, 0x29, 0x27, 0x15, 0x00,
+            0x25, 0x01, 0x75, 0x01, 0x95, 0x0A, 0x81, 0x02, 0x75, 0x06, 0x95, 0x01, 0x81, 0x01,
+            0xC0,
+        ];
+        let map = report_map(&d);
+        assert_eq!(map.max_input_len(), 6);
+        let mut dec = Decoder::default();
+        let mut feed = |r: &[u8]| {
+            let (p, _) = map.split(r);
+            let ev = dec.feed(0, p[0].decoded.as_ref().unwrap());
+            (ev.tokens, ev.suspicious_rollover)
+        };
+        assert_eq!(feed(&[0, 0x04, 0, 0, 0, 0]), (vec!["a".to_string()], false));
+        // The array says ErrorRollOver; the bitmap still says '1': '1' is shown, 'a' is kept
+        // as held, and the report is suspicious.
+        assert_eq!(feed(&[0, 1, 1, 1, 0x01, 0]), (vec!["1".to_string()], true));
+        assert_eq!(feed(&[0, 0x04, 0, 0, 0, 0]), (vec![], false), "a was still held");
+        assert_eq!(feed(&[0; 6]), (vec![], false));
+        assert_eq!(feed(&[0, 0x04, 0, 0, 0, 0]), (vec!["a".to_string()], false));
+        // A real key in another slot of the same rollover array is shown, and suspicious.
+        assert_eq!(feed(&[0, 1, 0x05, 0, 0, 0]), (vec!["b".to_string()], true));
+        // A real phantom state (all slots ErrorRollOver, SHIFT held) is not suspicious.
+        assert_eq!(feed(&[0x02, 1, 1, 1, 0, 0]), (vec![], false));
+        // The boot decoder alike.
+        let mut k = KeyDecoder::default();
+        assert_eq!(k.feed(&[0, 0, 0x04, 0, 0, 0, 0, 0]), vec!["a"]);
+        assert!(k.feed(&[0x02, 0, 1, 1, 1, 1, 1, 1]).is_empty());
+        assert_eq!(k.feed(&[0x02, 0, 0x04, 0x05, 0, 0, 0, 0]), vec!["B"]);
     }
 
     #[test]
