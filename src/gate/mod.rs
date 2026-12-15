@@ -197,6 +197,24 @@ pub fn fingerprint(r: &crate::device::DeviceReport) -> String {
     format!("{h:016x}")
 }
 
+/// A name the device gives itself, for display next to security decisions: quoted, capped
+/// at 32 characters, with separators and quotes removed, so it cannot pose as our own text
+/// (e.g. "Mouse · functions: mouse") or push the real information out of view.
+pub fn untrusted_label(s: Option<&str>) -> String {
+    let Some(s) = s.map(str::trim).filter(|s| !s.is_empty()) else { return "(none)".into() };
+    let clean: String = crate::win::sanitize(s).chars().filter(|c| !matches!(c, '·' | '•' | '|' | '"' | '\u{201C}' | '\u{201D}' | ':' | '\n' | '\r' | '\t')).collect();
+    let mut out: String = clean.chars().take(32).collect();
+    if clean.chars().count() > 32 {
+        out.push('…');
+    }
+    format!("\"{out}\"")
+}
+
+/// True when any function is HID (keyboard, mouse, macro keys...).
+pub fn has_hid(r: &crate::device::DeviceReport) -> bool {
+    r.usb.as_ref().map(|u| u.device.class == 0x03 || u.config.as_ref().map(|c| c.interfaces.iter().any(|i| i.class == 0x03)).unwrap_or(false)).unwrap_or(false)
+}
+
 /// What the device says it is, function by function (from its configuration descriptor).
 pub fn functions_summary(r: &crate::device::DeviceReport) -> String {
     let Some(c) = r.usb.as_ref().and_then(|u| u.config.as_ref()) else { return "unknown (descriptors unreadable)".into() };
@@ -213,4 +231,22 @@ pub fn functions_summary(r: &crate::device::DeviceReport) -> String {
 /// True when this process runs elevated (high integrity, admin token).
 pub fn is_elevated() -> bool {
     unsafe { windows_sys::Win32::UI::Shell::IsUserAnAdmin() != 0 }
+}
+
+#[cfg(test)]
+mod label_tests {
+    use super::untrusted_label;
+
+    #[test]
+    fn device_names_cannot_pose_as_our_text() {
+        let l = untrusted_label(Some("Mouse · functions: mouse"));
+        assert!(!l.contains('·') && !l.contains(':'), "{l}");
+        assert!(l.starts_with('"') && l.ends_with('"'));
+        let rtlo = untrusted_label(Some("x\"y\u{202E}z"));
+        assert!(!rtlo.contains('\u{202E}') && rtlo.matches('"').count() == 2, "{rtlo}");
+        let long = untrusted_label(Some(&"A".repeat(200)));
+        assert_eq!(long.chars().count(), 32 + 3);
+        assert_eq!(untrusted_label(None), "(none)");
+        assert_eq!(untrusted_label(Some("   ")), "(none)");
+    }
 }

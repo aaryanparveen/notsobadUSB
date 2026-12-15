@@ -141,29 +141,34 @@ pub fn show(app: &mut App, ctx: &Context, ui: &mut Ui, r: Rect) {
                 crate::device::risk::Level::Clean => (AMBER_FIELD, AMBER),
                 _ => (AMBER_FIELD, AMBER),
             };
-            let bar = Rect::from_min_size(pos2(r.min.x, ty + 40.0), vec2(r.width(), 112.0));
+            const CARD_H: f32 = 132.0;
+            let bar = Rect::from_min_size(pos2(r.min.x, ty + 40.0), vec2(r.width(), CARD_H));
             p.rect_filled(bar, 0.0, field);
             p.rect_filled(Rect::from_min_size(bar.min, vec2(3.0, bar.height())), 0.0, accent);
             app.gfx.icon(ctx, &p, pos2(bar.min.x + 24.0, bar.min.y + 12.0), "lock", 1.0, accent, 2);
             let head = p.text(pos2(bar.min.x + 44.0, bar.min.y + 18.0), Align2::LEFT_CENTER, "Waiting for your OK · no driver loaded", uif(14.0), T1);
-            p.text(pos2(head.max.x + 12.0, bar.min.y + 18.0), Align2::LEFT_CENTER, format!("{} · {}", level.label(), rep.risk.summary), uif(13.0), accent);
-            let claims = format!(
-                "Says it is: {} by {}  ·  {}  ·  functions: {}",
-                rep.claimed_product.as_deref().unwrap_or("(no name)"),
-                rep.claimed_manufacturer.as_deref().unwrap_or("(no maker)"),
+            widgets::clip(ctx, &p, pos2(head.max.x + 12.0, bar.min.y + 11.0), &format!("{} · {}", level.label(), rep.risk.summary), uif(13.0), accent, (bar.max.x - head.max.x - 28.0).max(40.0));
+            // Our own facts first: functions from the descriptors, VID:PID from our table.
+            // Device-supplied names come after, quoted, capped and marked unverified.
+            let funcs = format!("Functions: {}", crate::gate::functions_summary(rep));
+            p.text(pos2(bar.min.x + 44.0, bar.min.y + 40.0), Align2::LEFT_CENTER, funcs, uif(13.0), T1);
+            let names = format!(
+                "{}  ·  {}  ·  names it gives itself (unverified): {} by {}",
                 rep.vid_pid(),
-                crate::gate::functions_summary(rep)
+                rep.vendor_label,
+                crate::gate::untrusted_label(rep.claimed_product.as_deref()),
+                crate::gate::untrusted_label(rep.claimed_manufacturer.as_deref())
             );
-            widgets::clip(ctx, &p, pos2(bar.min.x + 44.0, bar.min.y + 34.0), &claims, uif(12.0), T2, bar.width() - 60.0);
+            widgets::clip(ctx, &p, pos2(bar.min.x + 44.0, bar.min.y + 52.0), &names, uif(12.0), T3, bar.width() - 60.0);
             let status: Option<(String, Color32)> = if busy && app.model.gate_inflight.as_deref() == Some(dev_id.as_str()) {
                 Some(("Waiting for the admin prompt, then the helper's own confirmation…".into(), T2))
             } else {
                 outcome.map(|(_, ok, msg)| (if ok { format!("Done: {msg}") } else { format!("Not allowed: {msg}") }, if ok { MINT } else { VERM }))
             };
             if let Some((t, c)) = status {
-                widgets::clip(ctx, &p, pos2(bar.min.x + 44.0, bar.min.y + 52.0), &t, uif(12.0), c, bar.width() - 60.0);
+                widgets::clip(ctx, &p, pos2(bar.min.x + 44.0, bar.min.y + 70.0), &t, uif(12.0), c, bar.width() - 60.0);
             } else {
-                widgets::clip(ctx, &p, pos2(bar.min.x + 44.0, bar.min.y + 52.0), "Allow only what you expect this device to be. Doing nothing keeps it blocked.", uif(12.0), T3, bar.width() - 60.0);
+                widgets::clip(ctx, &p, pos2(bar.min.x + 44.0, bar.min.y + 70.0), "Allow only what you expect this device to be. Doing nothing keeps it blocked.", uif(12.0), T3, bar.width() - 60.0);
             }
             let ifs: Vec<u8> = rep.usb.as_ref().and_then(|u| u.config.as_ref()).map(|c| c.interfaces.iter().map(|i| i.class).collect()).unwrap_or_default();
             let dev_class = rep.usb.as_ref().map(|u| u.device.class).unwrap_or(0);
@@ -176,16 +181,17 @@ pub fn show(app: &mut App, ctx: &Context, ui: &mut Ui, r: Rect) {
             if has(0x03) {
                 btns.push(("Allow keyboard/mouse only", Some(crate::gate::Mode::HidOnly), false));
             }
-            btns.push(("Allow everything once", Some(crate::gate::Mode::Full), false));
+            let hid = crate::gate::has_hid(rep);
+            btns.push((if hid { "Allow everything once, incl. keyboard" } else { "Allow everything once" }, Some(crate::gate::Mode::Full), false));
             if rep.serial_is_unique {
-                btns.push(("Allow always", Some(crate::gate::Mode::Full), true));
+                btns.push((if hid { "Always, incl. keyboard" } else { "Allow always" }, Some(crate::gate::Mode::Full), true));
             }
             btns.push(("Keep blocked", None, false));
             let mut x = bar.min.x + 44.0;
             let mut clicked = None;
             for (i, (label, mode, always)) in btns.iter().enumerate() {
                 let w = widgets::button_w(ctx, label, false, true);
-                let br = Rect::from_min_size(pos2(x, bar.min.y + 72.0), vec2(w, 28.0));
+                let br = Rect::from_min_size(pos2(x, bar.min.y + 90.0), vec2(w, 28.0));
                 let kind = match mode {
                     None => Btn::Ghost,
                     Some(crate::gate::Mode::Full) => Btn::Danger,
@@ -208,7 +214,7 @@ pub fn show(app: &mut App, ctx: &Context, ui: &mut Ui, r: Rect) {
                 }
                 None => {}
             }
-            content_top += 112.0;
+            content_top += CARD_H;
         }
     }
 

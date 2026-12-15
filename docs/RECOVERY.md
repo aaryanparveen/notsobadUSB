@@ -1,9 +1,13 @@
 # Quarantine gate: recovery
 
-The gate only affects devices that are **new to Windows** after it was turned on.
-Everything that was connected when you enabled it keeps working, including the same
-device plugged back into the same port. A laptop's built-in keyboard and touchpad are
-never affected.
+The gate only affects devices that were **not connected** when it was turned on.
+Everything connected at that moment keeps working (a device with a serial number on any
+port, one without on the port it was in). USB devices Windows merely remembered are
+forgotten at that moment, so they ask for approval when plugged in again. A laptop's
+built-in keyboard and touchpad are never affected.
+
+Nothing of notsobadUSB is installed while the gate is off: the helper in
+`C:\Program Files\notsobadUSB`, its service and its log exist only while the gate is on.
 
 ## 1. Normal way out
 
@@ -15,14 +19,15 @@ never affected.
 ```
 
 This removes exactly the policy notsobadUSB wrote, restores any device-install policy
-you had before, and removes the service.
+you had before (checked against the backup), and removes the service, the helper folder,
+its log and `HKLM\SOFTWARE\notsobadUSB`.
 
 ## 2. A new keyboard or mouse does not work
 
 That is the gate working: it is waiting for approval. Use a device that was connected
 when the gate was enabled (or the laptop keyboard), open notsobadUSB, select the held
-device and choose how to allow it. If you have no working input at all, try the USB
-port the keyboard used before (a device keeps its approval on the same port).
+device and choose how to allow it. If you have no working input at all, plug in a
+keyboard that was connected when you turned the gate on, into the port it was in.
 
 ## 3. Without notsobadUSB, from any administrator account
 
@@ -30,6 +35,10 @@ port the keyboard used before (a device keeps its approval on the same port).
 reg delete "HKLM\SOFTWARE\Policies\Microsoft\Windows\DeviceInstall\Restrictions" /f
 schtasks /run /tn "\Microsoft\Windows\Plug and Play\Device Install Group Policy"
 gpupdate /target:computer /force
+sc.exe stop notsobadUSB
+sc.exe delete notsobadUSB
+rd /s /q "C:\Program Files\notsobadUSB"
+reg delete "HKLM\SOFTWARE\notsobadUSB" /f
 ```
 
 Then unplug and replug the device. If it still has no driver, open Device Manager,
@@ -50,11 +59,13 @@ reg delete HKLM\X\Policies\Microsoft\Windows\DeviceInstall\Restrictions /f
 reg unload HKLM\X
 ```
 
-3. Close the prompt and continue to Windows.
+3. Close the prompt and continue to Windows. The notsobadUSB service notices the gate
+   is off and unregisters itself; remove its folder with step 3 above.
 
 (If your Windows is not on `C:` in WinRE, use `dir D:\Windows` etc. to find it.)
 
 ## Logs
 
-`%ProgramData%\notsobadUSB\gate.log` records every enable, disable, approval and
-revocation.
+While the gate is on, `C:\Program Files\notsobadUSB\gate.log` records every enable,
+approval, revocation, boot self-test and policy-integrity change. It is deleted with the
+helper when the gate is turned off (results are then shown in a dialog instead).

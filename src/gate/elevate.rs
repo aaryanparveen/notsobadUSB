@@ -337,17 +337,18 @@ pub fn cli(args: &[String]) -> u32 {
                 always = false;
                 note.push_str("\n\nRead-only storage is approved one time only (read-only cannot be guaranteed on the next plug).");
             }
+            // Our own facts first (descriptors, our VID table); device-supplied names last,
+            // quoted and capped, so they cannot pose as our text.
             let text = format!(
-                "Allow this device?\n\n{}\n{} · {}\nClaims to be: {} / {}\nUSB functions: {}\nVerdict: {} ({})\n\nAllow: {}\nFor: {}{}",
-                r.title,
+                "Allow this device?\n\n{} · {}\nUSB functions (from its descriptors): {}\nNames it gives itself (unverified): {} by {}\nVerdict: {} ({})\n\nAllow: {}\nFor: {}{}",
                 r.vid_pid(),
                 r.vendor_label,
-                r.claimed_manufacturer.as_deref().unwrap_or("-"),
-                r.claimed_product.as_deref().unwrap_or("-"),
                 super::functions_summary(&r),
+                super::untrusted_label(r.claimed_product.as_deref()),
+                super::untrusted_label(r.claimed_manufacturer.as_deref()),
                 r.risk.level.label(),
                 r.risk.summary,
-                mode.label(),
+                if mode == Mode::Full && super::has_hid(&r) { format!("{} (INCLUDING its keyboard/mouse functions)", mode.label()) } else { mode.label().to_string() },
                 if always { "always (remembered by serial number)" } else { "this time only (revoked when unplugged)" },
                 note
             );
