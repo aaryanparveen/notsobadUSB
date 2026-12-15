@@ -176,6 +176,11 @@ pub enum Event {
     Alert { level: AlertLevel, class: IfaceClass, instance: String },
     KeyboardGone { instance: String },
     Note(String),
+    /// A device instance was enumerated (fires even when no driver loads, e.g. held by the
+    /// quarantine gate). `usb_root` is the hub-attached device it belongs to.
+    Enumerated { instance: String, usb_root: Option<String> },
+    /// Result of an elevated gate action (enable/disable/approve).
+    GateResult { action: String, ok: bool, message: String },
     /// Internal: ask the bus to run a hook self-test now.
     RunSelfTest,
     /// Internal: tray asked to show the main window.

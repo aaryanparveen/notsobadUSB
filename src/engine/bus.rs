@@ -109,6 +109,8 @@ fn to_json(ev: &Event, record_keys: bool) -> Option<String> {
         ),
         Event::KeyboardGone { instance } => format!("\"event\":\"NEW_KEYBOARD_REMOVED\",\"instance\":{}", json_str(instance)),
         Event::Note(s) => format!("\"event\":\"NOTE\",\"text\":{}", json_str(s)),
+        Event::Enumerated { .. } => return None,
+        Event::GateResult { action, ok, message } => format!("\"event\":\"GATE\",\"action\":{},\"ok\":{ok},\"message\":{}", json_str(action), json_str(message)),
         Event::RunSelfTest | Event::ShowWindow | Event::Tray(_) | Event::Quit => return None,
     })
 }

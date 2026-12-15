@@ -187,12 +187,15 @@ unsafe extern "system" fn on_instance(
     }
     let Some(ctx) = CTX.get() else { return 0 };
     let shared = &ctx.shared;
-    if !shared.armed.load(Acquire) {
-        return 0;
-    }
     // InstanceId starts at offset 8 (FilterType, Reserved, then the union).
     let max = (size as usize).saturating_sub(8) / 2;
     let id = unsafe { from_wide_ptr((data as *const u8).add(8) as *const u16, max.min(400)) };
+    if id.len() > 4 && id[..4].eq_ignore_ascii_case("USB\\") {
+        let _ = ctx.tx.send(Event::Enumerated { usb_root: cfg::usb_root(&id), instance: id.clone() });
+    }
+    if !shared.armed.load(Acquire) {
+        return 0;
+    }
     if !usb_ish(&id) || shared.is_known(&id.to_uppercase()) {
         return 0;
     }

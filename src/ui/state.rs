@@ -144,6 +144,8 @@ pub struct Model {
     pub events_total: usize,
     pub notes: Vec<String>,
     pub trusted_now: Vec<String>,
+    pub gate: crate::gate::GateState,
+    pub gate_busy: bool,
     req_tx: Sender<(String, Behaviour)>,
     res_rx: Receiver<(String, Arc<DeviceReport>)>,
 }
@@ -179,6 +181,8 @@ impl Model {
             events_total: 0,
             notes: Vec::new(),
             trusted_now: Vec::new(),
+            gate: crate::gate::state(),
+            gate_busy: false,
             req_tx,
             res_rx,
         };
@@ -436,6 +440,42 @@ impl Model {
                 }
             }
             Event::Note(n) => self.notes.push(n.clone()),
+            Event::Enumerated { usb_root: Some(root), .. } => {
+                if self.device(root).is_none() {
+                    self.devices.insert(
+                        0,
+                        DeviceEntry {
+                            id: root.clone(),
+                            origin: Origin::New,
+                            present: true,
+                            first_seen: s.clock[..5].to_string(),
+                            surfaces: BTreeSet::new(),
+                            report: None,
+                            inspecting: false,
+                            dirty_since: Some(tick_ms()),
+                            keys_while_held: 0,
+                            burst: None,
+                            held_keyboard: false,
+                            letters: String::new(),
+                        },
+                    );
+                    self.selected = Some(root.clone());
+                    self.push_row(&s, RowIcon::ArrowIn, "Device connected", short_id(root), 0);
+                } else if let Some(d) = self.device_mut(root) {
+                    d.present = true;
+                    d.dirty_since = Some(tick_ms());
+                }
+            }
+            Event::Enumerated { .. } => {}
+            Event::GateResult { action, ok, message } => {
+                let (icon, tone) = if *ok { (RowIcon::Check, 3) } else { (RowIcon::Warn, 1) };
+                self.push_row(&s, icon, format!("Gate · {action}"), message.clone(), tone);
+                self.gate_busy = false;
+                self.gate = crate::gate::state();
+                for d in self.devices.iter_mut().filter(|d| d.present) {
+                    d.dirty_since = Some(tick_ms());
+                }
+            }
             Event::CodeExhausted => {}
             Event::RunSelfTest | Event::ShowWindow | Event::Tray(_) | Event::Quit => {}
         }

@@ -169,6 +169,9 @@ pub fn assess(r: &DeviceReport, b: &Behaviour) -> Risk {
             add(10, format!("Claims to be made by \"{claim}\" but its vendor ID belongs to {owner}"));
         }
     }
+    if r.driverless && r.present {
+        add(0, "Held: no driver is loaded, so right now it cannot type, mount or reach the network".into());
+    }
     if r.error.is_some() {
         add(60, "Its descriptor data crashed the parser: treated as hostile".into());
     }

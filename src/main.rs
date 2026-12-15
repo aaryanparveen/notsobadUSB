@@ -6,6 +6,18 @@ use notsobadusb::settings::Settings;
 use notsobadusb::ui::{App, gfx, theme};
 
 fn main() -> eframe::Result {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    // Service and gate commands run without a window.
+    if args.first().map(String::as_str) == Some("--service") {
+        notsobadusb::gate::service::run();
+        return Ok(());
+    }
+    if args.first().map(String::as_str) == Some("--gate") {
+        unsafe { windows_sys::Win32::System::Console::AttachConsole(windows_sys::Win32::System::Console::ATTACH_PARENT_PROCESS) };
+        let code = notsobadusb::gate::elevate::cli(&args[1..]);
+        std::process::exit(code as i32);
+    }
+
     // One instance per user session: a second launch just shows the first one's window.
     let name = notsobadusb::win::wide("Local\\notsobadUSB.single-instance");
     let mutex = unsafe { windows_sys::Win32::System::Threading::CreateMutexW(std::ptr::null(), 0, name.as_ptr()) };

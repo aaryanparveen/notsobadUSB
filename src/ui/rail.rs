@@ -108,17 +108,17 @@ fn wrap(mut j: egui::text::LayoutJob, w: f32) -> egui::text::LayoutJob {
 fn layers(app: &mut App, ctx: &Context, ui: &mut Ui, r: Rect) -> f32 {
     let p = ui.painter().clone();
     widgets::hsep(&p, r.min.x, r.max.x, r.min.y);
-    let cx = Cx { ctx, gfx: &mut app.gfx };
     let hardening_on = Toggle::ALL.iter().all(|t| t.is_on());
     let armed = app.engine.is_armed();
-    let active = armed as usize + hardening_on as usize;
-    let hr = cx.gfx.ptext(ctx, &p, r.min + vec2(20.0, 9.0), "LAYERS", 2.0, T2, Pt::default());
+    let active = armed as usize + hardening_on as usize + app.model.gate.enabled as usize;
+    let hr = app.gfx.ptext(ctx, &p, r.min + vec2(20.0, 9.0), "LAYERS", 2.0, T2, Pt::default());
     p.text(pos2(hr.max.x + 10.0, r.min.y + 16.0), Align2::LEFT_CENTER, format!("{active} of 4"), monof(11.0), T3);
-    // Service indicator (the privileged service is not part of this build yet).
-    let svc = "NO SERVICE";
+    let svc_state = app.model.gate.service;
+    let svc = if svc_state == crate::gate::service::SvcState::NotInstalled { "NO SERVICE".to_string() } else { format!("SERVICE {}", svc_state.label().to_uppercase()) };
+    let svc = svc.as_str();
     let sw = widgets::job_w(ctx, micro(svc, T3));
     widgets::job_at(ctx, &p, pos2(r.max.x - 20.0 - sw, r.min.y + 10.0), micro(svc, T3), 200.0);
-    cx.gfx.field(ctx, &p, Rect::from_min_size(pos2(r.max.x - 20.0 - sw - 14.0, r.min.y + 11.0), vec2(8.0, 8.0)), Pattern::Hatch, T3, None, 1.0);
+    app.gfx.field(ctx, &p, Rect::from_min_size(pos2(r.max.x - 20.0 - sw - 14.0, r.min.y + 11.0), vec2(8.0, 8.0)), Pattern::Hatch, T3, None, 1.0);
 
     struct L {
         name: &'static str,
@@ -130,7 +130,19 @@ fn layers(app: &mut App, ctx: &Context, ui: &mut Ui, r: Rect) -> f32 {
     let settle = app.settings.settle_s;
     let rows = [
         L { name: "KEYBOARD SHIELD", sub: format!("{settle} s hold · unknown keyboards held"), admin: false, on: armed, enabled: true },
-        L { name: "QUARANTINE GATE", sub: "needs the privileged service".into(), admin: true, on: false, enabled: false },
+        L {
+            name: "QUARANTINE GATE",
+            sub: if app.model.gate_busy {
+                "waiting for the admin prompt…".into()
+            } else if app.model.gate.enabled {
+                format!("on · {} allowed · new devices wait", app.model.gate.allow_count)
+            } else {
+                "off · new devices get drivers".into()
+            },
+            admin: true,
+            on: app.model.gate.enabled,
+            enabled: !app.model.gate_busy,
+        },
         L { name: "SANDBOX READER", sub: "needs the privileged service".into(), admin: true, on: false, enabled: false },
         L { name: "STORAGE HARDENING", sub: if hardening_on { "AutoPlay off · AutoRun needs service".into() } else { "AutoPlay is on".into() }, admin: false, on: hardening_on, enabled: true },
     ];
@@ -138,9 +150,9 @@ fn layers(app: &mut App, ctx: &Context, ui: &mut Ui, r: Rect) -> f32 {
         let lr = Rect::from_min_size(pos2(r.min.x, r.min.y + 32.0 + 40.0 * i as f32), vec2(r.width(), 40.0));
         let sw = Rect::from_min_size(lr.min + vec2(20.0, 7.0), vec2(12.0, 12.0));
         if l.on {
-            cx.gfx.field(ctx, &p, sw, Pattern::Bayer { m: 4, k: 8 }, MINT, None, 1.0);
+            app.gfx.field(ctx, &p, sw, Pattern::Bayer { m: 4, k: 8 }, MINT, None, 1.0);
         } else {
-            cx.gfx.field(ctx, &p, sw, Pattern::Hatch, T3, None, 1.0);
+            app.gfx.field(ctx, &p, sw, Pattern::Hatch, T3, None, 1.0);
         }
         let nc = if l.enabled { T1 } else { T3 };
         let nr = widgets::job_at(ctx, &p, lr.min + vec2(42.0, 4.0), job(l.name, lbf(12.0), nc, 0.06, Some(16.0)), 200.0);
@@ -161,6 +173,10 @@ fn layers(app: &mut App, ctx: &Context, ui: &mut Ui, r: Rect) -> f32 {
                     } else {
                         app.engine.arm();
                     }
+                }
+                1 => {
+                    let action = if app.model.gate.enabled { "disable" } else { "enable" };
+                    app.gate_run(action, format!("--gate {action}"));
                 }
                 3 => {
                     for t in Toggle::ALL {

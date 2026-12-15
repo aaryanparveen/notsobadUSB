@@ -115,8 +115,52 @@ pub fn show(app: &mut App, ctx: &Context, ui: &mut Ui, r: Rect) {
         }
     }
 
+    // ---- decide bar for devices the quarantine gate is holding
+    let mut content_top = ty + 40.0;
+    if let Some(rep) = report.as_ref().filter(|r| r.driverless && r.present && app.model.gate.enabled) {
+        let bar = Rect::from_min_size(pos2(r.min.x, ty + 40.0), vec2(r.width(), 64.0));
+        p.rect_filled(bar, 0.0, AMBER_FIELD);
+        app.gfx.icon(ctx, &p, pos2(bar.min.x + 24.0, bar.min.y + 12.0), "lock", 1.0, AMBER, 2);
+        p.text(pos2(bar.min.x + 44.0, bar.min.y + 18.0), Align2::LEFT_CENTER, "Held by the quarantine gate: no driver loaded. Decide:", uif(13.0), T1);
+        let ifs: Vec<u8> = rep.usb.as_ref().and_then(|u| u.config.as_ref()).map(|c| c.interfaces.iter().map(|i| i.class).collect()).unwrap_or_default();
+        let dev_class = rep.usb.as_ref().map(|u| u.device.class).unwrap_or(0);
+        let has = |c: u8| ifs.contains(&c) || dev_class == c;
+        let mut btns: Vec<(&str, crate::gate::Mode, bool)> = Vec::new();
+        if has(0x08) {
+            btns.push(("Allow read-only storage", crate::gate::Mode::StorageReadOnly, false));
+        }
+        if has(0x03) {
+            btns.push(("Allow keyboard/mouse only", crate::gate::Mode::HidOnly, false));
+        }
+        btns.push(("Allow once", crate::gate::Mode::Full, false));
+        if rep.serial_is_unique {
+            btns.push(("Allow always", crate::gate::Mode::Full, true));
+        }
+        let mut x = bar.min.x + 24.0;
+        let busy = app.model.gate_busy;
+        let mut clicked = None;
+        for (i, (label, mode, always)) in btns.iter().enumerate() {
+            let w = widgets::button_w(ctx, label, false, true);
+            let br = Rect::from_min_size(pos2(x, bar.min.y + 30.0), vec2(w, 28.0));
+            let kind = if i == 0 { Btn::Primary } else if *mode == crate::gate::Mode::Full { Btn::Danger } else { Btn::Secondary };
+            let mut cx = Cx { ctx, gfx: &mut app.gfx };
+            if widgets::button(&mut cx, ui, &p, br, label, None, kind, ("gate", i)).clicked() && !busy {
+                clicked = Some((*mode, *always));
+            }
+            x = br.max.x + 8.0;
+        }
+        if busy {
+            p.text(pos2(x + 8.0, bar.min.y + 44.0), Align2::LEFT_CENTER, "waiting for the admin prompt…", uif(12.0), T2);
+        }
+        if let Some((mode, always)) = clicked {
+            let id = rep.instance.clone();
+            app.gate_approve(&id, mode, always);
+        }
+        content_top += 64.0;
+    }
+
     // ---- content
-    let content = Rect::from_min_max(pos2(r.min.x, ty + 40.0), r.max);
+    let content = Rect::from_min_max(pos2(r.min.x, content_top), r.max);
     let Some(rep) = report else {
         let pc = ui.painter().with_clip_rect(content);
         app.gfx.ptext(ctx, &pc, content.min + vec2(24.0, 24.0), "READING", 3.0, T3, Pt::default());

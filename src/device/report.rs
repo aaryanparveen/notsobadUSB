@@ -71,6 +71,9 @@ pub struct DeviceReport {
     pub risk: Risk,
     pub inspect_ms: u64,
     pub error: Option<String>,
+    /// No function driver loaded on the device node (held by the quarantine gate, or no
+    /// driver available). Descriptors were still read from the hub.
+    pub driverless: bool,
 }
 
 impl DeviceReport {
@@ -221,6 +224,7 @@ fn empty(instance: &str, vid: Option<u16>, pid: Option<u16>, rev: Option<u16>) -
         risk: Risk::default(),
         inspect_ms: 0,
         error: None,
+        driverless: false,
     }
 }
 
@@ -233,6 +237,7 @@ fn inspect_inner(instance: &str, behaviour: &super::risk::Behaviour) -> DeviceRe
         return r;
     };
     r.present = true;
+    r.driverless = cfg::status(dn).map(|(st, _)| st & 0x8 == 0 || st & 0x400 != 0).unwrap_or(false);
     walk(dn, 0, &mut r.nodes);
     r.usb = usb::read(instance);
 

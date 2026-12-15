@@ -94,6 +94,37 @@ impl App {
         crate::autostart::set(self.settings.start_with_windows);
     }
 
+    /// Runs a gate command in the elevated helper (UAC prompt) on a background thread; the
+    /// result comes back as an event. Nothing here loosens anything by itself.
+    pub fn gate_run(&mut self, action: &str, args: String) {
+        if self.model.gate_busy {
+            return;
+        }
+        self.model.gate_busy = true;
+        let engine = self.engine.clone();
+        let action = action.to_string();
+        std::thread::spawn(move || {
+            use crate::gate::elevate::*;
+            let (ok, message) = match run_elevated(&args) {
+                Ok(EXIT_OK) => (true, match action.as_str() {
+                    "enable" => "on · Windows enforcement verified by self-test".to_string(),
+                    "disable" => "off · previous policy restored".to_string(),
+                    _ => "approved".to_string(),
+                }),
+                Ok(EXIT_DECLINED) => (false, "declined in the confirmation dialog".to_string()),
+                Ok(EXIT_REVERTED) => (false, "reverted: not confirmed within 30 s".to_string()),
+                Ok(c) => (false, format!("failed (code {c}); see {}", gate_log_path().display())),
+                Err(e) => (false, e),
+            };
+            engine.send(Event::GateResult { action, ok, message });
+        });
+    }
+
+    pub fn gate_approve(&mut self, id: &str, mode: crate::gate::Mode, always: bool) {
+        let args = format!("--gate approve \"{id}\" {} {}", mode.arg(), if always { "always" } else { "once" });
+        self.gate_run("approve", args);
+    }
+
     /// Current shield tone for the hero, tray and title bar.
     pub fn tone(&self) -> Tone {
         let s = &self.engine.shared;

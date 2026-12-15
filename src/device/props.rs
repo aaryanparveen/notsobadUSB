@@ -163,19 +163,20 @@ pub fn capabilities(v: u32) -> String {
 }
 
 pub fn devnode_status(v: u32) -> String {
-    const B: [(u32, &str); 12] = [
-        (0x0000_0002, "root enumerated"),
-        (0x0000_0004, "driver loaded"),
-        (0x0000_0008, "enumerated"),
-        (0x0000_0010, "started"),
-        (0x0000_0020, "manual"),
+    const B: [(u32, &str); 13] = [
+        (0x0000_0001, "root enumerated"),
+        (0x0000_0002, "driver loaded"),
+        (0x0000_0004, "enum loaded"),
+        (0x0000_0008, "started"),
+        (0x0000_0010, "manual"),
         (0x0000_0400, "has problem"),
         (0x0000_0800, "filtered"),
         (0x0000_2000, "disableable"),
         (0x0000_4000, "removable"),
-        (0x0001_0000, "private problem"),
-        (0x0100_0000, "no show in DM"),
-        (0x0080_0000, "boot log problem"),
+        (0x0000_8000, "private problem"),
+        (0x0001_0000, "multifunction parent"),
+        (0x0002_0000, "multifunction child"),
+        (0x4000_0000, "hidden in Device Manager"),
     ];
     let names: Vec<&str> = B.iter().filter(|(b, _)| v & b != 0).map(|(_, n)| *n).collect();
     format!("0x{v:08X} {}", names.join(" · "))
