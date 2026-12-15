@@ -25,6 +25,9 @@ const FIREWALL_RULE: &str = "notsobadUSB sandbox USB/IP";
 pub const ISO_NAME: &str = "alpine-standard-3.25.0-x86_64.iso";
 pub const ISO_SHA256: &str = "41e0182e9059c9732806a3ce648f9a39146ac30924d9bc87e187be87c052fa11";
 pub const AGENT_NAME: &str = "nsbu-agent";
+/// usbipd-win 5.3.0 x64 (github.com/dorssel/usbipd-win), pinned like the ISO.
+pub const MSI_NAME: &str = "usbipd-win_5.3.0_x64.msi";
+pub const MSI_SHA256: &str = "1c984914aec944de19b64eff232421439629699f8138e3ddc29301175bc6d938";
 const RECORD: &str = r"SOFTWARE\notsobadUSB\Gate\Sandbox";
 const USBIPD: &str = r"C:\Program Files\usbipd-win\usbipd.exe";
 
@@ -340,9 +343,15 @@ Copy-Item -Force {agent} (Join-Path $d {agent_name})
 $msi = {msi}
 if (-not (Test-Path {usbipd})) {{
     if (-not $msi) {{ throw 'usbipd-win is not installed and no installer was given' }}
-    $sig = Get-AuthenticodeSignature $msi
-    if ($sig.Status -ne 'Valid' -or $sig.SignerCertificate.Subject -notmatch 'Frans van Dorsselaer') {{ throw "usbipd-win installer signature: $($sig.Status)" }}
-    $p = Start-Process msiexec.exe -ArgumentList '/i', "`"$msi`"", '/qn', '/norestart' -Wait -PassThru
+    # Copied into the admin-only folder first, then checked and installed from there: the file
+    # that is checked is the file that runs. Pinned by hash, and its signature must be valid.
+    $local = Join-Path $d {msi_name}
+    Copy-Item -Force $msi $local
+    $mh = (Get-FileHash -Algorithm SHA256 -Path $local).Hash.ToLower()
+    if ($mh -ne {msi_sha}) {{ Remove-Item -Force $local; throw "usbipd-win installer hash mismatch: $mh" }}
+    if ((Get-AuthenticodeSignature $local).Status -ne 'Valid') {{ Remove-Item -Force $local; throw 'usbipd-win installer signature is not valid' }}
+    $p = Start-Process msiexec.exe -ArgumentList '/i', "`"$local`"", '/qn', '/norestart' -Wait -PassThru
+    Remove-Item -Force $local
     if ($p.ExitCode -ne 0 -and $p.ExitCode -ne 3010) {{ throw "usbipd-win install failed: $($p.ExitCode)" }}
 }}
 Set-Service -Name usbipd -StartupType Manual
@@ -359,6 +368,8 @@ Get-NetFirewallRule -ErrorAction SilentlyContinue | Where-Object {{ $_.DisplayNa
         msi = msi
             .map(|m| q(&m.to_string_lossy()))
             .unwrap_or_else(|| "$null".into()),
+        msi_name = q(MSI_NAME),
+        msi_sha = q(MSI_SHA256),
         usbipd = q(USBIPD),
     );
     log("sandbox setup: installing usbipd-win, the Alpine ISO and the agent");
