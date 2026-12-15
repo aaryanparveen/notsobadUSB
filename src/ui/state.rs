@@ -74,6 +74,7 @@ impl Packet {
             "ctrl" => "ctrl",
             "intr" => "intr",
             "bulk" => "bulk",
+            "iso" => "iso",
             _ => return None,
         };
         let class = u8::from_str_radix(it.next()?, 16).ok()?;
@@ -142,7 +143,10 @@ pub struct CaptureView {
     /// What a serial port printed.
     pub serial: String,
     /// Microsoft Defender's detections in the stick's files: (path on the stick, threat).
-    pub av: Vec<(String, String)>,
+    pub av: Vec<(u8, usize, String, String)>,
+    /// Files Defender scanned whole and found nothing in: (unit, volume, path). Anything not
+    /// here and not in `av` was not scanned (cut, skipped, deleted, or no scan ran).
+    pub av_ok: std::collections::HashSet<(u8, usize, String)>,
     /// Defender's scan finished: files scanned, detections, complete or partial.
     pub av_done: Option<(u32, u32, bool)>,
     /// The reader said its listing was cut short (an INCOMPLETE line, or a note marked
@@ -1127,10 +1131,27 @@ impl Model {
                         "MOUSE" | "RAW" | "KMSG" => c.notes.push(text.clone()),
                         "MODE" => c.sandbox = text == "sandbox",
                         "AV" => {
-                            let f: Vec<&str> = text.splitn(3, '\t').collect();
-                            if let (Some(p), Some(t)) = (f.get(1), f.get(2)) {
+                            let f: Vec<&str> = text.splitn(4, '\t').collect();
+                            if let (Some(l), Some(v), Some(p), Some(t)) = (
+                                f.first().and_then(|x| x.parse::<u8>().ok()),
+                                f.get(1).and_then(|x| x.parse::<usize>().ok()),
+                                f.get(2),
+                                f.get(3),
+                            ) {
                                 if c.av.len() < 1000 {
-                                    c.av.push((p.to_string(), t.to_string()));
+                                    c.av.push((l, v, p.to_string(), t.to_string()));
+                                }
+                            }
+                        }
+                        "AVOK" => {
+                            let f: Vec<&str> = text.splitn(3, '\t').collect();
+                            if let (Some(l), Some(v), Some(p)) = (
+                                f.first().and_then(|x| x.parse::<u8>().ok()),
+                                f.get(1).and_then(|x| x.parse::<usize>().ok()),
+                                f.get(2),
+                            ) {
+                                if c.av_ok.len() < 20_000 {
+                                    c.av_ok.insert((l, v, p.to_string()));
                                 }
                             }
                         }

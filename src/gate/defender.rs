@@ -124,9 +124,11 @@ pub fn scan_unit(d: &mut dyn Blocks, lun: u8, out: &Out, stop: &AtomicBool) {
         &format!("unit {lun}: copying its files out for Microsoft Defender (read-only)"),
     );
 
-    let mut written: Vec<(PathBuf, String)> = Vec::new();
-    let mut blocked: Vec<String> = Vec::new();
-    let mut open: Option<(String, std::fs::File, PathBuf)> = None;
+    // (copy, path on the stick, volume, whole file copied)
+    let mut written: Vec<(PathBuf, String, usize, bool)> = Vec::new();
+    let mut blocked: Vec<(String, usize)> = Vec::new();
+    // (path on the stick, volume, its declared size, file, copy, bytes so far)
+    let mut open: Option<(String, usize, u64, std::fs::File, PathBuf, u64)> = None;
     let mut notes: Vec<String> = Vec::new();
     {
         let limits = Limits::default();
@@ -136,7 +138,10 @@ pub fn scan_unit(d: &mut dyn Blocks, lun: u8, out: &Out, stop: &AtomicBool) {
         };
         let mut want = |e: &Entry| !e.dir && !stop.load(Ordering::Acquire);
         let mut sink = |e: &Entry, chunk: &[u8], last: bool| {
-            if open.as_ref().is_none_or(|(p, _, _)| p != &e.path) {
+            if open
+                .as_ref()
+                .is_none_or(|(p, v, ..)| p != &e.path || *v != e.volume)
+            {
                 let n = written.len() + blocked.len();
                 let path = dir.join(neutral_name(n, &e.path));
                 match std::fs::OpenOptions::new()
@@ -144,28 +149,30 @@ pub fn scan_unit(d: &mut dyn Blocks, lun: u8, out: &Out, stop: &AtomicBool) {
                     .create_new(true)
                     .open(&path)
                 {
-                    Ok(f) => open = Some((e.path.clone(), f, path)),
+                    Ok(f) => open = Some((e.path.clone(), e.volume, e.size, f, path, 0)),
                     Err(_) => {
-                        blocked.push(e.path.clone());
+                        blocked.push((e.path.clone(), e.volume));
                         open = None;
                     }
                 }
             }
             let mut failed = false;
-            if let Some((_, f, _)) = open.as_mut() {
+            if let Some((_, _, _, f, _, n)) = open.as_mut() {
                 failed = f.write_all(chunk).is_err();
+                *n += chunk.len() as u64;
             }
             if failed || last {
-                if let Some((orig, f, path)) = open.take() {
+                if let Some((orig, vol, size, f, path, n)) = open.take() {
                     drop(f);
                     if failed {
                         // Real-time protection refused or removed it while it was written.
-                        blocked.push(orig);
+                        blocked.push((orig, vol));
                     } else {
                         let mut zone = path.as_os_str().to_owned();
                         zone.push(":Zone.Identifier");
                         let _ = std::fs::write(&zone, b"[ZoneTransfer]\r\nZoneId=3\r\n");
-                        written.push((path, orig));
+                        // Cut at the size limit (or short): scanned, but not all of it.
+                        written.push((path, orig, vol, n >= size));
                     }
                 }
             }
@@ -184,19 +191,21 @@ pub fn scan_unit(d: &mut dyn Blocks, lun: u8, out: &Out, stop: &AtomicBool) {
     }
 
     // Removed by real-time protection between writing and scanning: a detection as well.
-    let mut hits: Vec<(String, String)> = Vec::new();
-    for orig in &blocked {
-        hits.push((orig.clone(), "blocked by real-time protection".into()));
+    let mut hits: Vec<(usize, String, String)> = Vec::new();
+    for (orig, vol) in &blocked {
+        hits.push((*vol, orig.clone(), "blocked by real-time protection".into()));
     }
-    written.retain(|(p, orig)| {
+    written.retain(|(p, orig, vol, _)| {
         if p.exists() {
             true
         } else {
-            hits.push((orig.clone(), "removed by real-time protection".into()));
+            hits.push((*vol, orig.clone(), "removed by real-time protection".into()));
             false
         }
     });
     let mut summary = String::new();
+    // Only a scan that really ran (exit 0: nothing found, 2: threats found) clears a file.
+    let mut scan_ran = false;
     if !written.is_empty() {
         out.line(
             "STATUS",
@@ -214,14 +223,15 @@ pub fn scan_unit(d: &mut dyn Blocks, lun: u8, out: &Out, stop: &AtomicBool) {
             ],
         ) {
             Some(o) => {
+                scan_ran = matches!(o.status.code(), Some(0) | Some(2));
                 let text = String::from_utf8_lossy(&o.stdout);
                 for h in parse_report(&text) {
-                    let orig = written
+                    let (orig, vol) = written
                         .iter()
-                        .find(|(p, _)| p.eq_ignore_ascii_case_path(&h.file))
-                        .map(|(_, o)| o.clone())
-                        .unwrap_or_else(|| h.file.to_string_lossy().to_string());
-                    hits.push((orig, h.threat));
+                        .find(|(p, ..)| p.eq_ignore_ascii_case_path(&h.file))
+                        .map(|(_, o, v, _)| (o.clone(), *v))
+                        .unwrap_or_else(|| (h.file.to_string_lossy().to_string(), usize::MAX));
+                    hits.push((vol, orig, h.threat));
                 }
                 summary = text
                     .lines()
@@ -232,8 +242,24 @@ pub fn scan_unit(d: &mut dyn Blocks, lun: u8, out: &Out, stop: &AtomicBool) {
             None => summary = "MpCmdRun did not run".into(),
         }
     }
-    for (orig, threat) in &hits {
-        out.fields("AV", &[lun.to_string(), orig.clone(), threat.clone()]);
+    for (vol, orig, threat) in &hits {
+        out.fields(
+            "AV",
+            &[
+                lun.to_string(),
+                vol.to_string(),
+                orig.clone(),
+                threat.clone(),
+            ],
+        );
+    }
+    // Scanned whole and clean: the only files the app may call clean.
+    if scan_ran {
+        for (_, orig, vol, whole) in &written {
+            if *whole && !hits.iter().any(|(v, o, _)| v == vol && o == orig) {
+                out.fields("AVOK", &[lun.to_string(), vol.to_string(), orig.clone()]);
+            }
+        }
     }
     for n in &notes {
         out.fields(

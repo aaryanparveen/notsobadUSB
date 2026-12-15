@@ -134,7 +134,13 @@ pub fn export(app: &App, id: &str) -> Result<String, String> {
                 "{{\"done\": {}, \"detections\": [{}]}}",
                 c.av_done.is_some(),
                 c.av.iter()
-                    .map(|(p, t)| format!("{{\"path\": {}, \"threat\": {}}}", j(p), j(t)))
+                    .map(|(l, v, p, t)| {
+                        format!(
+                            "{{\"unit\": {l}, \"volume\": {v}, \"path\": {}, \"threat\": {}}}",
+                            j(p),
+                            j(t)
+                        )
+                    })
                     .collect::<Vec<_>>()
                     .join(", ")
             ),

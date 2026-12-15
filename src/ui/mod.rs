@@ -430,6 +430,7 @@ impl App {
                                     | "ATTACHED"
                                     | "AV"
                                     | "AVDONE"
+                                    | "AVOK"
                                     | "VMETA"
                                     | "GAP"
                             ) {

@@ -737,12 +737,25 @@ pub fn tab(
                     if risky(s) { VERM } else { T2 },
                 );
             }
-            for (path, threat) in cap.av.iter().filter(|(pth, _)| *pth == f.path) {
-                let _ = path;
+            let mut hit = false;
+            for (_, _, _, threat) in cap
+                .av
+                .iter()
+                .filter(|(l, v, pth, _)| (*l, *v) == vol && *pth == f.path)
+            {
+                hit = true;
                 kv("Defender", threat, VERM);
             }
-            if cap.av_done.is_some() && !f.dir && !cap.av.iter().any(|(pth, _)| *pth == f.path) {
-                kv("Defender", "nothing found", T2);
+            if !hit && cap.av_done.is_some() && !f.dir {
+                if cap.av_ok.contains(&(vol.0, vol.1, f.path.clone())) {
+                    kv("Defender", "scanned whole, nothing found", T2);
+                } else {
+                    kv(
+                        "Defender",
+                        "not scanned (deleted, an alternate stream, cut at the size limit, skipped, or the scan didn't run)",
+                        AMBER,
+                    );
+                }
             }
         }
     }

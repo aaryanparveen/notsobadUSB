@@ -35,7 +35,7 @@ pub fn show(app: &mut App, ctx: &Context, ui: &mut Ui, r: Rect) {
         let has = |f: &str| c.net_flags.contains(f);
         if has("route-hijack") || has("wpad") || has("rogue-ra") {
             2
-        } else if has("dhcp-offer") || has("default-route") || has("dns-server") {
+        } else if has("dhcp-offer") || has("default-route") || has("dns-server") || has("routes") {
             1
         } else {
             0
@@ -2188,7 +2188,7 @@ fn storage_summary(c: &CaptureView) -> String {
             out.push(format!(
                 "Microsoft Defender: {hits} detection(s) in {n} file(s):"
             ));
-            for (p, t) in c.av.iter().take(4) {
+            for (_, _, p, t) in c.av.iter().take(4) {
                 out.push(format!("  {}  {t}", shown_path(p)));
             }
         }
@@ -2365,7 +2365,7 @@ fn captured_storage(cx: &mut Cx, ui: &Ui, p: &Painter, c: &mut Col, cap: &Captur
                 17.0,
             );
         } else {
-            for (path, threat) in &cap.av {
+            for (_, _, path, threat) in &cap.av {
                 widgets::clip(
                     cx.ctx,
                     p,

@@ -290,7 +290,11 @@ pub fn overlay_iso(agent: &[u8]) -> Vec<u8> {
     let interfaces = format!(
         "auto lo\niface lo inet loopback\n\nauto eth0\niface eth0 inet static\n\taddress {GUEST_IP}\n\tnetmask 255.255.255.0\n"
     );
-    let start = format!("#!/bin/sh\n/usr/local/bin/{AGENT_NAME} </dev/null >/dev/console 2>&1 &\n");
+    // The guest's own pcap is kept small (1 MiB): every packet already reaches the app as a
+    // PKT line, and the serial link is slow.
+    let start = format!(
+        "#!/bin/sh\n/usr/local/bin/{AGENT_NAME} --pcap-max-mb 1 </dev/null >/dev/console 2>&1 &\n"
+    );
     let modules = "vhci-hcd\nusbip-core\nusbmon\nhv_sock\n";
     let mut e: Vec<TarEntry> = vec![
         TarEntry::Dir("etc/"),
@@ -746,7 +750,9 @@ pub fn session(
 
 /// What the VM may say: observations of the device. It can never end the run (DONE) or
 /// speak as the helper: its STATUS lines are marked as its own, its ERRORs become notes.
-const FROM_VM: [&str; 15] = [
+const FROM_VM: [&str; 17] = [
+    "RAW",
+    "PCAPEND",
     "KEY",
     "MOUSE",
     "PKT",
@@ -763,6 +769,26 @@ const FROM_VM: [&str; 15] = [
     "ERROR",
     "DETACHED",
 ];
+
+/// The agent names network signals its own way; the app's verdict reads these names.
+fn net_flags_to_app(text: &str) -> String {
+    let mut f: Vec<&str> = text.splitn(3, '\t').collect();
+    let flags = f.pop().unwrap_or("");
+    if f.len() < 2 {
+        return text.to_string();
+    }
+    let mapped: Vec<&str> = flags
+        .split(',')
+        .filter(|x| !x.is_empty())
+        .map(|x| match x {
+            "dhcp-server" => "dhcp-offer",
+            "router" => "default-route",
+            "ipv6-ra" => "rogue-ra",
+            other => other,
+        })
+        .collect();
+    format!("{}\t{}\t{}", f[0], f[1], mapped.join(","))
+}
 
 /// Connects to the VM's serial pipe and passes the agent's lines through as capture lines.
 /// Tells the agent to attach once it is ready, and to stop when we are told to.
@@ -846,10 +872,18 @@ fn relay(
                     "ERROR" => out.line("NOTE", &format!("VM error: {text}")),
                     "DETACHED" => {
                         out.line("STATUS", "sandbox: the device was detached in the VM");
+                        // Its own pcap follows; the packets already came as PKT lines, so
+                        // wait at most a few seconds for the end marker.
+                        if let Some(t) = stopping_since.as_mut() {
+                            *t = crate::win::tick_ms().saturating_sub(7_000);
+                        }
+                    }
+                    "PCAPEND" => {
                         if stopping_since.is_some() {
                             break;
                         }
                     }
+                    "NET" => out.raw("NET", &net_flags_to_app(text)),
                     _ => out.raw(kind, text),
                 }
             }
