@@ -23,6 +23,7 @@ pub mod iso9660;
 pub mod keyprobe;
 pub mod msc;
 pub mod netdecode;
+pub mod netprobe;
 pub mod policy;
 pub mod probe;
 pub mod ptp;
