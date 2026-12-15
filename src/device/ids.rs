@@ -468,6 +468,25 @@ pub fn registered_vendor(vid: u16) -> Option<&'static str> {
     db.binary_search_by_key(&vid, |v| v.vid)
         .ok()
         .map(|i| db[i].name)
+        .or_else(|| {
+            // Assigned by the USB-IF but missing from the public list.
+            Some(match vid {
+                0x2E8A => "Raspberry Pi",
+                0x1B4F => "SparkFun Electronics",
+                0x303A => "Espressif Systems",
+                _ => return None,
+            })
+        })
+}
+
+/// Vendor IDs the USB-IF never allocated, with who is known to use them.
+pub fn unallocated_vendor(vid: u16) -> Option<&'static str> {
+    Some(match vid {
+        0xF000 => "the Hak5 Bash Bunny's default",
+        0xCAFE => "the TinyUSB examples' default (any TinyUSB gadget left on defaults)",
+        0xD3C0 => "seen on an O.MG cable",
+        _ => return None,
+    })
 }
 
 /// What the product ID is registered as under its vendor, per the USB ID list.

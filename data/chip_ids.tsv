@@ -1,0 +1,3029 @@
+# family	vid	pid	name	source
+# From Linux kernel driver ID tables, tool udev rules, vendor repos and usb.ids 2026.11.25 (compiled 2026-12-15).
+# A row names what a chip or tool is; it never makes a device safe. Unverified rows are left out.
+wifi	0053	5301	GW-US54ZGL 802.11bg	zd1211rw
+wifi	0105	145F	NW-3100 802.11b/g 54Mbps Wireless Network Adapter [zd1211]	zd1211rw
+debug	03EB	204F	opendous and estick [usb.ids: LUFA Generic HID Demo Application]	https://github.com/openocd-org/openocd/blob/master/contrib/60-openocd.rules
+debug	03EB	2103	Atmel JTAG ICE mkII	usb.ids
+debug	03EB	2104	Atmel AVR ISP mkII	usb.ids
+serial	03EB	2109	STK541 ZigBee Development Board	ftdi
+debug	03EB	2110	Atmel JTAGICE3	usb.ids
+debug	03EB	2111	Atmel Xplained Pro EDBG	usb.ids
+debug	03EB	2140	Atmel JTAGICE3 (v3.x)	usb.ids
+debug	03EB	2141	Atmel-ICE	usb.ids
+attack	03EB	2FF4	ATmega32U4 DFU bootloader (generic 32U4 boards)	usb.ids
+attack	03EB	2FF6	AT32UC3B DFU bootloader (original USB Rubber Ducky DFU mode)	https://www.hak5.org/pages/dfu-reset
+sdr	03EB	800C	Airspy HF+	usb.ids
+serial	03F0	0183	HP_LD381GC_PRODUCT_ID	pl2303
+serial	03F0	026B	HP_LM920_PRODUCT_ID	pl2303
+serial	03F0	0956	HP_TD620_PRODUCT_ID	pl2303
+serial	03F0	0B39	HP_LD960_PRODUCT_ID	pl2303
+serial	03F0	0F7F	HP_LD381_PRODUCT_ID	pl2303
+serial	03F0	0F9B	HP_LM930_PRODUCT_ID	pl2303
+bluetooth	03F0	171D	Bluetooth 2.0 Interface [Broadcom BCM2045]	btusb
+bluetooth	03F0	311D	Atheros AR9285 Malbec Bluetooth Adapter	btusb
+serial	03F0	3139	HP_LCM220_PRODUCT_ID	pl2303
+serial	03F0	3239	HP_LCM960_PRODUCT_ID	pl2303
+serial	03F0	3524	HP_LD220_PRODUCT_ID	pl2303
+serial	03F0	4349	HP_LD220TA_PRODUCT_ID	pl2303
+serial	03F0	4439	HP_LD960TA_PRODUCT_ID	pl2303
+serial	03F0	5039	HP_LM940_PRODUCT_ID	pl2303
+wifi	03F0	CA02	HP, Inc device (rtl8187 family)	rtl8187[RTL8187]
+bluetooth	0400	0807	Bluetooth Dongle	btusb
+bluetooth	0400	080A	Bluetooth Device	btusb
+serial	0403	0000	H4SMK 7 Port Hub / Bricked Counterfeit FT232 Serial (UART) IC	ftdi
+serial	0403	0011	Cressi Devices	ftdi
+serial	0403	4F50	FTDI_AUTO_M3_OP_COM_V2_PID	ftdi
+debug	0403	6001	Original FT232/FT245 VID:PID [usb.ids: FT232 Serial (UART) IC]	https://github.com/openocd-org/openocd/blob/master/contrib/60-openocd.rules
+serial	0403	6001	FT232 Serial (UART) IC	ftdi
+serial	0403	6002	Lumel PD12	ftdi
+serial	0403	6006	FTDI_8U232AM_ALT_PID	ftdi
+debug	0403	6010	Original FT2232 VID:PID [usb.ids: FT2232C/D/H Dual UART/FIFO IC]	https://github.com/openocd-org/openocd/blob/master/contrib/60-openocd.rules
+serial	0403	6010	FT2232C/D/H Dual UART/FIFO IC	ftdi
+debug	0403	6011	Original FT4232 VID:PID [usb.ids: FT4232H Quad HS USB-UART/FIFO IC]	https://github.com/openocd-org/openocd/blob/master/contrib/60-openocd.rules
+serial	0403	6011	FT4232H Quad HS USB-UART/FIFO IC	ftdi
+debug	0403	6014	Original FT232H VID:PID [usb.ids: FT232H Single HS USB-UART/FIFO IC]	https://github.com/openocd-org/openocd/blob/master/contrib/60-openocd.rules
+serial	0403	6014	FT232H Single HS USB-UART/FIFO IC	ftdi
+debug	0403	6015	Original FT231XQ VID:PID [usb.ids: Bridge(I2C/SPI/UART/FIFO)]	https://github.com/openocd-org/openocd/blob/master/contrib/60-openocd.rules
+serial	0403	6015	Bridge(I2C/SPI/UART/FIFO)	ftdi
+debug	0403	6040	Original FT2233HP VID:PID	https://github.com/openocd-org/openocd/blob/master/contrib/60-openocd.rules
+serial	0403	6040	FTDI_FT2233HP_PID	ftdi
+debug	0403	6041	Original FT4233HP VID:PID	https://github.com/openocd-org/openocd/blob/master/contrib/60-openocd.rules
+serial	0403	6041	FTDI_FT4233HP_PID	ftdi
+debug	0403	6042	Original FT2232HP VID:PID	https://github.com/openocd-org/openocd/blob/master/contrib/60-openocd.rules
+serial	0403	6042	FTDI_FT2232HP_PID	ftdi
+debug	0403	6043	Original FT4232HP VID:PID	https://github.com/openocd-org/openocd/blob/master/contrib/60-openocd.rules
+serial	0403	6043	FTDI_FT4232HP_PID	ftdi
+debug	0403	6044	Original FT233HP VID:PID	https://github.com/openocd-org/openocd/blob/master/contrib/60-openocd.rules
+serial	0403	6044	FTDI_FT233HP_PID	ftdi
+debug	0403	6045	Original FT232HP VID:PID	https://github.com/openocd-org/openocd/blob/master/contrib/60-openocd.rules
+serial	0403	6045	FTDI_FT232HP_PID	ftdi
+debug	0403	6048	Original FT4232HA VID:PID	https://github.com/openocd-org/openocd/blob/master/contrib/60-openocd.rules
+serial	0403	6048	FTDI_FT4232HA_PID	ftdi
+serial	0403	7150	FT2232x wired for MPSSE+UART	ftdi
+serial	0403	7151	FT2232x wired for MPSSE+UART	ftdi
+serial	0403	7C90	FTDI_NT_ORIONLXM_PID	ftdi
+serial	0403	7C91	FTDI_NT_ORIONLX_PLUS_PID	ftdi
+serial	0403	7C92	FTDI_NT_ORION_IO_PID	ftdi
+serial	0403	7C93	FTDI_NT_ORIONMX_PID	ftdi
+serial	0403	8050	Belimo Automation devices	ftdi
+debug	0403	8220	DISTORTEC JTAG-lock-pick Tiny 2	https://github.com/openocd-org/openocd/blob/master/contrib/60-openocd.rules
+serial	0403	8348	FT232BM [SIENNA Serial Interface]	ftdi
+serial	0403	8372	FT8U100AX Serial Port	ftdi
+serial	0403	8698	CYBER_CORTEX_AV_PID	ftdi
+serial	0403	87D0	Cressi Dive Computer Interface	ftdi
+serial	0403	8A28	Rainforest Automation ZigBee Controller	ftdi
+debug	0403	8A98	TUMPA, TUMPA Lite [usb.ids: TIAO Multi-Protocol Adapter]	https://github.com/openocd-org/openocd/blob/master/contrib/60-openocd.rules
+serial	0403	8A98	TIAO Multi-Protocol Adapter	ftdi
+debug	0403	8A99	TUMPA, TUMPA Lite	https://github.com/openocd-org/openocd/blob/master/contrib/60-openocd.rules
+serial	0403	8E08	Crucible Devices	ftdi
+serial	0403	9090	SNAP Stick 200	ftdi
+serial	0403	9378	MJSG_GENERIC_PID	ftdi
+serial	0403	9379	MJSG_SR_RADIO_PID	ftdi
+serial	0403	937A	MJSG_XM_RADIO_PID	ftdi
+serial	0403	937C	MJSG_HD_RADIO_PID	ftdi
+serial	0403	9868	FTDI_DOTEC_PID	ftdi
+serial	0403	9E50	RTSYSTEMS_USB_VX8_PID	ftdi
+debug	0403	9E90	Marvell OpenRD JTAGKey FT2232D B [usb.ids: Marvell OpenRD Base/Client]	https://github.com/openocd-org/openocd/blob/master/contrib/60-openocd.rules
+serial	0403	9E90	Marvell OpenRD Base/Client	ftdi
+serial	0403	9F80	Ewert Energy Systems CANdapter	ftdi
+serial	0403	A548	CHETCO_SEAGAUGE_PID	ftdi
+serial	0403	A549	CHETCO_SEASWITCH_PID	ftdi
+serial	0403	A54A	CHETCO_SEASMART_NMEA2000_PID	ftdi
+serial	0403	A54B	CHETCO_SEASMART_ETHERNET_PID	ftdi
+serial	0403	A559	FTDI_BM_ATOM_NANO_PID	ftdi
+serial	0403	A5AC	CHETCO_SEASMART_WIFI_PID	ftdi
+serial	0403	A5AD	CHETCO_SEASMART_DISPLAY_PID	ftdi
+serial	0403	A5AE	CHETCO_SEASMART_LITE_PID	ftdi
+serial	0403	A5AF	Belimo Automation devices	ftdi
+debug	0403	A6D0	XDS100v2 [usb.ids: Texas Instruments XDS100v2 JTAG / BeagleBone A3]	https://github.com/openocd-org/openocd/blob/master/contrib/60-openocd.rules
+serial	0403	A6D0	Texas Instruments XDS100v2 JTAG / BeagleBone A3	ftdi
+debug	0403	A6D1	XDS100v3	https://github.com/openocd-org/openocd/blob/master/contrib/60-openocd.rules
+serial	0403	A951	HCP HIT GSM/GPRS modem [Cinterion MC55i]	ftdi
+serial	0403	A9A0	FT2232D - Dual UART/FIFO IC - FTDI	ftdi
+serial	0403	ABB8	Lego Mindstorms NXTCam	ftdi
+serial	0403	ABB9	FTDI_EV3CON_PID	ftdi
+serial	0403	B810	US Interface Navigator (CAT and 2nd PTT lines)	ftdi
+serial	0403	B811	US Interface Navigator (WKEY and FSK lines)	ftdi
+serial	0403	B812	US Interface Navigator (RS232 and CONFIG lines)	ftdi
+debug	0403	BAF8	OOCDLink [usb.ids: Amontec JTAGkey]	https://github.com/openocd-org/openocd/blob/master/contrib/60-openocd.rules
+serial	0403	BAF8	Amontec JTAGkey	ftdi
+debug	0403	BBE2	Kristech KT-Link	https://github.com/openocd-org/openocd/blob/master/contrib/60-openocd.rules
+debug	0403	BCA0	Xverve Signalyzer Tool (DT-USB-ST), Signalyzer LITE (DT-USB-SLITE)	https://github.com/openocd-org/openocd/blob/master/contrib/60-openocd.rules
+serial	0403	BCA0	XVERVE_SIGNALYZER_ST_PID	ftdi
+debug	0403	BCA1	Xverve Signalyzer Tool (DT-USB-ST), Signalyzer LITE (DT-USB-SLITE)	https://github.com/openocd-org/openocd/blob/master/contrib/60-openocd.rules
+serial	0403	BCA1	XVERVE_SIGNALYZER_SLITE_PID	ftdi
+serial	0403	BCA2	XVERVE_SIGNALYZER_SH2_PID	ftdi
+serial	0403	BCA4	XVERVE_SIGNALYZER_SH4_PID	ftdi
+serial	0403	BCD8	Stellaris Development Board	ftdi
+debug	0403	BCD9	TI/Luminary Stellaris Evaluation Board FTDI (several)	https://github.com/openocd-org/openocd/blob/master/contrib/60-openocd.rules
+serial	0403	BCD9	Stellaris Evaluation Board	ftdi
+debug	0403	BCDA	TI/Luminary Stellaris In-Circuit Debug Interface FTDI (ICDI) Board [usb.ids: Stellaris ICDI Board]	https://github.com/openocd-org/openocd/blob/master/contrib/60-openocd.rules
+serial	0403	BCDA	Stellaris ICDI Board	ftdi
+serial	0403	BD90	PICAXE Download Cable [AXE027]	ftdi
+debug	0403	BDC8	egnite Turtelizer 2 [usb.ids: Egnite GmbH - JTAG/RS-232 adapter]	https://github.com/openocd-org/openocd/blob/master/contrib/60-openocd.rules
+serial	0403	BDC8	Egnite GmbH - JTAG/RS-232 adapter	ftdi
+serial	0403	BFD8	OpenDCC	ftdi
+serial	0403	BFD9	OpenDCC (Sniffer)	ftdi
+serial	0403	BFDA	OpenDCC (Throttle)	ftdi
+serial	0403	BFDB	OpenDCC (Gateway)	ftdi
+serial	0403	BFDC	OpenDCC (GBM)	ftdi
+serial	0403	BFDD	FTDI_OPENDCC_GBM_BOOST_PID	ftdi
+debug	0403	C140	Section5 ICEbear	https://github.com/openocd-org/openocd/blob/master/contrib/60-openocd.rules
+debug	0403	C141	Section5 ICEbear	https://github.com/openocd-org/openocd/blob/master/contrib/60-openocd.rules
+serial	0403	C1E0	FTDI_NZR_SEM_USB_PID	ftdi
+serial	0403	C7D0	RR-CirKits LocoBuffer-USB	ftdi
+serial	0403	C811	ICP DAS I-756xU devices	ftdi
+serial	0403	C850	FTDI_DMX4ALL	ftdi
+serial	0403	C991	FTDI_ASK_RDR400_PID	ftdi
+serial	0403	CAA0	FTDI_MICRO_CHAMELEON_PID	ftdi
+serial	0403	CB08	Infineon Devices	ftdi
+serial	0403	CC48	Tactrix OpenPort 1.3 Mitsubishi	ftdi
+serial	0403	CC49	Tactrix OpenPort 1.3 Subaru	ftdi
+serial	0403	CC4A	Tactrix OpenPort 1.3 Universal	ftdi
+debug	0403	CFF8	Amontec JTAGkey and JTAGkey-tiny	https://github.com/openocd-org/openocd/blob/master/contrib/60-openocd.rules
+serial	0403	CFF8	Amontec JTAGkey	ftdi
+serial	0403	D010	SCS PTC-IIusb	ftdi
+serial	0403	D011	SCS Position-Tracker/TNC	ftdi
+serial	0403	D012	SCS DRAGON 1	ftdi
+serial	0403	D013	SCS DRAGON 1	ftdi
+serial	0403	D014	FTDI_SCS_DEVICE_4_PID	ftdi
+serial	0403	D015	FTDI_SCS_DEVICE_5_PID	ftdi
+serial	0403	D016	FTDI_SCS_DEVICE_6_PID	ftdi
+serial	0403	D017	FTDI_SCS_DEVICE_7_PID	ftdi
+serial	0403	D070	FTDI_IPLUS_PID	ftdi
+serial	0403	D071	FTDI_IPLUS2_PID	ftdi
+serial	0403	D388	Xsens converter	ftdi
+serial	0403	D389	Xsens Wireless Receiver	ftdi
+serial	0403	D38A	Xsens serial converter	ftdi
+serial	0403	D38B	Xsens serial converter	ftdi
+serial	0403	D38C	Xsens Wireless Receiver	ftdi
+serial	0403	D38D	Xsens Awinda Station	ftdi
+serial	0403	D38E	Xsens serial converter	ftdi
+serial	0403	D38F	Xsens serial converter	ftdi
+serial	0403	D491	Zolix Omni 1509 monochromator	ftdi
+serial	0403	D578	Accesio USB-COM-4SM	ftdi
+serial	0403	D678	GammaScout	ftdi
+serial	0403	D738	Propox JTAGcable II	ftdi
+serial	0403	D739	Propox ISPcable III	ftdi
+serial	0403	D780	FTDI_LENZ_LIUSB_PID	ftdi
+serial	0403	D9A8	Active Research (Actisense) devices	ftdi
+serial	0403	D9A9	Actisense USG-1 NMEA Serial Gateway	ftdi
+serial	0403	D9AA	Actisense NGT-1 NMEA2000 PC Interface	ftdi
+serial	0403	D9AB	Actisense NGT-1 NMEA2000 Gateway	ftdi
+serial	0403	D9AC	ACTISENSE_UID_PID	ftdi
+serial	0403	D9AD	ACTISENSE_USA_PID	ftdi
+serial	0403	D9AE	ACTISENSE_NGX_PID	ftdi
+serial	0403	D9AF	ACTISENSE_D9AF_PID	ftdi
+serial	0403	DA70	FTDI_NDI_HUC_PID	ftdi
+serial	0403	DA71	FTDI_NDI_SPECTRA_SCU_PID	ftdi
+serial	0403	DA72	FTDI_NDI_FUTURE_2_PID	ftdi
+serial	0403	DA73	FTDI_NDI_FUTURE_3_PID	ftdi
+serial	0403	DA74	FTDI_NDI_AURORA_SCU_PID	ftdi
+serial	0403	DAF8	FTDI_CHAMSYS_24_MASTER_WING_PID	ftdi
+serial	0403	DAF9	FTDI_CHAMSYS_PC_WING_PID	ftdi
+serial	0403	DAFA	FTDI_CHAMSYS_USB_DMX_PID	ftdi
+serial	0403	DAFB	FTDI_CHAMSYS_MIDI_TIMECODE_PID	ftdi
+serial	0403	DAFC	FTDI_CHAMSYS_MINI_WING_PID	ftdi
+serial	0403	DAFD	FTDI_CHAMSYS_MAXI_WING_PID	ftdi
+serial	0403	DAFE	FTDI_CHAMSYS_MEDIA_WING_PID	ftdi
+serial	0403	DAFF	FTDI_CHAMSYS_WING_PID	ftdi
+serial	0403	DC00	FTDI_WESTREX_MODEL_777_PID	ftdi
+serial	0403	DC01	FTDI_WESTREX_MODEL_8900F_PID	ftdi
+serial	0403	DD20	FTDI_ACG_HFDUAL_PID	ftdi
+serial	0403	DF28	FTDI_ARTEMIS_PID	ftdi
+serial	0403	DF30	FTDI_ATIK_ATK16_PID	ftdi
+serial	0403	DF31	FTDI_ATIK_ATK16HR_PID	ftdi
+serial	0403	DF32	FTDI_ATIK_ATK16C_PID	ftdi
+serial	0403	DF33	FTDI_ATIK_ATK16HRC_PID	ftdi
+serial	0403	DF35	FTDI_ATIK_ATK16IC_PID	ftdi
+serial	0403	E000	FTDI_ELV_USR_PID	ftdi
+serial	0403	E001	FTDI_ELV_MSM1_PID	ftdi
+serial	0403	E002	FTDI_ELV_KL100_PID	ftdi
+serial	0403	E004	FTDI_ELV_WS550_PID	ftdi
+serial	0403	E006	FTDI_ELV_EC3000_PID	ftdi
+serial	0403	E008	FTDI_ELV_WS888_PID	ftdi
+serial	0403	E009	FTDI_ELV_TWS550_PID	ftdi
+serial	0403	E00A	FTDI_ELV_FEM_PID	ftdi
+serial	0403	E050	FTDI_YEI_SERVOCENTER31_PID	ftdi
+serial	0403	E0A0	PI_C865_PID	ftdi
+serial	0403	E0A1	PI_C857_PID	ftdi
+serial	0403	E0E8	FTDI_ELV_FHZ1300PC_PID	ftdi
+serial	0403	E0E9	FTDI_ELV_WS500_PID	ftdi
+serial	0403	E0EA	FTDI_ELV_HS485_PID	ftdi
+serial	0403	E0EB	FTDI_ELV_UMS100_PID	ftdi
+serial	0403	E0EC	FTDI_ELV_TFD128_PID	ftdi
+serial	0403	E0ED	FTDI_ELV_FM3RX_PID	ftdi
+serial	0403	E0EE	FTDI_ELV_WS777_PID	ftdi
+serial	0403	E0EF	FTDI_ELV_EM1010PC_PID	ftdi
+serial	0403	E0F0	FTDI_ELV_CSI8_PID	ftdi
+serial	0403	E0F1	FTDI_ELV_EM1000DL_PID	ftdi
+serial	0403	E0F2	FTDI_ELV_PCK100_PID	ftdi
+serial	0403	E0F3	FTDI_ELV_RFP500_PID	ftdi
+serial	0403	E0F4	FTDI_ELV_FS20SIG_PID	ftdi
+serial	0403	E0F5	FTDI_ELV_UTP8_PID	ftdi
+serial	0403	E0F6	FTDI_ELV_WS300PC_PID	ftdi
+serial	0403	E0F7	FTDI_ELV_WS444PC_PID	ftdi
+serial	0403	E40B	FTDI_PHI_FISCO_PID	ftdi
+serial	0403	E510	Terminating entry	ftdi
+serial	0403	E520	EVER_ECO_PRO_CDS	ftdi
+serial	0403	E548	FTDI_ACTIVE_ROBOTS_PID	ftdi
+serial	0403	E6C8	PYRAMID Computer GmbH LCD	ftdi
+serial	0403	E700	Elster Unicom III Optical Probe	ftdi
+serial	0403	E729	Segway Robotic Mobility Platforms 200	ftdi
+serial	0403	E808	FTDI_GUDEADS_E808_PID	ftdi
+serial	0403	E809	FTDI_GUDEADS_E809_PID	ftdi
+serial	0403	E80A	FTDI_GUDEADS_E80A_PID	ftdi
+serial	0403	E80B	FTDI_GUDEADS_E80B_PID	ftdi
+serial	0403	E80C	FTDI_GUDEADS_E80C_PID	ftdi
+serial	0403	E80D	FTDI_GUDEADS_E80D_PID	ftdi
+serial	0403	E80E	FTDI_GUDEADS_E80E_PID	ftdi
+serial	0403	E80F	FTDI_GUDEADS_E80F_PID	ftdi
+serial	0403	E888	Expert ISDN Control USB	ftdi
+serial	0403	E889	USB-RS232 OptoBridge	ftdi
+serial	0403	E88A	Expert mouseCLOCK USB II	ftdi
+serial	0403	E88B	Precision Clock MSF USB	ftdi
+serial	0403	E88C	Expert mouseCLOCK USB II HBG	ftdi
+serial	0403	E88D	FTDI_GUDEADS_E88D_PID	ftdi
+serial	0403	E88E	FTDI_GUDEADS_E88E_PID	ftdi
+serial	0403	E88F	FTDI_GUDEADS_E88F_PID	ftdi
+serial	0403	EA90	Eclo 1-Wire Adapter	ftdi
+serial	0403	EBE0	FTDI_TNC_X_PID	ftdi
+serial	0403	EC88	FTDI_TERATRONIK_VCP_PID	ftdi
+serial	0403	EC89	FTDI_TERATRONIK_D2XX_PID	ftdi
+serial	0403	ED22	FTDI_REU_TINY_PID	ftdi
+serial	0403	ED71	HAMEG HO870 Serial Port	ftdi
+serial	0403	ED72	HAMEG HO720 Serial Port	ftdi
+serial	0403	ED73	HAMEG HO730 Serial Port	ftdi
+serial	0403	ED74	HAMEG HO820 Serial Port	ftdi
+serial	0403	EE18	FTDI_MAXSTREAM_PID	ftdi
+serial	0403	EEE8	FTDI_MHAM_KW_PID	ftdi
+serial	0403	EEE9	FTDI_MHAM_YS_PID	ftdi
+serial	0403	EEEA	FTDI_MHAM_Y6_PID	ftdi
+serial	0403	EEEB	FTDI_MHAM_Y8_PID	ftdi
+serial	0403	EEEC	FTDI_MHAM_IC_PID	ftdi
+serial	0403	EEED	FTDI_MHAM_DB9_PID	ftdi
+serial	0403	EEEE	FTDI_MHAM_RS232_PID	ftdi
+serial	0403	EEEF	FTDI_MHAM_Y9_PID	ftdi
+serial	0403	EF50	FTDI_DOMINTELL_DGQG_PID	ftdi
+serial	0403	EF51	FTDI_DOMINTELL_DUSB_PID	ftdi
+serial	0403	F068	FTDI_ELV_UAD8_PID	ftdi
+serial	0403	F069	FTDI_ELV_UDA7_PID	ftdi
+serial	0403	F06A	FTDI_ELV_USI2_PID	ftdi
+serial	0403	F06B	FTDI_ELV_T1100_PID	ftdi
+serial	0403	F06C	FTDI_ELV_PCD200_PID	ftdi
+serial	0403	F06D	FTDI_ELV_ULA200_PID	ftdi
+serial	0403	F06E	FTDI_ELV_ALC8500_PID	ftdi
+serial	0403	F06F	FTDI_ELV_FHZ1000PC_PID	ftdi
+serial	0403	F070	Serial Converter 422/485 [Vardaan VEUSB422R3]	ftdi
+serial	0403	F0C0	FTDI_PERLE_ULTRAPORT_PID	ftdi
+serial	0403	F0C8	SPROG Decoder Programmer	ftdi
+serial	0403	F0E9	Tagsys L-P101	ftdi
+serial	0403	F0EE	Tagsys Medio P200x	ftdi
+debug	0403	F1A0	ASIX Presto programmer	https://github.com/openocd-org/openocd/blob/master/contrib/60-openocd.rules
+serial	0403	F208	Papenmeier Braille-Display	ftdi
+serial	0403	F2D0	FTDI_ACTZWAVE_PID	ftdi
+serial	0403	F3C0	4N-GALAXY Serial Converter	ftdi
+serial	0403	F3C1	FTDI_4N_GALAXY_DE_2_PID	ftdi
+serial	0403	F3C2	FTDI_4N_GALAXY_DE_3_PID	ftdi
+serial	0403	F440	FTDI_PALMSENS_PID	ftdi
+serial	0403	F441	FTDI_IVIUM_XSTAT_PID	ftdi
+serial	0403	F448	LINX_SDMUSBQSS_PID	ftdi
+serial	0403	F449	LINX_MASTERDEVEL2_PID	ftdi
+serial	0403	F44A	LINX_FUTURE_0_PID	ftdi
+serial	0403	F44B	LINX_FUTURE_1_PID	ftdi
+serial	0403	F44C	LINX_FUTURE_2_PID	ftdi
+serial	0403	F458	ABACUS ELECTRICS Optical Probe	ftdi
+serial	0403	F460	FTDI_OCEANIC_PID	ftdi
+serial	0403	F608	CTI USB-485-Mini	ftdi
+serial	0403	F60B	CTI USB-Nano-485	ftdi
+serial	0403	F680	Suunto Sports Instrument	ftdi
+serial	0403	F7C0	ZeitControl Cardsystems TagTracer MIFARE	ftdi
+serial	0403	F850	USB-UIRT (Universal Infrared Receiver+Transmitter)	ftdi
+serial	0403	F857	FTDI_USBX_707_PID	ftdi
+serial	0403	F9D0	FTDI_CCSICDU20_0_PID	ftdi
+serial	0403	F9D1	FTDI_CCSICDU40_1_PID	ftdi
+serial	0403	F9D2	FTDI_CCSMACHX_2_PID	ftdi
+serial	0403	F9D3	FTDI_CCSLOAD_N_GO_3_PID	ftdi
+serial	0403	F9D4	FTDI_CCSICDU64_4_PID	ftdi
+serial	0403	F9D5	FTDI_CCSPRIME8_5_PID	ftdi
+serial	0403	FA00	Matrix Orbital USB Serial	ftdi
+serial	0403	FA01	Matrix Orbital MX2 or MX3	ftdi
+serial	0403	FA02	Matrix Orbital MX4 or MX5	ftdi
+serial	0403	FA03	Matrix Orbital VK/LK202 Family	ftdi
+serial	0403	FA04	Matrix Orbital VK/LK204 Family	ftdi
+serial	0403	FA05	FTDI_MTXORB_5_PID	ftdi
+serial	0403	FA06	FTDI_MTXORB_6_PID	ftdi
+serial	0403	FA10	FTDI_RELAIS_PID	ftdi
+serial	0403	FA33	FTDI_TAVIR_STK500_PID	ftdi
+serial	0403	FA78	FTDI_HE_TIRA1_PID	ftdi
+serial	0403	FA88	FTDI_PCDJ_DAC2_PID	ftdi
+serial	0403	FAD0	INSIDE_ACCESSO	ftdi
+serial	0403	FAF0	FTDI_THORLABS_PID	ftdi
+serial	0403	FB58	FTDI_ELV_UR100_PID	ftdi
+serial	0403	FB59	FTDI_ELV_CLI7000_PID	ftdi
+serial	0403	FB5A	FTDI_ELV_UM100_PID	ftdi
+serial	0403	FB5B	FTDI_ELV_UO100_PID	ftdi
+serial	0403	FB5C	FTDI_ELV_PPS7330_PID	ftdi
+serial	0403	FB5D	FTDI_ELV_TFM100_PID	ftdi
+serial	0403	FB5E	FTDI_ELV_UDF77_PID	ftdi
+serial	0403	FB5F	FTDI_ELV_UIO88_PID	ftdi
+serial	0403	FB80	FTDI_R2000KU_TRUE_RNG	ftdi
+serial	0403	FB99	DIEBOLD_BCS_SE923_PID	ftdi
+serial	0403	FBFA	FTDI_232RL_PID	ftdi
+serial	0403	FC08	Crystalfontz CFA-632 USB LCD	ftdi
+serial	0403	FC09	Crystalfontz CFA-634 USB LCD	ftdi
+serial	0403	FC0A	FTDI_XF_547_PID	ftdi
+serial	0403	FC0B	Crystalfontz CFA-633 USB LCD	ftdi
+serial	0403	FC0C	Crystalfontz CFA-631 USB LCD	ftdi
+serial	0403	FC0D	Crystalfontz CFA-635 USB LCD	ftdi
+serial	0403	FC0E	Crystalfontz CFA-533	ftdi
+serial	0403	FC0F	FTDI_XF_642_PID	ftdi
+serial	0403	FC60	FTDI_IRTRANS_PID	ftdi
+serial	0403	FC70	PROTEGO_SPECIAL_1	ftdi
+serial	0403	FC71	PROTEGO_R2X0	ftdi
+serial	0403	FC72	PROTEGO_SPECIAL_3	ftdi
+serial	0403	FC73	PROTEGO_SPECIAL_4	ftdi
+serial	0403	FC82	SEMC DSS-20/DSS-25 SyncStation	ftdi
+serial	0403	FC8A	FTDI_URBAN_0_PID	ftdi
+serial	0403	FC8B	FTDI_URBAN_1_PID	ftdi
+serial	0403	FD48	ShipModul MiniPlex-4xUSB NMEA Multiplexer	ftdi
+serial	0403	FD49	ShipModul MiniPlex-4xUSB-AIS NMEA Multiplexer	ftdi
+serial	0403	FD4A	FTDI_CUSTOMWARE_MINIPLEX2WI_PID	ftdi
+serial	0403	FD4B	ShipModul MiniPlex NMEA Multiplexer	ftdi
+serial	0403	FD60	FTDI_RM_CANVIEW_PID	ftdi
+serial	0403	FE38	FTDI_VNHCPCUSB_D_PID	ftdi
+serial	0403	FF00	FTDI_AMC232_PID	ftdi
+serial	0403	FF18	ScienceScope Logbook ML	ftdi
+serial	0403	FF1C	ScienceScope Logbook LS	ftdi
+serial	0403	FF1D	ScienceScope Logbook HS	ftdi
+serial	0403	FF20	FTDI_TTUSB_PID	ftdi
+serial	0403	FF38	FTDI_IBS_US485_PID	ftdi
+serial	0403	FF39	FTDI_IBS_PICPRO_PID	ftdi
+serial	0403	FF3A	FTDI_IBS_PCMCIA_PID	ftdi
+serial	0403	FF3B	FTDI_IBS_PK1_PID	ftdi
+serial	0403	FF3C	FTDI_IBS_RS232MON_PID	ftdi
+serial	0403	FF3D	FTDI_IBS_APP70_PID	ftdi
+serial	0403	FF3E	FTDI_IBS_PEDO_PID	ftdi
+serial	0403	FF3F	FTDI_IBS_PROD_PID	ftdi
+serial	0403	FFA8	FTDI_CANUSB_PID	ftdi
+serial	0404	034C	NCR Retail IO Box	cp210x
+wifi	0409	0248	Aterm PA-WL54GU	zd1211rw
+wifi	0409	0249	Aterm WL300NU-G	carl9170
+wifi	0409	02B4	Aterm WL300NU-AG	carl9170
+wifi	0409	0408	NEC Corp. device (rtw88 family)	rtw88[rtw8812a],
+wifi	040D	3801	VIA Technologies, Inc. device (ath9k_htc family)	ath9k_htc
+ethernet	0411	0012	LUA-KTX Ethernet	rtl8150
+ethernet	0411	003D	LUA-U2-KTX Ethernet	asix
+wifi	0411	0050	WLI2-USB2-G54 Wireless LAN Adapter	p54usb
+wifi	0411	005E	WLI-U2-KG54-YB WLAN	rt2500usb
+wifi	0411	0066	WLI-U2-KG54 WLAN	rt2500usb
+wifi	0411	0067	WLI-U2-KG54-AI WLAN	rt2500usb
+ethernet	0411	006E	LUA-U2-GT 10/100/1000 Ethernet Adapter	asix
+wifi	0411	008B	Nintendo Wi-Fi	rt2500usb
+wifi	0411	0097	WLI-U2-KG54-BB	rt2500usb
+wifi	0411	00D8	WLI-U2-SG54HP	rt73usb
+wifi	0411	00D9	WLI-U2-G54HP	rt73usb
+wifi	0411	00DA	WLI-U2-KG54L 802.11bg [ZyDAS ZD1211B]	zd1211rw
+wifi	0411	00E6	BUFFALO INC. (formerly MelCo., Inc.) device (rt73usb family)	rt73usb
+wifi	0411	00E8	WLI-UC-G300N Wireless LAN Adapter [Ralink RT2870]	rt2800usb
+wifi	0411	00F4	BUFFALO INC. (formerly MelCo., Inc.) device (rt73usb family)	rt73usb
+wifi	0411	0116	BUFFALO INC. (formerly MelCo., Inc.) device (rt73usb family)	rt73usb
+wifi	0411	0119	BUFFALO INC. (formerly MelCo., Inc.) device (rt73usb family)	rt73usb
+wifi	0411	012E	WLI-UC-AG300N Wireless LAN Adapter	rt2800usb
+wifi	0411	0137	BUFFALO INC. (formerly MelCo., Inc.) device (rt73usb family)	rt73usb
+wifi	0411	0148	WLI-UC-G300HP Wireless LAN Adapter	rt2800usb
+wifi	0411	0150	WLP-UC-AG300 Wireless LAN Adapter	rt2800usb
+wifi	0411	0158	WLI-UC-GNHP Wireless LAN Adapter	rt2800usb
+wifi	0411	015D	WLI-UC-GN Wireless LAN Adapter [Ralink RT3070]	rt2800usb
+wifi	0411	016F	WLI-UC-G301N Wireless LAN Adapter [Ralink RT3072]	rt2800usb
+wifi	0411	017F	Sony UWA-BR100 802.11abgn Wireless Adapter [Atheros AR7010+AR9280]	ath9k_htc
+wifi	0411	0197	Buffalo WLI-UV-AG300P	ath9k_htc
+wifi	0411	01A2	WLI-UC-GNM Wireless LAN Adapter [Ralink RT8070]	rt2800usb
+wifi	0411	01A8	BUFFALO INC. (formerly MelCo., Inc.) device (rt2800usb family)	rt2800usb
+wifi	0411	01EE	WLI-UC-GNM2 Wireless LAN Adapter [Ralink RT3070]	rt2800usb
+wifi	0411	01FD	WLI-UC-G450 Wireless LAN Adapter	rt2800usb
+wifi	0411	0241	BUFFALO INC. (formerly MelCo., Inc.) device (rt2800usb family)	rt2800usb
+wifi	0411	0242	BUFFALO INC. (formerly MelCo., Inc.) device (rtw88 family)	rtw88[rtw8821a],
+wifi	0411	0253	BUFFALO INC. (formerly MelCo., Inc.) device (rt2800usb family)	rt2800usb
+wifi	0411	025D	BUFFALO INC. (formerly MelCo., Inc.) device (rtw88 family)	rtw88[rtw8812a],
+wifi	0411	029B	BUFFALO INC. (formerly MelCo., Inc.) device (rtw88 family)	rtw88[rtw8821a],
+wifi	0411	0312	BUFFALO INC. (formerly MelCo., Inc.) device (rtw89 family)	rtw89[rtw89_8852au]
+wifi	0411	03A6	BUFFALO INC. (formerly MelCo., Inc.) device (rtw89 family)	rtw89[rtw89_8852cu]
+wifi	0411	03D0	BUFFALO WI-U3-866DHP	rtw88[rtw8822b]
+wifi	0411	03D1	BUFFALO WI-U2-866DM	rtw88[rtw8822b]
+wifi	0411	03EF	BUFFALO INC. (formerly MelCo., Inc.) device (rtw89 family)	rtw89[rtw89_8922au]
+serial	0413	2101	LEADTEK_9531_PRODUCT_ID	pl2303
+sdr	0413	6680	DigitalNow Quad DVB-T Receiver	rtl28xxu
+sdr	0413	6A03	RTL2832 [WinFast DTV Dongle Mini]	rtl28xxu
+sdr	0413	6F0F	Leadtek Winfast DTV Dongle Mini D	rtl28xxu
+sdr	0413	6F12	Leadtek WinFast DTV2000DS Plus	rtl28xxu
+debug	0416	511B	Nuvoton NuLink [usb.ids: Nuvoton Nu-Link1 ICE]	https://github.com/openocd-org/openocd/blob/master/contrib/60-openocd.rules
+debug	0416	511C	Nuvoton NuLink [usb.ids: Nuvoton Nu-Link1 ICE]	https://github.com/openocd-org/openocd/blob/master/contrib/60-openocd.rules
+debug	0416	511D	Nuvoton NuLink [usb.ids: Nuvoton Nu-Link1 ICE/VCOM]	https://github.com/openocd-org/openocd/blob/master/contrib/60-openocd.rules
+debug	0416	5200	Nuvoton NuLink [usb.ids: Nuvoton Nu-Link2-ME ICE/MSC/VCOM]	https://github.com/openocd-org/openocd/blob/master/contrib/60-openocd.rules
+debug	0416	5201	Nuvoton NuLink [usb.ids: Nuvoton Nu-Link2-Pro ICE/MSC/VCOM]	https://github.com/openocd-org/openocd/blob/master/contrib/60-openocd.rules
+ethernet	0424	7500	LAN7500 Ethernet 10/100/1000 Adapter	smsc75xx
+ethernet	0424	7505	SMSC7500 USB Gigabit Ethernet Device	smsc75xx
+ethernet	0424	7800	LAN7800 USB Gigabit Ethernet Device	lan78xx
+ethernet	0424	7801	LAN7801 USB Gigabit Ethernet Device	lan78xx
+ethernet	0424	7850	LAN7850 USB Gigabit Ethernet Device	lan78xx
+ethernet	0424	9500	LAN9500/LAN9500i	smsc95xx
+ethernet	0424	9505	SMSC9505 USB Ethernet Device	smsc95xx
+ethernet	0424	9530	SMSC LAN9530 USB Ethernet Device	smsc95xx
+ethernet	0424	9730	SMSC LAN9730 USB Ethernet Device	smsc95xx
+ethernet	0424	9900	SMSC9500 USB Ethernet Device (SAL10)	smsc95xx
+ethernet	0424	9901	SMSC9505 USB Ethernet Device (SAL10)	smsc95xx
+ethernet	0424	9902	SMSC9500A USB Ethernet Device (SAL10)	smsc95xx
+ethernet	0424	9903	SMSC9505A USB Ethernet Device (SAL10)	smsc95xx
+ethernet	0424	9904	LAN9512/LAN9514 Ethernet 10/100 Adapter (SAL10)	smsc95xx
+ethernet	0424	9905	SMSC9500A USB Ethernet Device (HAL)	smsc95xx
+ethernet	0424	9906	SMSC9505A USB Ethernet Device (HAL)	smsc95xx
+ethernet	0424	9907	SMSC9500 USB Ethernet Device (Alternate ID)	smsc95xx
+ethernet	0424	9908	SMSC9500A USB Ethernet Device (Alternate ID)	smsc95xx
+ethernet	0424	9909	SMSC9512/9514 USB Hub & Ethernet Device (Alternate ID)	smsc95xx
+ethernet	0424	9E00	LAN9500A/LAN9500Ai	smsc95xx
+ethernet	0424	9E01	SMSC9505A USB Ethernet Device	smsc95xx
+ethernet	0424	9E08	SMSC LAN89530 USB Ethernet Device	smsc95xx
+ethernet	0424	EC00	SMSC9512/9514 Fast Ethernet Adapter	smsc95xx
+bluetooth	043E	3109	Additional MediaTek MT7668 Bluetooth devices	btusb
+bluetooth	043E	310C	Additional MediaTek MT7663 Bluetooth devices	btusb
+wifi	043E	310C	LG Electronics USA, Inc. device (mt76 family)	mt76
+wifi	043E	7A12	LG Electronics USA, Inc. device (rt2800usb family)	rt2800usb
+wifi	043E	7A13	LG Electronics USA, Inc. device (rt2800usb family)	rt2800usb
+wifi	043E	7A22	LG innotek	rt2800usb
+wifi	043E	7A32	AVM GmbH	rt2800usb
+wifi	043E	7A42	LG Electronics USA, Inc. device (rt2800usb family)	rt2800usb
+bluetooth	044E	3001	UGTZ4 Bluetooth	btusb
+bluetooth	044E	3002	Bluetooth Device	btusb
+sdr	0451	4715	legacy RfCats and cc1111usb	https://github.com/atlas0fd00m/rfcat/blob/master/etc/udev/rules.d/20-rfcat.rules
+debug	0451	BEF3	TI XDS110 Debug Probe (Launchpads and Standalone) [usb.ids: CC1352R1 Launchpad]	https://github.com/openocd-org/openocd/blob/master/contrib/60-openocd.rules
+debug	0451	BEF4	TI XDS110 Debug Probe (Launchpads and Standalone)	https://github.com/openocd-org/openocd/blob/master/contrib/60-openocd.rules
+debug	0451	C32A	TI ICDI	https://github.com/openocd-org/openocd/blob/master/contrib/60-openocd.rules
+serial	0451	C32A	TI_CC3200_LAUNCHPAD_PID	ftdi
+sdr	0456	B673	SDR Device [usb.ids: LibIIO based AD9363 Software Defined Radio [ADALM-PLUTO]]	https://github.com/analogdevicesinc/plutosdr-fw/blob/master/scripts/53-adi-plutosdr-usb.rules
+sdr	0456	B674	DFU Device	https://github.com/analogdevicesinc/plutosdr-fw/blob/master/scripts/53-adi-plutosdr-usb.rules
+serial	0456	F000	FT2232 JTAG ICE [gnICE]	ftdi
+serial	0456	F001	FT2232H Hi-Speed JTAG ICE [gnICE+]	ftdi
+sdr	0458	707F	TVGo DVB-T03 [RTL2832]	rtl28xxu
+serial	045B	0053	RX610 RX-Stick	cp210x
+wifi	045E	00C2	MN-710 802.11g Wireless Adapter [Intersil ISL3886]	p54usb
+wifi	045E	02E6	Xbox Wireless Adapter for Windows	mt76
+wifi	045E	02FE	Xbox Wireless Adapter for Windows	mt76
+ethernet	045E	07AB	Microsoft Corp. device (r8152 family)	r8152
+ethernet	045E	07C6	RTL8153 GigE [Surface Ethernet Adapter]	r8152
+ethernet	045E	0927	RTL8153B GigE [Surface Ethernet Adapter]	r8152
+ethernet	045E	0C5E	Microsoft Corp. device (r8152 family)	r8152
+serial	0471	066A	AKTAKOM ACE-1001 cable	cp210x
+wifi	0471	1230	Wireless Adapter 11g	p54usb
+wifi	0471	1236	SNU5600 802.11bg	zd1211rw
+wifi	0471	1237	TalkTalk SNU5630NS/05 802.11bg	zd1211rw
+wifi	0471	200A	Wireless Network Adapter	rt73usb
+wifi	0471	200F	802.11n Wireless Adapter	rt2800usb
+wifi	0471	209E	PTA01 Wireless Adapter	ath9k_htc
+wifi	0471	20DD	Philips (or NXP) device (rt2800usb family)	rt2800usb
+wifi	0471	2104	Philips (or NXP) device (rt2800usb family)	rt2800usb
+wifi	0471	2126	LiteOn WN4516R module, nonstandard USB connector	mt76,
+wifi	0471	2180	Philips (or NXP) device (rt2800usb family)	rt2800usb
+wifi	0471	2181	Philips (or NXP) device (rt2800usb family)	rt2800usb
+wifi	0471	2182	Philips (or NXP) device (rt2800usb family)	rt2800usb
+wifi	0471	7600	LiteOn WN4519R module, nonstandard USB connector	mt76
+bluetooth	047D	105E	Bluetooth EDR Dongle	btusb
+debug	0483	3744	STMicroelectronics ST-LINK V1 [usb.ids: ST-LINK/V1]	https://github.com/openocd-org/openocd/blob/master/contrib/60-openocd.rules
+serial	0483	3746	ST_STMCLT_2232_PID	ftdi
+serial	0483	3747	ST Micro Connect Lite	ftdi
+debug	0483	3748	STMicroelectronics ST-LINK/V2	https://github.com/openocd-org/openocd/blob/master/contrib/60-openocd.rules
+debug	0483	374B	STMicroelectronics ST-LINK/V2.1	https://github.com/openocd-org/openocd/blob/master/contrib/60-openocd.rules
+debug	0483	374D	STMicroelectronics STLINK-V3 [usb.ids: STLINK-V3 Loader]	https://github.com/openocd-org/openocd/blob/master/contrib/60-openocd.rules
+debug	0483	374E	STMicroelectronics STLINK-V3	https://github.com/openocd-org/openocd/blob/master/contrib/60-openocd.rules
+debug	0483	374F	STMicroelectronics STLINK-V3	https://github.com/openocd-org/openocd/blob/master/contrib/60-openocd.rules
+debug	0483	3752	STMicroelectronics ST-LINK/V2.1	https://github.com/openocd-org/openocd/blob/master/contrib/60-openocd.rules
+debug	0483	3753	STMicroelectronics STLINK-V3	https://github.com/openocd-org/openocd/blob/master/contrib/60-openocd.rules
+debug	0483	3754	STMicroelectronics STLINK-V3	https://github.com/openocd-org/openocd/blob/master/contrib/60-openocd.rules
+debug	0483	3755	STMicroelectronics STLINK-V3	https://github.com/openocd-org/openocd/blob/master/contrib/60-openocd.rules
+debug	0483	3757	STMicroelectronics STLINK-V3	https://github.com/openocd-org/openocd/blob/master/contrib/60-openocd.rules
+attack	0483	5740	Flipper Zero normal mode (CDC, mfr "Flipper Devices Inc."; also generic ST VCP default used by many STM32 g...	https://github.com/flipperdevices/flipperzero-firmware/blob/dev/targets/f7/furi_hal/furi_hal_usb_cdc.c
+attack	0483	5741	Flipper Zero U2F mode	https://github.com/flipperdevices/flipperzero-firmware/blob/dev/targets/f7/furi_hal/furi_hal_usb_u2f.c
+debug	0483	DF11	STM32 ROM DFU (ST-Link/Flipper/BMP/STM32 bootloader)	usb.ids
+serial	0489	E000	T-Com TC 300	cp210x
+serial	0489	E003	Pirelli DP-L10	cp210x
+bluetooth	0489	E027	Atheros 3011 with sflash firmware	btusb
+bluetooth	0489	E02C	Atheros AR5BBU12 Bluetooth Device	btusb
+bluetooth	0489	E036	Atheros AR5BBU12 with sflash firmware	btusb
+bluetooth	0489	E03C	Foxconn / Hon Hai device (btusb family)	btusb
+bluetooth	0489	E03D	Foxconn / Hon Hai device (btusb family)	btusb
+bluetooth	0489	E04D	Atheros AR3012 Bluetooth	btusb
+bluetooth	0489	E04E	Foxconn / Hon Hai device (btusb family)	btusb
+bluetooth	0489	E056	Foxconn / Hon Hai device (btusb family)	btusb
+bluetooth	0489	E057	Foxconn / Hon Hai device (btusb family)	btusb
+bluetooth	0489	E05F	Foxconn / Hon Hai device (btusb family)	btusb
+bluetooth	0489	E076	Foxconn / Hon Hai device (btusb family)	btusb
+bluetooth	0489	E078	Foxconn / Hon Hai device (btusb family)	btusb
+bluetooth	0489	E085	Additional Realtek 8723BE Bluetooth devices	btusb
+bluetooth	0489	E08B	Foxconn / Hon Hai device (btusb family)	btusb
+bluetooth	0489	E092	Foxconn / Hon Hai device (btusb family)	btusb
+bluetooth	0489	E095	Foxconn / Hon Hai device (btusb family)	btusb
+bluetooth	0489	E09F	Foxconn / Hon Hai device (btusb family)	btusb
+bluetooth	0489	E0A2	Foxconn / Hon Hai device (btusb family)	btusb
+bluetooth	0489	E0C7	Foxconn / Hon Hai device (btusb family)	btusb
+bluetooth	0489	E0C8	MediaTek MT7921 Bluetooth	btusb
+bluetooth	0489	E0C9	Foxconn / Hon Hai device (btusb family)	btusb
+bluetooth	0489	E0CA	Foxconn / Hon Hai device (btusb family)	btusb
+bluetooth	0489	E0CB	Foxconn / Hon Hai device (btusb family)	btusb
+bluetooth	0489	E0CC	Foxconn / Hon Hai device (btusb family)	btusb
+bluetooth	0489	E0CD	MediaTek Bluetooth Adapter	btusb
+bluetooth	0489	E0CE	Foxconn / Hon Hai device (btusb family)	btusb
+bluetooth	0489	E0D0	Foxconn / Hon Hai device (btusb family)	btusb
+bluetooth	0489	E0D6	Foxconn / Hon Hai device (btusb family)	btusb
+bluetooth	0489	E0D8	Bluetooth 5.2 Adapter [MediaTek MT7922]	btusb
+bluetooth	0489	E0D9	Foxconn / Hon Hai device (btusb family)	btusb
+bluetooth	0489	E0DE	Foxconn / Hon Hai device (btusb family)	btusb
+bluetooth	0489	E0DF	Foxconn / Hon Hai device (btusb family)	btusb
+bluetooth	0489	E0E0	Foxconn / Hon Hai device (btusb family)	btusb
+bluetooth	0489	E0E1	Foxconn / Hon Hai device (btusb family)	btusb
+bluetooth	0489	E0E2	Foxconn / Hon Hai device (btusb family)	btusb
+bluetooth	0489	E0E3	Foxconn / Hon Hai device (btusb family)	btusb
+bluetooth	0489	E0E4	Foxconn / Hon Hai device (btusb family)	btusb
+bluetooth	0489	E0EA	Foxconn / Hon Hai device (btusb family)	btusb
+bluetooth	0489	E0EC	Foxconn / Hon Hai device (btusb family)	btusb
+bluetooth	0489	E0F1	Foxconn / Hon Hai device (btusb family)	btusb
+bluetooth	0489	E0F2	Foxconn / Hon Hai device (btusb family)	btusb
+bluetooth	0489	E0F5	Foxconn / Hon Hai device (btusb family)	btusb
+bluetooth	0489	E0F6	Foxconn / Hon Hai device (btusb family)	btusb
+bluetooth	0489	E102	Foxconn / Hon Hai device (btusb family)	btusb
+bluetooth	0489	E113	Additional MediaTek MT7925 Bluetooth devices	btusb
+bluetooth	0489	E118	Foxconn / Hon Hai device (btusb family)	btusb
+bluetooth	0489	E11E	Foxconn / Hon Hai device (btusb family)	btusb
+bluetooth	0489	E122	Foxconn / Hon Hai device (btusb family)	btusb
+bluetooth	0489	E125	Foxconn / Hon Hai device (btusb family)	btusb
+bluetooth	0489	E130	Foxconn / Hon Hai device (btusb family)	btusb
+serial	04A5	4027	Benq/Siemens S81	pl2303
+serial	04B3	4016	IBM_PRODUCT_ID	pl2303
+debug	04B4	0007	Cypress SuperSpeed Explorer Kit	https://github.com/openocd-org/openocd/blob/master/contrib/60-openocd.rules
+serial	04B4	009B	CYPRESS_WICED_BT_USB_PID	ftdi
+ethernet	04B4	3610	Cypress GX3 SuperSpeed to Gigabit Ethernet Bridge Controller	ax88179
+debug	04B4	F138	Cypress KitProg in CMSIS-DAP mode	https://github.com/openocd-org/openocd/blob/master/contrib/60-openocd.rules
+debug	04B4	F139	Cypress KitProg in KitProg mode	https://github.com/openocd-org/openocd/blob/master/contrib/60-openocd.rules
+serial	04B4	F900	CYPRESS_WICED_WL_USB_PID	ftdi
+serial	04B8	0521	CRESSI_EDY_PRODUCT_ID	pl2303
+serial	04B8	0522	ZEAGLE_N2ITION3_PRODUCT_ID	pl2303
+ethernet	04BB	0930	ETG-US2	asix
+wifi	04BB	093D	I-O Data Device, Inc. device (rt73usb family)	rt73usb
+wifi	04BB	093F	WNGDNUS2 802.11n	carl9170
+wifi	04BB	0944	WHG-AGDN/US Wireless LAN Adapter	rt2800usb
+wifi	04BB	0945	WN-GDN/US3 Wireless LAN Adapter	rt2800usb
+wifi	04BB	0947	WN-G150U Wireless LAN Adapter	rt2800usb
+wifi	04BB	0948	WN-G300U Wireless LAN Adapter	rt2800usb
+wifi	04BB	094B	I-O Data Device, Inc. device (rt2800usb family)	rt2800usb
+wifi	04BB	094C	I-O Data Device, Inc. device (rtl8xxxu family)	rtl8xxxu[rtl8192cu]
+wifi	04BB	094E	I-O Data Device, Inc. device (rt2800usb family)	rt2800usb
+wifi	04BB	0950	Currently untested 8192 series devices	rtl8xxxu[rtl8192cu]
+wifi	04BB	0951	I-O DATA WN-AC433UK	mt76
+wifi	04BB	0952	I-O DATA	rtw88[rtw8812a],
+wifi	04BB	0953	I-O DATA	rtw88[rtw8821a],
+serial	04BB	0A03	Serial USB-RSAQ1	pl2303
+serial	04BB	0A0E	IODATA_PRODUCT_ID_RSAQ5	pl2303
+bluetooth	04BF	030A	IBM Bluetooth Ultraport Module	btusb
+serial	04BF	1301	Network Controller	cp210x
+serial	04BF	1303	i3 Micro Module	cp210x
+bluetooth	04C5	1330	Fujitsu, Ltd device (btusb family)	btusb
+bluetooth	04C5	161F	Fujitsu, Ltd device (btusb family)	btusb
+bluetooth	04C5	165C	Fujitsu, Ltd device (btusb family)	btusb
+bluetooth	04C5	1675	Fujitsu, Ltd device (btusb family)	btusb
+bluetooth	04CA	3004	Lite-On Technology Corp. device (btusb family)	btusb
+bluetooth	04CA	3005	Atheros Bluetooth	btusb
+bluetooth	04CA	3006	Lite-On Technology Corp. device (btusb family)	btusb
+bluetooth	04CA	3007	Lite-On Technology Corp. device (btusb family)	btusb
+bluetooth	04CA	3008	Lite-On Technology Corp. device (btusb family)	btusb
+bluetooth	04CA	300B	Atheros AR3012 Bluetooth	btusb
+bluetooth	04CA	300D	Atheros AR3012 Bluetooth	btusb
+bluetooth	04CA	300F	Atheros AR3012 Bluetooth	btusb
+bluetooth	04CA	3010	Lite-On Technology Corp. device (btusb family)	btusb
+bluetooth	04CA	3011	Lite-On Technology Corp. device (btusb family)	btusb
+bluetooth	04CA	3014	Qualcomm Atheros Bluetooth	btusb
+bluetooth	04CA	3015	Qualcomm Atheros QCA9377 Bluetooth	btusb
+bluetooth	04CA	3016	Lite-On Technology Corp. device (btusb family)	btusb
+bluetooth	04CA	3018	Lite-On Technology Corp. device (btusb family)	btusb
+bluetooth	04CA	301A	Lite-On Technology Corp. device (btusb family)	btusb
+bluetooth	04CA	3021	Lite-On Technology Corp. device (btusb family)	btusb
+bluetooth	04CA	3022	Lite-On Technology Corp. device (btusb family)	btusb
+bluetooth	04CA	3023	Lite-On Technology Corp. device (btusb family)	btusb
+bluetooth	04CA	3024	Lite-On Technology Corp. device (btusb family)	btusb
+bluetooth	04CA	3801	Lite-On Technology Corp. device (btusb family)	btusb
+bluetooth	04CA	3802	MediaTek Bluetooth MT7921	btusb
+bluetooth	04CA	3804	Lite-On Technology Corp. device (btusb family)	btusb
+bluetooth	04CA	38E4	Lite-On Technology Corp. device (btusb family)	btusb
+bluetooth	04CA	3A22	Lite-On Technology Corp. device (btusb family)	btusb
+bluetooth	04CA	3A24	Lite-On Technology Corp. device (btusb family)	btusb
+bluetooth	04CA	3A26	Lite-On Technology Corp. device (btusb family)	btusb
+bluetooth	04CA	3A27	Lite-On Technology Corp. device (btusb family)	btusb
+bluetooth	04CA	4005	Additional Realtek 8822CE Bluetooth devices	btusb
+bluetooth	04CA	4006	Lite-On Technology Corp. device (btusb family)	btusb
+bluetooth	04CA	4007	Realtek 8852CE Bluetooth devices	btusb
+wifi	04CA	4605	Lite-On Technology Corp. device (ath9k_htc family)	ath9k_htc
+wifi	04CA	8602	Lite-On Technology Corp. device (rtw88 family)	rtw88[rtw8822b]
+serial	04D8	000A	CDC RS-232 Emulation Demo	ftdi
+debug	04D8	0033	Microchip PICkit 2	usb.ids
+debug	04D8	900A	Microchip PICkit 3	usb.ids
+debug	04D8	9012	Microchip PICkit 4	usb.ids
+debug	04D8	E11C	TL866CS EEPROM programmer [MiniPRO]	usb.ids
+debug	04D8	FAFF	Bus Pirate v4 bootloader	usb.ids
+debug	04D8	FB00	Dangerous Prototypes Bus Pirate v4	usb.ids
+debug	04D9	802F	Holtek e-Link32 Pro/Lite	https://github.com/openocd-org/openocd/blob/master/contrib/60-openocd.rules
+debug	04D9	8052	Holtek e-Link32 Pro/Lite	https://github.com/openocd-org/openocd/blob/master/contrib/60-openocd.rules
+wifi	04DA	1800	DY-WL10 802.11abgn Adapter [Broadcom BCM4323]	rt2800usb
+wifi	04DA	1801	Panasonic (Matsushita) device (rt2800usb family)	rt2800usb
+wifi	04DA	23F6	Panasonic (Matsushita) device (rt2800usb family)	rt2800usb
+wifi	04DA	3904	N5HBZ0000055 802.11abgn Wireless Adapter [Atheros AR7010+AR9280]	ath9k_htc
+wifi	04DA	390D	Terminating entry	ath6kl
+wifi	04DD	954F	Sharp Corp. device (rtlwifi family)	rtlwifi
+wifi	04DD	96A6	Sharp Corp. device (rtlwifi family)	rtlwifi
+wifi	04E8	2018	WIS09ABGN LinkStick Wireless LAN Adapter	rt2800usb
+wifi	04E8	4471	Samsung Electronics Co., Ltd device (rt73usb family)	rt73usb
+phone	04E8	6601	Samsung Download mode (Galaxy S)	https://github.com/Benjamin-Dobell/Heimdall/blob/master/heimdall/source/BridgeManager.h
+phone	04E8	685D	Samsung Download (Odin) mode - Galaxy S II and later	https://github.com/Benjamin-Dobell/Heimdall/blob/master/heimdall/source/BridgeManager.h
+phone	04E8	685E	Samsung USB debugging mode	usb.ids
+phone	04E8	6860	Samsung Galaxy MTP(+ADB)	usb.ids
+phone	04E8	6866	Samsung debugging mode	usb.ids
+phone	04E8	68C3	Samsung Download mode (Droid Charge)	https://github.com/Benjamin-Dobell/Heimdall/blob/master/heimdall/source/BridgeManager.h
+ethernet	04E8	A100	Samsung USB Ethernet Adapter	ax88179
+ethernet	04E8	A101	Samsung Electronics Co., Ltd device (r8152 family)	r8152
+ethernet	04F1	3008	MP-PRX1 Ethernet	asix
+bluetooth	04F2	AFF1	Chicony Electronics Co., Ltd device (btusb family)	btusb
+wifi	04F2	AFF7	Chicony Electronics Co., Ltd device (rtl8xxxu family)	rtl8xxxu[rtl8192cu],
+wifi	04F2	AFF8	Chicony Electronics Co., Ltd device (rtl8xxxu family)	rtl8xxxu[rtl8192cu],
+wifi	04F2	AFF9	Chicony Electronics Co., Ltd device (rtl8xxxu family)	rtl8xxxu[rtl8192cu],
+wifi	04F2	AFFA	Chicony Electronics Co., Ltd device (rtl8xxxu family)	rtl8xxxu[rtl8192cu],
+wifi	04F2	AFFB	Chicony Electronics Co., Ltd device (rtl8xxxu family)	rtl8xxxu[rtl8192cu],
+wifi	04F2	AFFC	Chicony Electronics Co., Ltd device (rtl8xxxu family)	rtl8xxxu[rtl8192cu],
+bluetooth	04F2	B49F	Bluetooth (RTL8723BE)	btusb
+wifi	0502	76D7	Acer, Inc. device (rtw89 family)	rtw89[rtw89_8922au]
+wifi	0506	0A11	3CRWE254G72 802.11g Adapter	p54usb
+bluetooth	050D	0012	F8T012 Bluetooth Adapter	btusb
+bluetooth	050D	0013	F8T013 Bluetooth Adapter	btusb
+ethernet	050D	0128	Belkin B2B128 USB 3.0 Hub + Gigabit Ethernet Adapter	ax88179
+serial	050D	0257	F5U257 Serial	pl2303
+wifi	050D	1003	Belkin Components device (rt2800usb family)	rt2800usb
+wifi	050D	1004	F9L1004 802.11n Surf N300 XR Wireless Adapter [Realtek RTL8192CU]	rtl8xxxu[rtl8192cu],
+wifi	050D	1102	F7D1102 N150/Surf Micro Wireless Adapter v1000 [Realtek RTL8188CUS]	rtl8xxxu[rtl8192cu],
+wifi	050D	1103	F9L1103 N750 DB 802.11abgn 2x3:3 [Ralink RT3573]	rt2800usb
+wifi	050D	1105	Belkin Components device (rtlwifi family)	rtlwifi
+wifi	050D	1106	F9L1106v1 802.11a/b/g/n/ac Wireless Adapter [Broadcom BCM43526]	rtw88[rtw8812a],
+wifi	050D	1109	F9L1109v1 802.11a/b/g/n/ac Wireless Adapter [Realtek RTL8812AU]	rtw88[rtw8812a],
+wifi	050D	110A	F9L1101v2 802.11abgn Wireless Adapter [Realtek RTL8192DU]	rtlwifi
+wifi	050D	11F2	ISY Wireless Micro Adapter IWL 2000 [RTL8188CUS]	rtl8xxxu[rtl8192cu],
+wifi	050D	120A	Belkin Components device (rtlwifi family)	rtlwifi
+wifi	050D	2102	Belkin Components device (rtl8xxxu family)	rtl8xxxu[rtl8192cu],
+wifi	050D	2103	F7D2102 802.11n N300 Micro Wireless Adapter v3000 [Realtek RTL8192CU]	rtl8xxxu[rtl8192cu],
+ethernet	050D	5055	F5D5055 Gigabit Network Adapter [AX88xxx]	asix
+wifi	050D	7050	F5D7050 Wireless G Adapter v1000/v2000 [Intersil ISL3887]	rt73usb,
+wifi	050D	7051	F5D7051 802.11g Adapter v1000 [Broadcom 4320 USB]	rt2500usb
+wifi	050D	705A	F5D7050 Wireless G Adapter v3000 [Ralink RT2571W]	rt73usb
+wifi	050D	705C	F5D7050 Wireless G Adapter v4000 [Zydas ZD1211B]	zd1211rw
+wifi	050D	705E	F5D7050 Wireless G Adapter v5000 [Realtek RTL8187B]	rtl8187[RTL8187B]
+wifi	050D	8053	F5D8053 N Wireless USB Adapter v1000/v4000 [Ralink RT2870]	rt2800usb
+wifi	050D	805C	F5D8053 N Wireless Adapter v3000 [Ralink RT2870]	rt2800usb
+wifi	050D	815C	F5D8053 N Wireless USB Adapter v3000 [Ralink RT2870]	rt2800usb
+wifi	050D	825A	F5D8055 N+ Wireless Adapter v1000 [Ralink RT2870]	rt2800usb
+wifi	050D	825B	F5D8055 N+ Wireless Adapter v2000 [Ralink RT3072]	rt2800usb
+wifi	050D	905B	F5D9050 Wireless G+ MIMO Network Adapter v3000 [Ralink RT2573]	rt73usb
+wifi	050D	905C	F5D9050 Wireless G+ MIMO Network Adapter v4000 [Ralink RT2573]	rt73usb
+wifi	050D	935A	F6D4050 N150 Enhanced Wireless Network Adapter v1000 [Ralink RT3070]	rt2800usb
+wifi	050D	935B	F6D4050 N150 Enhanced Wireless Network Adapter v2000 [Ralink RT3070]	rt2800usb
+wifi	050D	945B	F7D1101 v2 Basic Wireless Adapter [Ralink RT3370]	rt2800usb
+attack	0525	A4A0	Linux-USB Gadget Zero (legacy gadget default)	https://github.com/torvalds/linux/tree/master/drivers/usb/gadget/legacy
+attack	0525	A4A1	Linux-USB Ethernet (CDC) gadget default	https://github.com/torvalds/linux/tree/master/drivers/usb/gadget/legacy
+attack	0525	A4A2	Linux-USB Ethernet/RNDIS gadget default	https://github.com/torvalds/linux/tree/master/drivers/usb/gadget/legacy
+attack	0525	A4A5	Linux-USB File-backed Storage gadget default	https://github.com/torvalds/linux/tree/master/drivers/usb/gadget/legacy
+attack	0525	A4A6	Linux-USB Serial gadget default	https://github.com/torvalds/linux/tree/master/drivers/usb/gadget/legacy
+attack	0525	A4A7	Linux-USB Serial gadget (CDC ACM)	usb.ids
+attack	0525	A4AA	Linux-USB CDC composite (Ethernet+ACM)	usb.ids
+attack	0525	A4AB	Linux-USB Multifunction Composite gadget	usb.ids
+attack	0525	A4AC	Linux-USB HID gadget default	https://github.com/torvalds/linux/tree/master/drivers/usb/gadget/legacy
+serial	0547	2008	ATEN_PRODUCT_ID	pl2303
+wifi	054C	0257	IFU-WLM2 USB Wireless LAN Module (Wireless Mode)	zd1211rw
+serial	054C	0437	SONY_QN3USB_PRODUCT_ID	pl2303
+serial	0557	2008	UC-232A Serial Port [pl2303]	pl2303
+ethernet	0557	2009	UC-210T Ethernet	asix
+serial	0557	2021	ATEN_PRODUCT_UC485	pl2303
+serial	0557	2022	ATEN_PRODUCT_UC232B	pl2303
+serial	0557	2118	ATEN_PRODUCT_ID2	pl2303
+wifi	056E	4007	Elecom Co., Ltd device (rtw88 family)	rtw88[rtw8821a],
+wifi	056E	4008	Elecom WDC-150SU2M	rtl8xxxu[rtl8188eu]
+wifi	056E	400A	ELECOM WDC-867SU3S	mt76
+wifi	056E	400B	LD-USB/TX	rtw88[rtw8814a],
+wifi	056E	400D	Elecom Co., Ltd device (rtw88 family)	rtw88[rtw8814a],
+wifi	056E	400E	Elecom Co., Ltd device (rtw88 family)	rtw88[rtw8821a],
+wifi	056E	400F	Elecom Co., Ltd device (rtw88 family)	rtw88[rtw8821a],
+wifi	056E	4010	LD-USB20	rtl8812au_oot[RTL8821]
+wifi	056E	4011	ELECOM WDB-867DU3S	rtw88[rtw8822b]
+wifi	056E	4020	Elecom Co., Ltd device (rtw89 family)	rtw89[rtw89_8852au]
+wifi	056E	4024	Elecom Co., Ltd device (rtw89 family)	rtw89[rtw89_8852cu]
+wifi	056E	4025	Elecom Co., Ltd device (rtw89 family)	rtw89[rtw89_8922au]
+wifi	056E	4026	Elecom Co., Ltd device (rtw89 family)	rtw89[rtw89_8922au]
+serial	056E	5003	UC-SGT	pl2303
+serial	056E	5004	UC-SGT	pl2303
+wifi	0572	2000	SoftGate 802.11 Adapter	p54usb
+wifi	0572	2002	SoftGate 802.11 Adapter	p54usb
+bluetooth	057C	3800	BlueFRITZ! Bluetooth Stick	btusb
+wifi	057C	8401	Fritz!WLAN N [Atheros AR9001U]	carl9170
+wifi	057C	8402	Fritz!WLAN N 2.4 [Atheros AR9001U]	carl9170
+wifi	057C	8403	Fritz!WLAN N v2 [Atheros AR9271]	ath9k_htc
+wifi	057C	8501	FRITZ WLAN N v2 [RT5572/rt2870.bin]	rt2800usb
+wifi	057C	8502	AVM FRITZ!WLAN USB Stick AC 430	mt76
+wifi	057C	8503	Avm FRITZ!WLAN AC860	mt76
+serial	0584	B000	REX-USB60	pl2303
+serial	0584	B020	REX-USB60F	ftdi
+serial	0584	B03A	RATOC_PRODUCT_ID_SCU18	ftdi
+wifi	0586	3401	ZyAIR G-220 802.11bg	zd1211rw
+wifi	0586	3402	ZyAIR G-220F 802.11bg	zd1211rw
+wifi	0586	3407	G-200 v2 802.11bg	zd1211rw
+wifi	0586	3409	AG-225H 802.11bg	zd1211rw
+wifi	0586	340A	M-202 802.11bg	zd1211rw
+wifi	0586	340F	G-220 v2 802.11bg	zd1211rw
+wifi	0586	3410	ZyAIR G-202 802.11bg	zd1211rw
+wifi	0586	3412	802.11bg	zd1211rw
+wifi	0586	3413	ZyAIR AG-225H v2 802.11bg	zd1211rw
+wifi	0586	3415	G-210H 802.11g Wireless Adapter	rt73usb
+wifi	0586	3416	NWD-210N 802.11b/g/n-draft wireless adapter	rt2800usb
+wifi	0586	3417	NWD271N 802.11n Wireless Adapter [Atheros AR9001U-(2)NG]	carl9170
+wifi	0586	3418	NWD211AN 802.11abgn Wireless Adapter [Ralink RT2870]	rt2800usb
+wifi	0586	341A	NWD-270N Wireless N-lite USB Adapter	rt2800usb
+wifi	0586	341E	NWD2105 802.11bgn Wireless Adapter [Ralink RT3070]	rt2800usb
+wifi	0586	341F	NWD2205 802.11n Wireless N Adapter [Realtek RTL8192CU]	rtl8xxxu[rtl8192cu],
+wifi	0586	3421	ZyXEL Communications Corp. device (rt2800usb family)	rt2800usb
+wifi	0586	3425	NWD6505 802.11a/b/g/n/ac Wireless Adapter [MediaTek MT7610U]	mt76
+wifi	0586	3426	ZyXEL Communications Corp. device (rtw88 family)	rtw88[rtw8812a],
+ethernet	0586	3427	ZyXEL Keenetic Plus DSL xDSL modem	dm9601
+wifi	0586	3428	ZyXEL Communications Corp. device (rtw89 family)	rtw89[rtw89_8852bu]
+wifi	0586	343E	N220 802.11bgn Wireless Adapter	rt2800usb
+ethernet	0586	401A	PRODUCT_ID_PRESTIGE	rtl8150
+serial	058B	0028	Infineon Devices	ftdi
+debug	058B	0043	Infineon DAP miniWiggler v3	https://github.com/openocd-org/openocd/blob/master/contrib/60-openocd.rules
+serial	058B	0043	GE Healthcare devices	ftdi
+serial	058F	9720	USB-Serial Adapter	pl2303
+wifi	05A6	0101	Cisco Systems, Inc. device (rt2800usb family)	rt2800usb
+phone	05AC	1227	Apple Mobile Device (DFU mode)	usb.ids
+phone	05AC	1281	Apple Mobile Device (Recovery mode)	usb.ids
+phone	05AC	12A8	iPhone 5/5C/5S/6/SE/7/8/X/XR (usbmux)	usb.ids
+ethernet	05AC	1402	Ethernet Adapter [A1277]	asix
+bluetooth	05AC	8213	Bluetooth Host Controller	btusb
+bluetooth	05AC	8215	Built-in Bluetooth 2.0+EDR HCI	btusb
+bluetooth	05AC	8218	Bluetooth Host Controller	btusb
+bluetooth	05AC	821A	Bluetooth Host Controller	btusb
+bluetooth	05AC	821B	Apple MacBookAir3,1, MacBookAir3,2	btusb
+bluetooth	05AC	821F	Built-in Bluetooth 2.0+EDR HCI	btusb
+bluetooth	05AC	8281	Bluetooth Host Controller	btusb
+serial	05AD	0FBA	YCCABLE_PRODUCT_ID	pl2303
+phone	05C6	676C	Qualcomm handset diag	https://github.com/bkerler/edl/blob/master/edlclient/Config/usb_ids.py
+phone	05C6	9008	Qualcomm EDL / QDLoader 9008 (Sahara/Firehose emergency download)	https://github.com/bkerler/edl/blob/master/edlclient/Config/usb_ids.py
+phone	05C6	900E	Qualcomm diag/EDL variant	https://github.com/bkerler/edl/blob/master/edlclient/Config/usb_ids.py
+phone	05C6	901D	Qualcomm Android "diag,adb"	https://github.com/bkerler/edl/blob/master/edlclient/Config/usb_ids.py
+phone	05C6	9025	Qualcomm diag+ADB composite	https://github.com/bkerler/edl/blob/master/edlclient/Config/usb_ids.py
+debug	05C6	9501	Qualcomm Embedded USB Debugger (EUD)	https://github.com/openocd-org/openocd/blob/master/contrib/60-openocd.rules
+debug	05C6	9502	Qualcomm Embedded USB Debugger (EUD)	https://github.com/openocd-org/openocd/blob/master/contrib/60-openocd.rules
+debug	05C6	9503	Qualcomm Embedded USB Debugger (EUD)	https://github.com/openocd-org/openocd/blob/master/contrib/60-openocd.rules
+debug	05C6	9504	Qualcomm Embedded USB Debugger (EUD)	https://github.com/openocd-org/openocd/blob/master/contrib/60-openocd.rules
+debug	05C6	9505	Qualcomm Embedded USB Debugger (EUD)	https://github.com/openocd-org/openocd/blob/master/contrib/60-openocd.rules
+serial	05D1	1001	Brainboxes Devices	ftdi
+serial	05D1	1002	BRAINBOXES_VX_012_PID	ftdi
+serial	05D1	1003	BRAINBOXES_VX_023_PID	ftdi
+serial	05D1	1004	BRAINBOXES_VX_034_PID	ftdi
+serial	05D1	1011	BRAINBOXES_US_101_PID	ftdi
+serial	05D1	1013	BRAINBOXES_US_324_PID	ftdi
+serial	05D1	1017	BRAINBOXES_US_235_PID	ftdi
+serial	05D1	1019	BRAINBOXES_US_320_PID	ftdi
+serial	05D1	1021	BRAINBOXES_US_159_PID	ftdi
+serial	05D1	2001	BRAINBOXES_US_606_1_PID	ftdi
+serial	05D1	2002	BRAINBOXES_US_606_2_PID	ftdi
+serial	05D1	2003	BRAINBOXES_US_606_3_PID	ftdi
+serial	05D1	2011	BRAINBOXES_US_701_1_PID	ftdi
+serial	05D1	2012	BRAINBOXES_US_701_2_PID	ftdi
+serial	05D1	2021	BRAINBOXES_US_279_1_PID	ftdi
+serial	05D1	2022	BRAINBOXES_US_279_2_PID	ftdi
+serial	05D1	2023	BRAINBOXES_US_279_3_PID	ftdi
+serial	05D1	2024	BRAINBOXES_US_279_4_PID	ftdi
+serial	05D1	3011	BRAINBOXES_US_346_1_PID	ftdi
+serial	05D1	3012	BRAINBOXES_US_346_2_PID	ftdi
+serial	05D1	5001	BRAINBOXES_US_257_PID	ftdi
+serial	05D1	6001	BRAINBOXES_US_313_PID	ftdi
+serial	05D1	7001	BRAINBOXES_US_357_PID	ftdi
+serial	05D1	8001	BRAINBOXES_US_842_1_PID	ftdi
+serial	05D1	8002	BRAINBOXES_US_842_2_PID	ftdi
+serial	05D1	8003	BRAINBOXES_US_842_3_PID	ftdi
+serial	05D1	8004	ekey Devices	ftdi
+serial	05D1	9001	BRAINBOXES_US_160_1_PID	ftdi
+serial	05D1	9002	BRAINBOXES_US_160_2_PID	ftdi
+serial	05D1	9003	BRAINBOXES_US_160_3_PID	ftdi
+serial	05D1	9004	BRAINBOXES_US_160_4_PID	ftdi
+serial	05D1	9005	BRAINBOXES_US_160_5_PID	ftdi
+serial	05D1	9006	BRAINBOXES_US_160_6_PID	ftdi
+serial	05D1	9007	BRAINBOXES_US_160_7_PID	ftdi
+serial	05D1	9008	BRAINBOXES_US_160_8_PID	ftdi
+debug	0640	0026	Hitex LPC1768-Stick [usb.ids: LPC-Stick]	https://github.com/openocd-org/openocd/blob/master/contrib/60-openocd.rules
+debug	0640	0028	Hilscher NXHX Boards	https://github.com/openocd-org/openocd/blob/master/contrib/60-openocd.rules
+debug	0640	002C	Hitex STR9-comStick	https://github.com/openocd-org/openocd/blob/master/contrib/60-openocd.rules
+debug	0640	002D	Hitex STM32-PerformanceStick	https://github.com/openocd-org/openocd/blob/master/contrib/60-openocd.rules
+debug	0640	0032	Hitex Cortino	https://github.com/openocd-org/openocd/blob/master/contrib/60-openocd.rules
+serial	0647	0100	ARC SpectraPro UV/VIS/IR Monochromator/Spectrograph	ftdi
+ethernet	066B	20F9	Linksys, Inc. device (asix family)	asix
+wifi	0675	0530	Vigor530 IEEE 802.11G Adapter (ISL3880+NET2280)	p54usb
+serial	067B	0307	Motorola Serial Adapter	pl2303
+serial	067B	04BB	PL2303 Serial (IODATA USB-RSAQ2)	pl2303
+serial	067B	0609	PL2303_PRODUCT_ID_GPRS	pl2303
+serial	067B	0611	AlDiga AL-11U Quad-band GSM/GPRS/EDGE modem	pl2303
+serial	067B	0612	PL2303_PRODUCT_ID_MMX	pl2303
+serial	067B	1234	PL2303_PRODUCT_ID_DCU11	pl2303
+serial	067B	2303	PL2303 Serial Port / Mobile Phone Data Cable	pl2303
+serial	067B	2304	PL2303_PRODUCT_ID_TB	pl2303
+serial	067B	23A3	ATEN Serial Bridge	pl2303
+serial	067B	23B3	PL2303_PRODUCT_ID_GB	pl2303
+serial	067B	23C3	PL2303_PRODUCT_ID_GT	pl2303
+serial	067B	23D3	PL2303_PRODUCT_ID_GL	pl2303
+serial	067B	23E3	PL2303_PRODUCT_ID_GE	pl2303
+serial	067B	23F3	PL2303_PRODUCT_ID_GS	pl2303
+serial	067B	2533	PL256X_PRODUCT_ID_4P	pl2303
+serial	067B	331A	PL2303_PRODUCT_ID_HCR331	pl2303
+serial	067B	AAA0	Prolific Pharos	pl2303
+serial	067B	AAA2	PL2303 Serial Adapter (IODATA USB-RSAQ3)	pl2303
+serial	067B	AAA8	PL2303_PRODUCT_ID_CHILITAG	pl2303
+serial	067B	E1F1	PL2303_PRODUCT_ID_ZTEK	pl2303
+wifi	0681	3C06	54g USB Network Adapter	rt2500usb
+wifi	06A9	000E	A90-211WG-01 802.11g Adapter [Intersil ISL3887]	p54usb
+wifi	06B9	0120	SpeedTouch 120g 802.11g Wireless Adapter [Intersil ISL3886]	p54usb
+wifi	06B9	0121	SpeedTouch 121g Wireless Dongle	p54usb
+serial	06CE	8311	COM-1(USB)H	ftdi
+serial	06D3	0284	FX-USB-AW/-BD RS482 Converters	ftdi
+wifi	06F8	E000	HWGUSB2-54 WLAN	rt2500usb
+wifi	06F8	E002	Guillemot Corp. device (rt73usb family)	rt73usb
+wifi	06F8	E010	HWGUSB2-54-LB	rt73usb
+wifi	06F8	E020	HWGUSB2-54V2-AP	rt73usb
+wifi	06F8	E033	Hercules HWNUp-150 802.11n Wireless N Pico [Realtek RTL8188CUS]	rtl8xxxu[rtl8192cu],
+wifi	06F8	E035	Guillemot Corp. device (rtl8xxxu family)	rtl8xxxu[rtl8192cu]
+wifi	06F8	E036	Guillemot Corp. device (rt2800usb family)	rt2800usb
+wifi	0707	EE06	SMC2862W-G v1 EZ Connect 802.11g Adapter [Intersil ISL3886]	p54usb
+wifi	0707	EE13	SMC2862W-G v2 EZ Connect 802.11g Adapter [Intersil ISL3887]	rt2500usb,
+ethernet	0711	0179	Magic Control Technology U3-A9003 USB 3.0 Gigabit Ethernet Adapter	ax88179
+serial	0731	0528	SonyEricsson DCU-11 Cable	pl2303
+serial	0731	2003	DATAPILOT_U2_PRODUCT_ID	pl2303
+serial	0745	0001	SYNTECH_PRODUCT_ID	pl2303
+serial	0745	1000	CipherLab USB CCD Barcode Scanner 1000	cp210x
+wifi	0769	11F2	EP-9001-g 802.11g 54M WLAN Adapter	rtl8187[RTL8187]
+wifi	0769	11F3	RT2570	rt2500usb
+wifi	0769	31F3	RT2573	rt73usb
+ethernet	077B	2226	USB200M 100baseTX Adapter	asix
+wifi	0789	010C	Realtek RTL8187 Wireless 802.11g 54Mbps Network Adapter	rtl8187[RTL8187]
+ethernet	0789	0160	LAN-GTJ/U2A	asix
+wifi	0789	0162	LAN-WN22/U2 Wireless LAN Adapter	rt2800usb
+wifi	0789	0163	LAN-WN12/U2 Wireless LAN Adapter	rt2800usb
+wifi	0789	0164	LAN-W150/U2M Wireless LAN Adapter	rt2800usb
+wifi	0789	0166	LAN-W300N/U2 Wireless LAN Adapter	rt2800usb
+wifi	0789	0168	LAN-W150N/U2 Wireless LAN Adapter	rt2800usb
+wifi	0789	0169	Logitec Corp. device (rt2800usb family)	rt2800usb
+wifi	0789	016B	Logitec Corp. device (rt2800usb family)	rt2800usb
+wifi	0789	016D	Logitec Corp. device (rtl8xxxu family)	rtl8xxxu[rtl8192cu]
+wifi	0789	016E	Logitec Corp. device (rtw88 family)	rtw88[rtw8812a],
+wifi	0789	0170	LAN-W300AN/U2 Wireless LAN Adapter	rt2800usb
+serial	078B	1234	NOKIA_CA42_PRODUCT_ID	pl2303
+serial	079B	0027	USB-Serial Controller	pl2303
+wifi	079B	004A	XG-760A 802.11bg	zd1211rw
+wifi	079B	004B	Wi-Fi 11g adapter	rt2500usb
+wifi	079B	0062	XG-76NA / XG-760N 802.11b/g Wireless adapter	zd1211rw
+ethernet	07AA	0017	FEther USB2-TX	asix
+wifi	07AA	001C	CG-WLUSB2GT 802.11g Wireless Adapter [Intersil ISL3880]	p54usb
+wifi	07AA	0020	CG-WLUSB2GTST 802.11g Wireless Adapter [Intersil ISL3887]	p54usb
+serial	07AA	002A	COREGA_PRODUCT_ID	pl2303
+wifi	07AA	002E	CG-WLUSB2GPX [Ralink RT2571W]	rt73usb
+wifi	07AA	002F	CG-WLUSB2GNL	rt2800usb
+wifi	07AA	003C	CG-WLUSB2GNL	rt2800usb
+wifi	07AA	003F	CG-WLUSB300AGN	rt2800usb
+wifi	07AA	0041	CG-WLUSB300GNS	rt2800usb
+wifi	07AA	0042	CG-WLUSB300GNM	rt2800usb
+wifi	07AA	0056	Corega K.K. device (rtl8xxxu family)	rtl8xxxu[rtl8192cu],
+ethernet	07AA	9601	FEther USB-TXC	dm9601
+wifi	07B8	2770	802.11n/b/g Mini Wireless LAN USB2.0 Adapter	rt2800usb
+wifi	07B8	2870	802.11n/b/g Wireless LAN USB2.0 Adapter	rt2800usb
+wifi	07B8	3070	802.11n/b/g Mini Wireless LAN USB2.0 Adapter	rt2800usb
+wifi	07B8	3071	802.11n/b/g Mini Wireless LAN USB2.0 Adapter	rt2800usb
+wifi	07B8	3072	802.11n/b/g Mini Wireless LAN USB2.0 Adapter	rt2800usb
+wifi	07B8	3073	AboCom Systems Inc device (rt2800usb family)	rt2800usb
+wifi	07B8	3074	Alpha Networks	rt2800usb
+ethernet	07B8	401A	RTL8151	rtl8150
+ethernet	07B8	420A	UF200 Ethernet	asix
+wifi	07B8	6001	WUG2690 802.11bg Wireless Module [ZyDAS ZD1211+AL2230]	zd1211rw
+wifi	07B8	7610	AboCom AU7212	mt76
+wifi	07B8	8178	AboCom Systems Inc device (rtl8xxxu family)	rtl8xxxu[rtl8192cu],
+wifi	07B8	8179	Abocom - Abocom	rtl8xxxu[rtl8188eu],
+wifi	07B8	8189	AboCom Systems Inc device (rtl8xxxu family)	rtl8xxxu[rtl8192cu],
+wifi	07B8	8193	AboCom Systems Inc device (rtlwifi family)	rtlwifi
+wifi	07B8	8812	AboCom Systems Inc device (rtw88 family)	rtw88[rtw8812a],
+wifi	07B8	9271	Altai WA1011N-GU	ath9k_htc
+wifi	07B8	B21B	HWU54DM	rt73usb
+wifi	07B8	B21C	RT2573	rt73usb
+wifi	07B8	B21D	RT2573	rt73usb
+wifi	07B8	B21E	RT2573	rt73usb
+wifi	07B8	B21F	WUG2700	rt73usb
+ethernet	07C9	000E	Allied Telesis AT-UMC2000 USB 3.0/USB 3.1 Gen 1 to Gigabit Ethernet Adapter	ax88179
+ethernet	07C9	000F	Allied Telesis AT-UMC200 USB 3.0/USB 3.1 Gen 1 to Fast Ethernet Adapter	ax88179
+ethernet	07C9	0010	Allied Telesis AT-UMC2000/SP USB 3.0/USB 3.1 Gen 1 to Gigabit Ethernet Adapter	ax88179
+ethernet	07C9	0012	ATM2-AF USB Gigabit Ethernet Device	lan78xx
+wifi	07D1	3A09	DWA-160 802.11abgn Xtreme N Dual Band Adapter(rev.A2) [Atheros AR9170+AR9104]	carl9170
+wifi	07D1	3A0F	DWA-130 802.11n Wireless N Adapter(rev.D) [Atheros AR9170+AR9102]	carl9170
+wifi	07D1	3A10	DWA-126 802.11n Wireless Adapter [Atheros AR9271]	ath9k_htc
+wifi	07D1	3C03	AirPlus G DWL-G122 Wireless Adapter(rev.C1) [Ralink RT2571W]	rt73usb
+wifi	07D1	3C04	WUA-1340	rt73usb
+ethernet	07D1	3C05	EH103 Wireless G Adapter	asix
+wifi	07D1	3C06	DWA-111 802.11bg Wireless Adapter [Ralink RT2571W]	rt73usb
+wifi	07D1	3C07	DWA-110 Wireless G Adapter(rev.A1) [Ralink RT2571W]	rt73usb
+wifi	07D1	3C09	DWA-140 RangeBooster N Adapter(rev.B1) [Ralink RT2870]	rt2800usb
+wifi	07D1	3C0A	DWA-140 RangeBooster N Adapter(rev.B2) [Ralink RT3072]	rt2800usb
+wifi	07D1	3C0B	DWA-110 Wireless G Adapter(rev.B) [Ralink RT2870]	rt2800usb
+wifi	07D1	3C0D	DWA-125 Wireless N 150 Adapter(rev.A1) [Ralink RT3070]	rt2800usb
+wifi	07D1	3C0E	WUA-2340 RangeBooster G Adapter(rev.B) [Ralink RT2070]	rt2800usb
+wifi	07D1	3C0F	AirPlus G DWL-G122 Wireless Adapter(rev.E1) [Ralink RT2070]	rt2800usb
+wifi	07D1	3C10	DWA-160 802.11abgn Xtreme N Dual Band Adapter(rev.A1) [Atheros AR9170+AR9104]	carl9170
+wifi	07D1	3C11	DWA-160 Xtreme N Dual Band USB Adapter(rev.B) [Ralink RT2870]	rt2800usb
+wifi	07D1	3C13	DWA-130 802.11n Wireless N Adapter(rev.B) [Ralink RT2870]	rt2800usb
+wifi	07D1	3C15	DWA-140 RangeBooster N Adapter(rev.B3) [Ralink RT2870]	rt2800usb
+wifi	07D1	3C16	DWA-125 Wireless N 150 Adapter(rev.A2) [Ralink RT3070]	rt2800usb
+wifi	07D1	3C17	D-Link System device (rt2800usb family)	rt2800usb
+wifi	07FA	1196	BWIFI-USB54AR 802.11bg	zd1211rw
+wifi	07FA	7712	DrayTek Corp. device (rt2800usb family)	rt2800usb
+wifi	0803	4310	4410a Wireless-G Adapter [Intersil ISL3887]	p54usb
+wifi	0812	3101	unknown vendor device (rt73usb family)	rt73usb
+wifi	083A	4501	T-Sinus 154data	p54usb
+wifi	083A	4502	Siemens S30853-S1016-R107 802.11g Wireless Adapter [Intersil ISL3886]	p54usb
+wifi	083A	4505	SMCWUSB-G 802.11bg	zd1211rw
+wifi	083A	4521	Siemens S30863-S1016-R107-2 802.11g Wireless Adapter [Intersil ISL3887]	p54usb
+wifi	083A	4531	T-Com Sinus 154 data II [Intersil ISL3887]	p54usb
+wifi	083A	5501	Wireless Adapter 11g	p54usb
+wifi	083A	6618	802.11n Wireless Adapter	rt2800usb
+wifi	083A	7511	Arcadyan 802.11N Wireless Adapter	rt2800usb
+wifi	083A	7512	Arcadyan 802.11N Wireless Adapter	rt2800usb
+wifi	083A	7522	Arcadyan 802.11N Wireless Adapter	rt2800usb
+wifi	083A	8522	Arcadyan 802.11N Wireless Adapter	rt2800usb
+wifi	083A	A512	Arcadyan 802.11N Wireless Adapter	rt2800usb
+wifi	083A	A618	SMCWUSBS-N EZ Connect N Draft 11n Wireless Adapter [Ralink RT2870]	rt2800usb
+wifi	083A	A701	SMCWUSBS-N3 EZ Connect N Wireless Adapter [Ralink RT3070]	rt2800usb
+wifi	083A	A702	Accton Technology Corp. device (rt2800usb family)	rt2800usb
+wifi	083A	A703	Accton Technology Corp. device (rt2800usb family)	rt2800usb
+wifi	083A	A704	SMC Networks	ath9k_htc
+wifi	083A	B511	Accton Technology Corp. device (rt2800usb family)	rt2800usb
+wifi	083A	B512	Accton Technology Corp. device (rt2800usb family)	rt2800usb
+wifi	083A	B522	SMCWUSBS-N2 EZ Connect N Wireless Adapter [Ralink RT2870]	rt2800usb
+wifi	083A	C501	Zoom 4410 Wireless-G [Intersil ISL3887]	p54usb
+wifi	083A	C522	Accton Technology Corp. device (rt2800usb family)	rt2800usb
+wifi	083A	D522	Speedport W 102 Stick IEEE 802.11n USB 2.0 Adapter	rt2800usb
+wifi	083A	E501	ZD1211B	zd1211rw
+wifi	083A	E503	Arcadyan WN4501 802.11b/g	zd1211rw
+wifi	083A	E506	WUS-201 802.11bg	zd1211rw
+wifi	083A	F503	Accton FD7050E ver 1010ec	p54usb
+wifi	083A	F511	Accton Technology Corp. device (rt2800usb family)	rt2800usb
+wifi	083A	F522	Arcadyan WN7512 802.11n	carl9170
+ethernet	0846	1040	FA120 Fast Ethernet USB 2.0 [Asix AX88172 / AX8817x]	asix
+serial	0846	1100	Managed Switch M4100 series, M5300 series, M7100 series	cp210x
+wifi	0846	4200	WG121(v1) 54 Mbps Wireless [Intersil ISL3886]	p54usb
+wifi	0846	4210	WG121(v2) 54 Mbps Wireless [Intersil ISL3886]	p54usb
+wifi	0846	4220	WG111(v1) 54 Mbps Wireless [Intersil ISL3886]	p54usb
+wifi	0846	4240	WG111(v1) rev 2 54 Mbps Wireless [Intersil ISL3887]	p54usb
+wifi	0846	4260	WG111v3 54 Mbps Wireless [realtek RTL8187B]	rtl8187[RTL8187B]
+wifi	0846	6100	NetGear, Inc. device (rtl8187 family)	rtl8187[RTL8187]
+wifi	0846	6A00	WG111v2 54 Mbps Wireless [RealTek RTL8187L]	rtl8187[RTL8187]
+wifi	0846	9001	WN111(v2) RangeMax Next Wireless [Atheros AR9170+AR9101]	carl9170
+wifi	0846	9010	WNDA3100v1 802.11abgn [Atheros AR9170+AR9104]	carl9170
+wifi	0846	9012	WNDA4100 802.11abgn 3x3:3 [Ralink RT3573]	rt2800usb
+wifi	0846	9013	NetGear, Inc. device (rt2800usb family)	rt2800usb
+wifi	0846	9014	WNDA3100v3 802.11abgn 2x2:2 [MediaTek MT7632U]	mt76
+wifi	0846	9018	WNDA3200 802.11abgn Wireless Adapter [Atheros AR7010+AR9280]	ath9k_htc
+wifi	0846	9019	NetGear, Inc. device (rt2800usb family)	rt2800usb
+wifi	0846	9021	WNA3100M(v1) Wireless-N 300 [Realtek RTL8192CU]	rtl8xxxu[rtl8192cu],
+wifi	0846	9030	WNA1100 Wireless-N 150 [Atheros AR9271]	ath9k_htc
+wifi	0846	9040	WNA1000 Wireless-N 150 [Atheros AR9170+AR9101]	carl9170
+wifi	0846	9041	WNA1000M 802.11bgn [Realtek RTL8188CUS]	rtl8xxxu[rtl8192cu],
+wifi	0846	9042	On Networks N150MA 802.11bgn [Realtek RTL8188CUS]	rtlwifi
+wifi	0846	9043	WNA1000Mv2 802.11bgn [Realtek RTL8188CUS?]	rtl8xxxu[rtl8192cu],
+wifi	0846	9050	A6200 802.11a/b/g/n/ac Wireless Adapter [Broadcom BCM43526]	mt76
+wifi	0846	9051	A6200v2 802.11a/b/g/n/ac (2x2) Wireless Adapter [Realtek RTL8812AU]	rtw88[rtw8812a],
+wifi	0846	9052	A6100 AC600 DB Wireless Adapter [Realtek RTL8811AU]	rtw88[rtw8821a],
+wifi	0846	9053	Netgear A6210	mt76
+wifi	0846	9054	Nighthawk A7000 802.11ac Wireless Adapter AC1900 [Realtek 8814AU]	rtw88[rtw8814a],
+wifi	0846	9055	A6150 Dual Band AC1200 Wireless Adapter [Realtek RTL8812BU]	rtw88[rtw8822b]
+wifi	0846	9060	Netgear, Inc. [A8000,AXE3000]	mt76
+wifi	0846	9065	Netgear, Inc. A7500	mt76
+wifi	0846	9072	Netgear, Inc. A9000	mt76
+wifi	0846	F001	On Networks N300MA 802.11bgn [Realtek RTL8192CU]	rtl8xxxu[rtl8192cu],
+serial	0856	AC01	uLinks USOTL4 RS422/485 Adapter	ftdi
+serial	0856	AC02	BANDB_USTL4_PID	ftdi
+serial	0856	AC03	BANDB_USO9ML2_PID	ftdi
+serial	0856	AC11	BANDB_USOPTL4_PID	ftdi
+serial	0856	AC12	BANDB_USPTL4_PID	ftdi
+serial	0856	AC16	BANDB_USO9ML2DR_2_PID	ftdi
+serial	0856	AC17	BANDB_USO9ML2DR_PID	ftdi
+serial	0856	AC18	BANDB_USOPTL4DR2_PID	ftdi
+serial	0856	AC19	BANDB_USOPTL4DR_PID	ftdi
+serial	0856	AC25	BANDB_485USB9F_2W_PID	ftdi
+serial	0856	AC26	BANDB_485USB9F_4W_PID	ftdi
+serial	0856	AC27	BANDB_232USB9M_PID	ftdi
+serial	0856	AC33	BANDB_485USBTB_2W_PID	ftdi
+serial	0856	AC34	BANDB_485USBTB_4W_PID	ftdi
+serial	0856	AC49	BANDB_TTL5USB9M_PID	ftdi
+serial	0856	AC50	BANDB_TTL3USB9M_PID	ftdi
+serial	0856	BA02	BANDB_ZZ_PROG1_USB_PID	ftdi
+ethernet	0878	1400	SYSTEC USB-SPEmodule1 10BASE-T1L Ethernet Device	smsc95xx
+wifi	08B9	1197	RadioShack Corp. (Tandy) device (rt2800usb family)	rt2800usb
+ethernet	08DD	0114	Billionton Systems, GUSB2AM-1G-B	asix
+wifi	08DD	0120	Billionton Systems, Inc. device (rt73usb family)	rt73usb
+ethernet	08DD	90FF	USB2AR Ethernet	asix
+serial	08E6	5501	GemProx-PU Contactless Smart Card Reader	cp210x
+bluetooth	08FD	0001	Bluetooth Device	btusb
+bluetooth	08FD	0002	Digianswer A/S device (btusb family)	btusb
+serial	08FD	000A	Digianswer A/S , ZigBee/802.15.4 MAC Device	cp210x
+serial	0908	0070	Siemens SCALANCE LPE-9000 USB Serial Console	cp210x
+serial	0908	01FF	Siemens RUGGEDCOM USB Serial Console	cp210x
+wifi	0915	2000	802.11 Adapter	p54usb
+wifi	0915	2002	802.11 Adapter	p54usb
+serial	0920	7500	Network Interface	ftdi
+bluetooth	0930	0215	Toshiba Corp. device (btusb family)	btusb
+bluetooth	0930	0219	Toshiba Corp. device (btusb family)	btusb
+bluetooth	0930	021C	Atheros AR3012 Bluetooth	btusb
+bluetooth	0930	021D	Additional Realtek 8723AE Bluetooth devices	btusb
+bluetooth	0930	0220	Toshiba Corp. device (btusb family)	btusb
+bluetooth	0930	0227	Toshiba Corp. device (btusb family)	btusb
+wifi	0930	0A07	WLM-10U1 802.11abgn Wireless Adapter [Ralink RT3572]	rt2800usb
+wifi	0930	0A08	WLM-20U2/GN-1080 802.11abgn Wireless Adapter [Atheros AR7010+AR9280]	ath9k_htc
+wifi	0930	0A0A	Toshiba Corp. device (rtlwifi family)	rtlwifi
+ethernet	0930	0A13	AX88179 Gigabit Ethernet [Toshiba]	ax88179
+serial	093C	0601	ValueCAN	ftdi
+serial	093C	0701	NeoVI Blue vehicle bus interface	ftdi
+ethernet	0955	09FF	NVIDIA Corp. device (r8152 family)	r8152
+serial	0988	0578	Teraoka AD2000	cp210x
+wifi	09AA	1000	Prism GT 802.11b/g Adapter	p54usb
+debug	09FB	6001	Altera USB Blaster	https://github.com/openocd-org/openocd/blob/master/contrib/60-openocd.rules
+debug	09FB	6010	Altera USB Blaster2	https://github.com/openocd-org/openocd/blob/master/contrib/60-openocd.rules
+serial	09FB	6022	Altera USB Blaster 3	ftdi
+serial	09FB	6025	ALTERA_UB3_6025_PID	ftdi
+serial	09FB	6026	ALTERA_UB3_6026_PID	ftdi
+serial	09FB	6029	ALTERA_UB3_6029_PID	ftdi
+serial	09FB	602A	ALTERA_UB3_602A_PID	ftdi
+serial	09FB	602C	ALTERA_UB3_602C_PID	ftdi
+serial	09FB	602D	ALTERA_UB3_602D_PID	ftdi
+serial	09FB	602E	ALTERA_UB3_602E_PID	ftdi
+debug	09FB	6810	Altera USB Blaster2	https://github.com/openocd-org/openocd/blob/master/contrib/60-openocd.rules
+bluetooth	0A12	0001	Bluetooth Dongle (HCI mode)	btusb
+bluetooth	0A12	0002	Frontline Test Equipment Bluetooth Device	btusb
+ethernet	0A46	0268	ST268	dm9601
+ethernet	0A46	0269	DM962OA USB to Fast Ethernet Adapter	dm9601
+ethernet	0A46	1269	DM9621A USB to Fast Ethernet Adapter	dm9601
+ethernet	0A46	6688	ZT6688 Fast Ethernet Adapter	dm9601
+ethernet	0A46	8515	ADMtek ADM8515 NIC	dm9601
+ethernet	0A46	9000	DM9000E Fast Ethernet Adapter	dm9601
+ethernet	0A46	9601	DM9601 Fast Ethernet Adapter	dm9601
+ethernet	0A46	9620	DM9620 USB to Fast Ethernet Adapter	dm9601
+ethernet	0A46	9621	DM9621A USB to Fast Ethernet Adapter	dm9601
+ethernet	0A46	9622	DM9622 USB to Fast Ethernet Adapter	dm9601
+ethernet	0A47	9601	Hirose USB-100	dm9601
+bluetooth	0A5C	2009	BCM2035 Bluetooth	btusb
+bluetooth	0A5C	200A	BCM2035 Bluetooth dongle	btusb
+bluetooth	0A5C	201E	IBM Integrated Bluetooth IV	btusb
+bluetooth	0A5C	2033	BCM2033 Bluetooth	btusb
+bluetooth	0A5C	2035	BCM2035 Bluetooth	btusb
+bluetooth	0A5C	2039	BCM2045 Bluetooth	btusb
+bluetooth	0A5C	2045	Bluetooth Controller	btusb
+bluetooth	0A5C	2101	BCM2045 Bluetooth	btusb
+bluetooth	0A5C	2110	BCM2045B (BDC-2) [Bluetooth Controller]	btusb
+bluetooth	0A5C	21E1	HP Portable SoftSailing	btusb
+serial	0A5C	6422	WICED_USB20706V2_PID	ftdi
+serial	0ACD	0300	IDT1221U RS-232 Adapter	ftdi
+wifi	0ACE	1211	ZD1211 802.11g	zd1211rw
+wifi	0ACE	1215	ZD1211B 802.11g	zd1211rw
+wifi	0ACE	1221	ZD1221 802.11n	carl9170
+wifi	0ACE	2011	Virtual media for 802.11bg	zd1211rw
+wifi	0ACE	20FF	Virtual media for 802.11bg	zd1211rw
+wifi	0ACE	A211	ZD1211 802.11b/g Wireless Adapter	zd1211rw
+wifi	0ACE	B215	802.11bg	zd1211rw
+serial	0B00	3070	Ingenico 3070	cp210x
+wifi	0B05	166A	ASUSTek Computer, Inc. device (rt2800usb family)	rt2800usb
+wifi	0B05	1706	WL-167G v1 802.11g Adapter [Ralink RT2571]	rt2500usb
+wifi	0B05	1707	WL-167G v1 802.11g Adapter [Ralink RT2571]	rt2500usb
+wifi	0B05	170C	WL-159g 802.11bg [ZyDAS ZD1211B+AL2230]	zd1211rw
+bluetooth	0B05	1715	2045 Bluetooth 2.0 Device with trace filter	btusb
+wifi	0B05	171B	A9T wireless 802.11bg	zd1211rw
+wifi	0B05	171D	ASUSTek Computer, Inc. device (rtl8187 family)	rtl8187[RTL8187]
+wifi	0B05	1723	WL-167G v2 802.11g Adapter [Ralink RT2571W]	rt73usb
+wifi	0B05	1724	RT2573	rt73usb
+wifi	0B05	1731	802.11n Network Adapter	rt2800usb
+wifi	0B05	1732	802.11n Network Adapter	rt2800usb
+wifi	0B05	1742	802.11n Network Adapter	rt2800usb
+wifi	0B05	1760	802.11n Network Adapter	rt2800usb
+wifi	0B05	1761	USB-N11 802.11n Network Adapter [Ralink RT2870]	rt2800usb
+wifi	0B05	1784	USB-N13 802.11n Network Adapter (rev. A1) [Ralink RT3072]	rt2800usb
+wifi	0B05	1790	ASUSTek Computer, Inc. device (rt2800usb family)	rt2800usb
+wifi	0B05	179D	USB-N53 802.11abgn Network Adapter [Ralink RT3572]	rt2800usb
+wifi	0B05	17A7	ASUSTek Computer, Inc. device (rt2800usb family)	rt2800usb
+wifi	0B05	17AB	USB-N13 802.11n Network Adapter (rev. B1) [Realtek RTL8192CU]	rtl8xxxu[rtl8192cu],
+wifi	0B05	17AD	ASUSTek Computer, Inc. device (rt2800usb family)	rt2800usb
+wifi	0B05	17BA	N10 Nano 802.11n Network Adapter [Realtek RTL8192CU]	rtl8xxxu[rtl8192cu],
+wifi	0B05	17BC	ASUSTek Computer, Inc. device (rt2800usb family)	rt2800usb
+bluetooth	0B05	17D0	ASUSTek Computer, Inc. device (btusb family)	btusb
+wifi	0B05	17D1	AC51 802.11a/b/g/n/ac Wireless Adapter [Mediatek MT7610U]	mt76
+wifi	0B05	17D2	USB-AC56 802.11a/b/g/n/ac Wireless Adapter [Realtek RTL8812AU]	rtw88[rtw8812a],
+wifi	0B05	17D3	USB-N10 v2 802.11b/g/n Wireless Adapter [MediaTek MT7601U]	mt7601u
+wifi	0B05	17DB	USB-AC50 802.11a/b/g/n/ac (1x1) Wireless Adapter [MediaTek MT7610U]	mt76
+bluetooth	0B05	17DC	Additional Realtek 8821AE Bluetooth devices	btusb
+wifi	0B05	17E8	USB-N14 802.11b/g/n (2x2) Wireless Adapter [Ralink RT5372]	rt2800usb
+wifi	0B05	17EB	USB-AC55 802.11a/b/g/n/ac Wireless Adapter [MediaTek MT7612U]	mt76
+wifi	0B05	180B	Asus USB-N53 B1	mt76
+wifi	0B05	1817	USB-AC68 802.11a/b/g/n/ac (4x4) Wireless Adapter [Realtek RTL8814AU]	rtw88[rtw8814a],
+wifi	0B05	1833	Asus USB-AC54	mt76
+wifi	0B05	1841	ASUS AC1300 USB-AC55 B1	rtw88[rtw8822b]
+wifi	0B05	184C	ASUS U2	rtw88[rtw8822b]
+wifi	0B05	1852	ASUSTek Computer, Inc. device (rtw88 family)	rtw88[rtw8814a],
+wifi	0B05	1853	ASUSTek Computer, Inc. device (rtw88 family)	rtw88[rtw8814a],
+bluetooth	0B05	185C	ASUSTek Computer, Inc. device (btusb family)	btusb
+wifi	0B05	1870	ASUSTek Computer, Inc. device (rtw88 family)	rtw88[rtw8822b]
+wifi	0B05	1874	ASUSTek Computer, Inc. device (rtw88 family)	rtw88[rtw8822b]
+bluetooth	0B05	18EF	ASUSTek Computer, Inc. device (btusb family)	btusb
+wifi	0B05	18F0	Realtek 8188EUS [USB-N10 Nano]	rtl8xxxu[rtl8188eu]
+wifi	0B05	18F1	Asus USB-N13 rev C1	rtl8xxxu[rtl8192fu]
+bluetooth	0B05	190E	ASUSTek Computer, Inc. device (btusb family)	btusb
+ethernet	0B05	1976	ASUSTek Computer, Inc. device (r8152 family)	r8152
+wifi	0B05	1997	ASUSTek Computer, Inc. device (rtw89 family)	rtw89[rtw89_8852au]
+wifi	0B05	19AA	ASUS - USB-AC58 rev A1	rtw88[rtw8822b]
+wifi	0B05	1A62	ASUSTek Computer, Inc. device (rtw89 family)	rtw89[rtw89_8852bu]
+wifi	0B05	1BCF	ASUSTek Computer, Inc. device (rtw89 family)	rtw89[rtw89_8922au]
+wifi	0B05	1BD2	ASUSTek Computer, Inc. device (rtw89 family)	rtw89[rtw89_8922au]
+wifi	0B05	1CB6	ASUSTek Computer, Inc. device (rtw89 family)	rtw89[rtw89_8852bu]
+wifi	0B05	1D84	ASUSTek Computer, Inc. device (rtw89 family)	rtw89[rtw89_8922au]
+serial	0B39	0103	OCT_DK201_PID	ftdi
+serial	0B39	0421	Serial	ftdi
+wifi	0B3B	1630	QuickWLAN 802.11bg	zd1211rw
+wifi	0B3B	5630	802.11bg	zd1211rw
+serial	0B63	6530	ADLINK_ND6530_PRODUCT_ID	pl2303
+serial	0B63	653A	ADLINK_ND6530GC_PRODUCT_ID	pl2303
+debug	0B6B	0040	Ashling Opella-LD	https://github.com/openocd-org/openocd/blob/master/contrib/60-openocd.rules
+serial	0B8C	2303	SMART_PRODUCT_ID	pl2303
+ethernet	0B95	1720	10/100 Ethernet	asix
+ethernet	0B95	172A	ASIX 88172a demo board	asix
+ethernet	0B95	1780	AX88178	asix
+ethernet	0B95	178A	ASIX AX88178A 10/100/1000	ax88179
+ethernet	0B95	1790	AX88179 Gigabit Ethernet	ax88179
+ethernet	0B95	2790	ASIX Electronics Corp. device (aqc111 family)	aqc111
+ethernet	0B95	2791	ASIX Electronics Corp. device (aqc111 family)	aqc111
+ethernet	0B95	7720	AX88772	asix
+ethernet	0B95	772A	AX88772A Fast Ethernet	asix
+ethernet	0B95	772B	AX88772B	asix
+ethernet	0B95	7E2B	AX88772B Fast Ethernet Controller	asix
+wifi	0BAF	0118	U5 802.11g Adapter	p54usb
+wifi	0BAF	0121	USR5423 802.11bg Wireless Adapter [ZyDAS ZD1211B]	zd1211rw
+phone	0BB4	0FFF	HTC Android fastboot bootloader	usb.ids
+wifi	0BDA	0179	RTL8188ETV Wireless LAN 802.11n Network Adapter	rtl8xxxu[rtl8188eu],
+wifi	0BDA	018A	Currently untested 8188 series devices	rtl8xxxu[rtl8192cu],
+wifi	0BDA	0193	Realtek Semiconductor Corp. device (rtlwifi family)	rtlwifi
+wifi	0BDA	0724	Realtek Semiconductor Corp. device (rtl8xxxu family)	rtl8xxxu[rtl8723au]
+wifi	0BDA	0811	Realtek 8812AU/8821AU 802.11ac WLAN Adapter [USB Wireless Dual-Band Adapter 2.4/5Ghz]	rtl8812au_oot[RTL8821]
+wifi	0BDA	0820	Realtek Semiconductor Corp. device (rtl8812au_oot family)	rtl8812au_oot[RTL8821]
+wifi	0BDA	0821	RTL8821A Bluetooth	rtl8812au_oot[RTL8821]
+wifi	0BDA	0823	Realtek Semiconductor Corp. device (rtl8812au_oot family)	rtl8812au_oot[RTL8821]
+wifi	0BDA	1724	RTL8723AU 802.11n WLAN Adapter	rtl8xxxu[rtl8723au]
+wifi	0BDA	1E1E	Realtek Semiconductor Corp. device (rtl8xxxu family)	rtl8xxxu[rtl8192cu]
+wifi	0BDA	2005	TOTOLINK N150UA V5 / N150UA-B	rtl8xxxu[rtl8710bu]
+sdr	0BDA	2831	RTL2831U DVB-T	rtl28xxu
+sdr	0BDA	2832	RTL2832U DVB-T	rtl28xxu
+sdr	0BDA	2838	RTL2838 DVB-T	rtl28xxu
+bluetooth	0BDA	2852	Realtek 8852AE Bluetooth devices	btusb
+wifi	0BDA	2E2E	Realtek Semiconductor Corp. device (rtl8xxxu family)	rtl8xxxu[rtl8192cu]
+wifi	0BDA	317F	Realtek Semiconductor Corp. device (rtl8xxxu family)	rtl8xxxu[rtl8192cu],
+wifi	0BDA	318B	Realtek Semiconductor Corp. device (rtl8xxxu family)	rtl8xxxu[rtl8192fu]
+bluetooth	0BDA	385A	Realtek Semiconductor Corp. device (btusb family)	btusb
+bluetooth	0BDA	4852	Realtek Semiconductor Corp. device (btusb family)	btusb
+bluetooth	0BDA	4853	Realtek Semiconductor Corp. device (btusb family)	btusb
+wifi	0BDA	5088	Realtek Semiconductor Corp. device (rtl8xxxu family)	rtl8xxxu[rtl8192cu],
+ethernet	0BDA	8050	Realtek Semiconductor Corp. device (r8152 family)	r8152
+ethernet	0BDA	8053	Realtek Semiconductor Corp. device (r8152 family)	r8152
+wifi	0BDA	8111	Realtek Semiconductor Corp. device (rtlwifi family)	rtlwifi
+ethernet	0BDA	8150	RTL8150 Fast Ethernet Adapter	rtl8150
+ethernet	0BDA	8152	RTL8152 Fast Ethernet Adapter	r8152
+ethernet	0BDA	8153	RTL8153 Gigabit Ethernet Adapter	r8152
+ethernet	0BDA	8155	Realtek Semiconductor Corp. device (r8152 family)	r8152
+ethernet	0BDA	8156	Realtek Semiconductor Corp. device (r8152 family)	r8152
+ethernet	0BDA	8157	Realtek Semiconductor Corp. device (r8152 family)	r8152
+ethernet	0BDA	815A	Realtek Semiconductor Corp. device (r8152 family)	r8152
+wifi	0BDA	8170	Realtek Semiconductor Corp. device (rtl8xxxu family)	rtl8xxxu[rtl8192cu],
+wifi	0BDA	8176	RTL8188CUS 802.11n WLAN Adapter	rtl8xxxu[rtl8192cu],
+wifi	0BDA	8177	Realtek Semiconductor Corp. device (rtl8xxxu family)	rtl8xxxu[rtl8192cu],
+wifi	0BDA	8178	RTL8192CU 802.11n WLAN Adapter	rtl8xxxu[rtl8192cu],
+wifi	0BDA	8179	RTL8188EUS 802.11n Wireless Network Adapter	rtl8xxxu[rtl8188eu],
+wifi	0BDA	817A	Realtek Semiconductor Corp. device (rtl8xxxu family)	rtl8xxxu[rtl8192cu],
+wifi	0BDA	817B	Realtek Semiconductor Corp. device (rtl8xxxu family)	rtl8xxxu[rtl8192cu],
+wifi	0BDA	817C	Realtek Semiconductor Corp. device (rtl8xxxu family)	rtl8xxxu[rtl8192cu],
+wifi	0BDA	817D	Realtek Semiconductor Corp. device (rtl8xxxu family)	rtl8xxxu[rtl8192cu],
+wifi	0BDA	817E	Realtek Semiconductor Corp. device (rtl8xxxu family)	rtl8xxxu[rtl8192cu],
+wifi	0BDA	817F	RTL8188RU 802.11n WLAN Adapter	rtl8xxxu[rtl8192cu],
+wifi	0BDA	8186	Realtek Semiconductor Corp. device (rtl8xxxu family)	rtl8xxxu[rtl8192cu],
+wifi	0BDA	8187	RTL8187 Wireless Adapter	rtl8187[RTL8187]
+wifi	0BDA	8189	RTL8187B Wireless 802.11g 54Mbps Network Adapter	rtl8187[RTL8187B]
+wifi	0BDA	818A	Realtek Semiconductor Corp. device (rtl8xxxu family)	rtl8xxxu[rtl8192cu],
+wifi	0BDA	818B	RTL8192EU 802.11b/g/n WLAN Adapter	rtl8xxxu[rtl8192eu]
+wifi	0BDA	818C	Realtek Semiconductor Corp. device (rtl8xxxu family)	rtl8xxxu[rtl8192eu]
+wifi	0BDA	8191	Realtek Semiconductor Corp. device (rtl8xxxu family)	rtl8xxxu[rtl8192cu],
+wifi	0BDA	8193	RTL8192DU 802.11an WLAN Adapter	rtlwifi
+wifi	0BDA	8194	Realtek Semiconductor Corp. device (rtlwifi family)	rtlwifi
+wifi	0BDA	8197	RTL8187B Wireless Adapter	rtl8187[RTL8187B]
+wifi	0BDA	8198	RTL8187B Wireless Adapter	rtl8187[RTL8187B]
+wifi	0BDA	819A	Realtek Semiconductor Corp. device (rtl8xxxu family)	rtl8xxxu[rtl8192cu],
+bluetooth	0BDA	8520	Realtek 8852BT/8852BE-VT Bluetooth devices	btusb
+wifi	0BDA	8724	Realtek Semiconductor Corp. device (rtl8xxxu family)	rtl8xxxu[rtl8723au]
+wifi	0BDA	8754	Realtek Semiconductor Corp. device (rtl8xxxu family)	rtl8xxxu[rtl8192cu],
+bluetooth	0BDA	8771	Realtek Semiconductor Corp. device (btusb family)	btusb
+wifi	0BDA	8812	RTL8812AU 802.11a/b/g/n/ac 2T2R DB WLAN Adapter	rtl8812au_oot[RTL8812]
+wifi	0BDA	8813	RTL8814AU 802.11a/b/g/n/ac Wireless Adapter	rtl8812au_oot[RTL8814A]
+wifi	0BDA	881A	RTL8812AU-VS 802.11a/b/g/n/ac 2T2R DB WLAN Adapter	rtl8812au_oot[RTL8812]
+wifi	0BDA	881B	Realtek Semiconductor Corp. device (rtl8812au_oot family)	rtl8812au_oot[RTL8812]
+wifi	0BDA	881C	Realtek Semiconductor Corp. device (rtl8812au_oot family)	rtl8812au_oot[RTL8812]
+wifi	0BDA	8822	Realtek Semiconductor Corp. device (rtl8812au_oot family)	rtl8812au_oot[RTL8821]
+wifi	0BDA	8832	Realtek Semiconductor Corp. device (rtw89 family)	rtw89[rtw89_8852au]
+wifi	0BDA	885A	Realtek Semiconductor Corp. device (rtw89 family)	rtw89[rtw89_8852au]
+wifi	0BDA	885C	Realtek Semiconductor Corp. device (rtw89 family)	rtw89[rtw89_8852au]
+bluetooth	0BDA	887B	Realtek Semiconductor Corp. device (btusb family)	btusb
+wifi	0BDA	8912	Realtek Semiconductor Corp. device (rtw89 family)	rtw89[rtw89_8922au]
+bluetooth	0BDA	8922	Realtek 8922AE Bluetooth devices	btusb
+wifi	0BDA	A811	RTL8811AU 802.11a/b/g/n/ac WLAN Adapter	rtl8812au_oot[RTL8821]
+wifi	0BDA	A85B	Realtek Semiconductor Corp. device (rtw89 family)	rtw89[rtw89_8852bu]
+bluetooth	0BDA	B009	Realtek Bluetooth 4.2 Adapter	btusb
+bluetooth	0BDA	B00C	Realtek 8822CE Bluetooth devices	btusb
+wifi	0BDA	B711	RTL8188GU 802.11n WLAN Adapter (After Modeswitch)	rtl8xxxu[rtl8710bu]
+wifi	0BDA	B720	RTL8723BU 802.11b/g/n WLAN Adapter	rtl8xxxu[rtl8723bu]
+wifi	0BDA	B831	Realtek Semiconductor Corp. device (rtw89 family)	rtw89[rtw89_8851bu]
+wifi	0BDA	B832	Realtek Semiconductor Corp. device (rtw89 family)	rtw89[rtw89_8852bu]
+wifi	0BDA	B83A	Realtek Semiconductor Corp. device (rtw89 family)	rtw89[rtw89_8852bu]
+wifi	0BDA	B851	Realtek Semiconductor Corp. device (rtw89 family)	rtw89[rtw89_8851bu]
+wifi	0BDA	B852	Realtek Semiconductor Corp. device (rtw89 family)	rtw89[rtw89_8852bu]
+wifi	0BDA	B85A	Realtek Semiconductor Corp. device (rtw89 family)	rtw89[rtw89_8852bu]
+bluetooth	0BDA	B85B	Realtek Semiconductor Corp. device (btusb family)	btusb
+bluetooth	0BDA	C123	Realtek Semiconductor Corp. device (btusb family)	btusb
+bluetooth	0BDA	C822	Realtek Semiconductor Corp. device (btusb family)	btusb
+wifi	0BDA	C832	Realtek Semiconductor Corp. device (rtw89 family)	rtw89[rtw89_8852cu]
+bluetooth	0BDA	C852	Realtek Semiconductor Corp. device (btusb family)	btusb
+wifi	0BDA	C85A	Realtek Semiconductor Corp. device (rtw89 family)	rtw89[rtw89_8852cu]
+wifi	0BDA	C85D	Realtek Semiconductor Corp. device (rtw89 family)	rtw89[rtw89_8852cu]
+wifi	0BDA	E194	Realtek Semiconductor Corp. device (rtlwifi family)	rtlwifi
+wifi	0BDA	F179	RTL8188FTV 802.11b/g/n 1T1R 2.4G WLAN Adapter	rtl8xxxu[rtl8188fu]
+wifi	0BDA	F192	Comfast CF-826F	rtl8xxxu[rtl8192fu]
+wifi	0BDA	FFEF	Rosewill USB-N150 Nano	rtl8xxxu[rtl8188eu]
+bluetooth	0BDB	1002	Bluetooth Device 1.2	btusb
+serial	0BED	1100	CASHFLOW SC	cp210x
+serial	0BED	1101	Series 2000 Combo Acceptor	cp210x
+wifi	0BF8	1007	Connect2Air E-5400 802.11g Wireless Adapter	p54usb
+wifi	0BF8	1009	Connect2Air E-5400 D1700 802.11g Wireless Adapter [Intersil ISL3887]	p54usb
+bluetooth	0C10	0000	Canyon CN-BTU1 with HID interfaces	btusb
+serial	0C26	0004	ICOM_ID_1_PID	ftdi
+serial	0C26	0009	ICOM_ID_RP2C1_PID	ftdi
+serial	0C26	000A	ICOM_ID_RP2C2_PID	ftdi
+serial	0C26	000B	ICOM_ID_RP2D_PID	ftdi
+serial	0C26	000C	ICOM_ID_RP2VT_PID	ftdi
+serial	0C26	000D	ICOM_ID_RP2VR_PID	ftdi
+serial	0C26	0010	ICOM_ID_RP4KVT_PID	ftdi
+serial	0C26	0011	ICOM_ID_RP4KVR_PID	ftdi
+serial	0C26	0012	ICOM_ID_RP2KVT_PID	ftdi
+serial	0C26	0013	ICOM_ID_RP2KVR_PID	ftdi
+serial	0C26	0018	USB-Serial Controller [Icom Inc. OPC-478UC]	ftdi
+serial	0C33	0010	AURICAL_USB_PID	ftdi
+serial	0C52	2101	SeaLINK+232	ftdi
+serial	0C52	2102	SeaLINK+485	ftdi
+serial	0C52	2103	SeaLINK+232I	ftdi
+serial	0C52	2104	SeaLINK+485I	ftdi
+serial	0C52	2211	SeaPORT+2/232 (Port 1)	ftdi
+serial	0C52	2212	SeaPORT+2/485 (Port 1)	ftdi
+serial	0C52	2213	SeaPORT+2 (Port 1)	ftdi
+serial	0C52	2221	SeaPORT+2/232 (Port 2)	ftdi
+serial	0C52	2222	SeaPORT+2/485 (Port 2)	ftdi
+serial	0C52	2223	SeaPORT+2 (Port 2)	ftdi
+serial	0C52	2411	SeaPORT+4/232 (Port 1)	ftdi
+serial	0C52	2412	SeaPORT+4/485 (Port 1)	ftdi
+serial	0C52	2413	SeaPORT+4 (Port 1)	ftdi
+serial	0C52	2421	SeaPORT+4/232 (Port 2)	ftdi
+serial	0C52	2422	SeaPORT+4/485 (Port 2)	ftdi
+serial	0C52	2423	SeaPORT+4 (Port 2)	ftdi
+serial	0C52	2431	SeaPORT+4/232 (Port 3)	ftdi
+serial	0C52	2432	SeaPORT+4/485 (Port 3)	ftdi
+serial	0C52	2433	SeaPORT+4 (Port 3)	ftdi
+serial	0C52	2441	SeaPORT+4/232 (Port 4)	ftdi
+serial	0C52	2442	SeaPORT+4/485 (Port 4)	ftdi
+serial	0C52	2443	SeaPORT+4 (Port 4)	ftdi
+serial	0C52	2811	SeaLINK+8/232 (Port 1)	ftdi
+serial	0C52	2812	SeaLINK+8/485 (Port 1)	ftdi
+serial	0C52	2813	SeaLINK+8 (Port 1)	ftdi
+serial	0C52	2821	SeaLINK+8/232 (Port 2)	ftdi
+serial	0C52	2822	SeaLINK+8/485 (Port 2)	ftdi
+serial	0C52	2823	SeaLINK+8 (Port 2)	ftdi
+serial	0C52	2831	SeaLINK+8/232 (Port 3)	ftdi
+serial	0C52	2832	SeaLINK+8/485 (Port 3)	ftdi
+serial	0C52	2833	SeaLINK+8 (Port 3)	ftdi
+serial	0C52	2841	SeaLINK+8/232 (Port 4)	ftdi
+serial	0C52	2842	SeaLINK+8/485 (Port 4)	ftdi
+serial	0C52	2843	SeaLINK+8 (Port 4)	ftdi
+serial	0C52	2851	SeaLINK+8/232 (Port 5)	ftdi
+serial	0C52	2852	SeaLINK+8/485 (Port 5)	ftdi
+serial	0C52	2853	SeaLINK+8 (Port 5)	ftdi
+serial	0C52	2861	SeaLINK+8/232 (Port 6)	ftdi
+serial	0C52	2862	SeaLINK+8/485 (Port 6)	ftdi
+serial	0C52	2863	SeaLINK+8 (Port 6)	ftdi
+serial	0C52	2871	SeaLINK+8/232 (Port 7)	ftdi
+serial	0C52	2872	SeaLINK+8/485 (Port 7)	ftdi
+serial	0C52	2873	SeaLINK+8 (Port 7)	ftdi
+serial	0C52	2881	SeaLINK+8/232 (Port 8)	ftdi
+serial	0C52	2882	SeaLINK+8/485 (Port 8)	ftdi
+serial	0C52	2883	SeaLINK+8 (Port 8)	ftdi
+serial	0C52	9020	SeaLINK+422	ftdi
+serial	0C52	A02A	SeaLINK+8 (Port 1+2)	ftdi
+serial	0C52	A02B	SeaLINK+8 (Port 3+4)	ftdi
+serial	0C52	A02C	SeaLINK+8 (Port 5+6)	ftdi
+serial	0C52	A02D	SeaLINK+8 (Port 7+8)	ftdi
+serial	0C6C	04B2	Specbos 1201	ftdi
+serial	0C7D	0005	ELEKTOR_FT323R_PID	ftdi
+serial	0CAA	3001	AT-VT-Kit3 Serial Adapter	pl2303
+bluetooth	0CB5	C547	unknown vendor device (btusb family)	btusb
+bluetooth	0CB8	C549	Opticis Co., Ltd device (btusb family)	btusb
+bluetooth	0CB8	C558	Opticis Co., Ltd device (btusb family)	btusb
+bluetooth	0CB8	C559	Realtek 8852BE Bluetooth devices	btusb
+sdr	0CCD	00A9	RTL2838 DVB-T COFDM Demodulator [TerraTec Cinergy T Stick Black]	rtl28xxu
+sdr	0CCD	00B3	NOXON DAB/DAB+ Stick	rtl28xxu
+sdr	0CCD	00B4	TerraTec NOXON DAB Stick (rev 3)	rtl28xxu
+sdr	0CCD	00B5	Terratec NOXON DAB Stick - Radio Energy (FC0013)	https://github.com/osmocom/rtl-sdr/blob/master/rtl-sdr.rules
+sdr	0CCD	00B7	Terratec Media Broadcast DAB Stick (FC0013)	https://github.com/osmocom/rtl-sdr/blob/master/rtl-sdr.rules
+sdr	0CCD	00B8	Terratec BR DAB Stick (FC0013)	https://github.com/osmocom/rtl-sdr/blob/master/rtl-sdr.rules
+sdr	0CCD	00B9	Terratec WDR DAB Stick (FC0013) [usb.ids: WDR DAB/DAB+ Stick]	https://github.com/osmocom/rtl-sdr/blob/master/rtl-sdr.rules
+sdr	0CCD	00C0	Terratec MuellerVerlag DAB Stick (FC0013)	https://github.com/osmocom/rtl-sdr/blob/master/rtl-sdr.rules
+sdr	0CCD	00C6	Terratec Fraunhofer DAB Stick (FC0013)	https://github.com/osmocom/rtl-sdr/blob/master/rtl-sdr.rules
+sdr	0CCD	00D3	TerraTec Cinergy T Stick RC (Rev. 3)	rtl28xxu
+sdr	0CCD	00D7	TerraTec Cinergy T Stick+	rtl28xxu
+sdr	0CCD	00E0	NOXON DAB/DAB+ Stick V2	rtl28xxu
+wifi	0CDE	0006	XG-300 802.11b Adapter	p54usb
+wifi	0CDE	0008	XG-703A 802.11g Wireless Adapter [Intersil ISL3887]	p54usb
+wifi	0CDE	0015	XG-705A 802.11g Wireless Adapter [Intersil ISL3887]	p54usb
+wifi	0CDE	001A	802.11bg	zd1211rw
+wifi	0CDE	001C	802.11b/g Wireless Network Adapter	rt73usb
+wifi	0CDE	0022	802.11b/g/n Wireless Network Adapter	rt2800usb
+wifi	0CDE	0023	UB81 802.11bgn	carl9170
+wifi	0CDE	0025	802.11b/g/n USB Wireless Network Adapter	rt2800usb
+wifi	0CDE	0026	UB82 802.11abgn	carl9170
+wifi	0CDE	0027	Sphairon Homelink 1202 802.11n Wireless Adapter [Atheros AR9170]	carl9170
+bluetooth	0CF3	0036	AR9462 Bluetooth	btusb
+wifi	0CF3	1001	Thomson TG121N [Atheros AR9001U-(2)NG]	carl9170
+wifi	0CF3	1002	TP-Link TL-WN821N v2 / TL-WN822N v1 802.11n [Atheros AR9170]	carl9170
+wifi	0CF3	1006	TP-Link TL-WN322G v3 / TL-WN422G v2 802.11g [Atheros AR9271]	ath9k_htc
+wifi	0CF3	1010	3Com 3CRUSBN275 802.11abgn Wireless Adapter [Atheros AR9170]	carl9170
+wifi	0CF3	1011	Cace Airpcap NX	carl9170
+wifi	0CF3	20FF	AR7010 (no firmware)	ath9k_htc
+bluetooth	0CF3	3002	AR3011 Bluetooth	btusb
+bluetooth	0CF3	3004	AR3012 Bluetooth 4.0	btusb
+bluetooth	0CF3	3008	Bluetooth (AR3011)	btusb
+bluetooth	0CF3	311D	Bluetooth	btusb
+bluetooth	0CF3	311E	Qualcomm Atheros Communications device (btusb family)	btusb
+bluetooth	0CF3	311F	AR3012 Bluetooth	btusb
+bluetooth	0CF3	3121	Qualcomm Atheros Communications device (btusb family)	btusb
+bluetooth	0CF3	535B	QCA ROME chipset	btusb
+wifi	0CF3	7010	Qualcomm Atheros Communications device (ath9k_htc family)	ath9k_htc
+wifi	0CF3	7015	TP-Link TL-WN821N v3 / TL-WN822N v2 802.11n [Atheros AR7010+AR9287]	ath9k_htc
+bluetooth	0CF3	817A	Qualcomm Atheros Communications device (btusb family)	btusb
+bluetooth	0CF3	817B	Qualcomm Atheros Communications device (btusb family)	btusb
+wifi	0CF3	9170	AR9170 802.11n	carl9170
+wifi	0CF3	9271	AR9271 802.11n	ath9k_htc
+wifi	0CF3	9374	Qualcomm Atheros Communications device (ath6kl family)	ath6kl
+wifi	0CF3	9375	Qualcomm Atheros Communications device (ath6kl family)	ath6kl
+wifi	0CF3	B002	Ubiquiti WiFiStation 802.11n [Atheros AR9271]	ath9k_htc
+wifi	0CF3	B003	Ubiquiti WiFiStationEXT 802.11n [Atheros AR9271]	ath9k_htc
+bluetooth	0CF3	E003	Qualcomm Atheros Communications device (btusb family)	btusb
+bluetooth	0CF3	E004	Qualcomm Atheros Communications device (btusb family)	btusb
+bluetooth	0CF3	E005	Qualcomm Atheros Communications device (btusb family)	btusb
+bluetooth	0CF3	E006	Dell Wireless 1802 Bluetooth 4.0 LE	btusb
+bluetooth	0CF3	E007	Qualcomm Atheros Communications device (btusb family)	btusb
+bluetooth	0CF3	E009	Qualcomm Atheros Communications device (btusb family)	btusb
+bluetooth	0CF3	E010	Qualcomm Atheros Communications device (btusb family)	btusb
+bluetooth	0CF3	E019	Qualcomm Atheros Communications device (btusb family)	btusb
+bluetooth	0CF3	E300	QCA61x4 Bluetooth 4.0	btusb
+bluetooth	0CF3	E301	Qualcomm Atheros Communications device (btusb family)	btusb
+bluetooth	0CF3	E360	Qualcomm Atheros Communications device (btusb family)	btusb
+bluetooth	0CF3	E500	Qualcomm Atheros Communications device (btusb family)	btusb
+bluetooth	0CF3	E600	QCA WCN6855 chipset	btusb
+bluetooth	0CF3	E700	QCA WCN785x chipset	btusb
+debug	0D28	0204	Arm Mbed DAPLink / CMSIS-DAP (MSC+CDC+HID composite)	usb.ids
+serial	0D3A	0300	POSIFLEX_PP7000_PID	ftdi
+serial	0D46	2020	KOBIL_CONV_B1_PID	ftdi
+serial	0D46	2021	KOBIL_CONV_KAAN_PID	ftdi
+wifi	0D8E	3762	Cohiba 802.11g Wireless Mini adapter [Intersil ISL3887]	p54usb
+wifi	0DB0	3820	Micro Star International device (rt2800usb family)	rt2800usb
+wifi	0DB0	3821	Micro Star International device (rt2800usb family)	rt2800usb
+wifi	0DB0	3822	Micro Star International device (rt2800usb family)	rt2800usb
+wifi	0DB0	3870	MS-3870 802.11bgn Wireless Module [Ralink RT3070]	rt2800usb
+wifi	0DB0	3871	MS-3871 802.11bgn Wireless Module [Ralink RT8070]	rt2800usb
+wifi	0DB0	4600	802.11b/g Turbo Wireless Adapter	rt73usb
+wifi	0DB0	6826	IEEE 802.11g Wireless Network Adapter	p54usb
+wifi	0DB0	6861	MSI-6861 802.11g WiFi adapter	rt2500usb
+wifi	0DB0	6865	RT2570	rt2500usb
+wifi	0DB0	6869	RT2570	rt2500usb
+wifi	0DB0	6874	RT2573	rt73usb
+wifi	0DB0	6877	RT2573	rt73usb
+wifi	0DB0	6899	802.11bgn 1T1R Mini Card Wireless Adapter	rt2800usb
+wifi	0DB0	6931	Micro Star International device (rtw89 family)	rtw89[rtw89_8852bu]
+wifi	0DB0	821A	Micro Star International device (rt2800usb family)	rt2800usb
+wifi	0DB0	822A	Micro Star International device (rt2800usb family)	rt2800usb
+wifi	0DB0	822B	Micro Star International device (rt2800usb family)	rt2800usb
+wifi	0DB0	822C	Micro Star International device (rt2800usb family)	rt2800usb
+wifi	0DB0	870A	Micro Star International device (rt2800usb family)	rt2800usb
+wifi	0DB0	871A	Micro Star International device (rt2800usb family)	rt2800usb
+wifi	0DB0	871B	Micro Star International device (rt2800usb family)	rt2800usb
+wifi	0DB0	871C	Micro Star International device (rt2800usb family)	rt2800usb
+wifi	0DB0	899A	Micro Star International device (rt2800usb family)	rt2800usb
+wifi	0DB0	991D	Micro Star International device (rtw89 family)	rtw89[rtw89_8852cu]
+wifi	0DB0	A861	RT2573	rt73usb
+wifi	0DB0	A874	RT2573	rt73usb
+ethernet	0DB0	A877	ASIX 88772a	asix
+wifi	0DB0	DA0E	Micro Star International device (rtw89 family)	rtw89[rtw89_8922au]
+wifi	0DB0	F0C8	Micro Star International device (rtw89 family)	rtw89[rtw89_8852bu]
+serial	0DCD	0001	Remote Interface Adapter	ftdi
+wifi	0DF6	000D	WL-168 Wireless Network Adapter 54g	rtl8187[RTL8187]
+wifi	0DF6	0017	WL-182 Wireless-N Network USB Card	rt2800usb
+ethernet	0DF6	0021	LN_030_PRODUCT_ID	mcs7830
+wifi	0DF6	0024	Sitecom Europe B.V. device (rt73usb family)	rt73usb
+wifi	0DF6	0027	Sitecom Europe B.V. device (rt73usb family)	rt73usb
+wifi	0DF6	0028	Sitecom Europe B.V. device (rtl8187 family)	rtl8187[RTL8187B]
+wifi	0DF6	0029	Sphairon Access Systems GmbH	rtl8187[RTL8187B]
+wifi	0DF6	002B	WL-188 Wireless Network 300N USB Adapter	rt2800usb
+wifi	0DF6	002C	WL-301 Wireless Network 300N USB Adapter	rt2800usb
+wifi	0DF6	002D	WL-302 Wireless Network 300N USB dongle	rt2800usb
+wifi	0DF6	002F	Sitecom Europe B.V. device (rt73usb family)	rt73usb
+wifi	0DF6	0036	WL-603 Wireless Adapter	zd1211rw
+wifi	0DF6	0039	WL-315 Wireless-N USB Adapter	rt2800usb
+wifi	0DF6	003B	WL-321 Wireless USB Gaming Adapter 300N	rt2800usb
+wifi	0DF6	003C	WL-323 Wireless-N USB Adapter	rt2800usb
+wifi	0DF6	003D	WL-324 Wireless USB Adapter 300N	rt2800usb
+wifi	0DF6	003E	WL-343 Wireless USB Adapter 150N X1	rt2800usb
+wifi	0DF6	003F	WL-608 Wireless USB Adapter 54g	rt2800usb
+wifi	0DF6	0040	WL-344 Wireless Adapter 300N X2 [Ralink RT3071]	rt2800usb
+wifi	0DF6	0041	WL-329 Wireless Dualband USB adapter 300N	rt2800usb
+wifi	0DF6	0042	WL-345 Wireless USB adapter 300N X3	rt2800usb
+wifi	0DF6	0047	WL-352v1 Wireless USB Adapter 300N 002	rt2800usb
+wifi	0DF6	0048	WL-349v1 Wireless Adapter 150N 002 [Ralink RT3070]	rt2800usb
+wifi	0DF6	004A	WL-358v1 Wireless Micro USB Adapter 300N X3 002	rt2800usb
+wifi	0DF6	004D	Sitecom Europe B.V. device (rt2800usb family)	rt2800usb
+wifi	0DF6	0050	WL-349v4 Wireless Micro Adapter 150N X1 [Ralink RT3370]	rt2800usb
+wifi	0DF6	0051	Sitecom Europe B.V. device (rt2800usb family)	rt2800usb
+wifi	0DF6	0052	Sitecom Europe B.V. device (rtl8xxxu family)	rtl8xxxu[rtl8192cu],
+wifi	0DF6	0053	Sitecom Europe B.V. device (rt2800usb family)	rt2800usb
+ethernet	0DF6	0056	LN-031 10/100/1000 Ethernet Adapter	asix
+wifi	0DF6	005C	Sitecom Europe B.V. device (rtl8xxxu family)	rtl8xxxu[rtl8192cu],
+wifi	0DF6	005F	Sitecom Europe B.V. device (rt2800usb family)	rt2800usb
+wifi	0DF6	0060	WLA-4000 802.11bgn [Ralink RT3072]	rt2800usb
+wifi	0DF6	0061	Sitecom Europe B.V. device (rtl8xxxu family)	rtl8xxxu[rtl8192cu],
+wifi	0DF6	0062	WLA-5000 802.11abgn [Ralink RT3572]	rt2800usb
+wifi	0DF6	0065	Sitecom Europe B.V. device (rt2800usb family)	rt2800usb
+wifi	0DF6	0066	Sitecom Europe B.V. device (rt2800usb family)	rt2800usb
+wifi	0DF6	0067	Sitecom Europe B.V. device (rt2800usb family)	rt2800usb
+wifi	0DF6	0068	Sitecom Europe B.V. device (rt2800usb family)	rt2800usb
+wifi	0DF6	0069	Sitecom Europe B.V. device (rt2800usb family)	rt2800usb
+wifi	0DF6	006A	Sitecom Europe B.V. device (rt2800usb family)	rt2800usb
+wifi	0DF6	006E	Sitecom Europe B.V. device (rt2800usb family)	rt2800usb
+wifi	0DF6	006F	WLA-5100	rt2800usb
+wifi	0DF6	0070	Sitecom Europe B.V. device (rtl8xxxu family)	rtl8xxxu[rtl8192cu],
+ethernet	0DF6	0072	AX88179 Gigabit Ethernet [Sitecom]	ax88179
+wifi	0DF6	0074	Sitecom Europe B.V. device (rtw88 family)	rtw88[rtw8812a],
+wifi	0DF6	0075	Sitecom WLA-3100	mt76
+wifi	0DF6	0076	Sitecom rtl8188eus	rtl8xxxu[rtl8188eu]
+wifi	0DF6	0077	Sitecom Europe B.V. device (rtl8xxxu family)	rtl8xxxu[rtl8192cu],
+wifi	0DF6	0078	Sitecom Europe B.V. device (rt2800usb family)	rt2800usb
+wifi	0DF6	0079	Sitecom Europe B.V. ac  Stick	mt76
+ethernet	0DF6	061C	LN-028 Network USB 2.0 Adapter	asix
+wifi	0DF6	9071	WL-113 rev 1 Wireless Network USB Adapter	zd1211rw
+wifi	0DF6	9075	WL-117 Hi-Speed USB Adapter	zd1211rw
+wifi	0DF6	90AC	WL-172 Wireless Network USB Adapter 54g Turbo	rt73usb
+wifi	0DF6	9712	WL-113 rev 2 Wireless Network USB Adapter	rt73usb
+serial	0DF7	0620	MA-620 Infrared Adapter	pl2303
+wifi	0E0B	9031	802.11n Wireless USB Card	rt2800usb
+wifi	0E0B	9041	802.11n Wireless USB Card	rt2800usb
+serial	0E55	110B	MS3303H USB-to-Serial Bridge	pl2303
+bluetooth	0E5E	6622	CW6622	btusb
+wifi	0E66	0001	HWUN1 Hi-Gain Wireless-300N Adapter w/ Upgradable Antenna [Ralink RT2870]	rt2800usb
+wifi	0E66	0003	HWDN1 Hi-Gain Wireless-300N Dish Adapter [Ralink RT2870]	rt2800usb
+wifi	0E66	0009	HWUN2 Hi-Gain Wireless-150N Adapter w/ Upgradable Antenna [Ralink RT2770]	rt2800usb
+wifi	0E66	000B	HWDN2 Hi-Gain Wireless-150N Dish Adapter [Ralink RT2770]	rt2800usb
+wifi	0E66	0013	HWUN3 Hi-Gain Wireless-N Adapter [Ralink RT3070]	rt2800usb
+wifi	0E66	0017	HAWNU1 Hi-Gain Wireless-150N Network Adapter with Range Amplifier [Ralink RT3070]	rt2800usb
+wifi	0E66	0018	Wireless-N Network Adapter [Ralink RT2870]	rt2800usb
+wifi	0E66	0019	Hawking Technologies device (rtl8xxxu family)	rtl8xxxu[rtl8192cu],
+wifi	0E66	0020	Hawking Technologies device (rtl8xxxu family)	rtl8xxxu[rtl8192cu],
+wifi	0E66	0021	I-O DATA	rt2800usb
+wifi	0E66	0022	Hawking Technologies device (rtw88 family)	rtw88[rtw8812a],
+wifi	0E66	0023	Hawking Technologies device (rtw88 family)	rtw88[rtw8821a],
+wifi	0E66	0025	Hawking HW12ACU	rtw88[rtw8822b]
+wifi	0E66	0026	Hawking Technologies device (rtw88 family)	rtw88[rtw8814a],
+phone	0E8D	0003	MediaTek BootROM (BROM) download	https://github.com/bkerler/mtkclient/blob/main/mtkclient/config/usb_ids.py
+bluetooth	0E8D	0608	MediaTek Inc. device (btusb family)	btusb
+phone	0E8D	2000	MediaTek Preloader	https://github.com/bkerler/mtkclient/blob/main/mtkclient/config/usb_ids.py
+phone	0E8D	2001	MediaTek Preloader/DA	https://github.com/bkerler/mtkclient/blob/main/mtkclient/config/usb_ids.py
+phone	0E8D	201D	MediaTek Preloader	https://github.com/bkerler/mtkclient/blob/main/mtkclient/config/usb_ids.py
+phone	0E8D	20FF	MediaTek Preloader	https://github.com/bkerler/mtkclient/blob/main/mtkclient/config/usb_ids.py
+phone	0E8D	3000	MediaTek Preloader	https://github.com/bkerler/mtkclient/blob/main/mtkclient/config/usb_ids.py
+phone	0E8D	6000	MediaTek Preloader	https://github.com/bkerler/mtkclient/blob/main/mtkclient/config/usb_ids.py
+wifi	0E8D	6639	MediaTek Inc. device (mt76 family)	mt76
+wifi	0E8D	760A	MediaTek Inc. device (mt7601u family)	mt7601u
+wifi	0E8D	760B	MediaTek Inc. device (mt7601u family)	mt7601u
+wifi	0E8D	7610	Sabrent NTWLAC	mt76
+wifi	0E8D	7612	MT7612U 802.11a/b/g/n/ac Wireless Adapter	mt76
+wifi	0E8D	7630	MediaTek Inc. device (mt76 family)	mt76
+wifi	0E8D	7632	MediaTek Inc. device (mt76 family)	mt76
+bluetooth	0E8D	763F	MediaTek MT76x0E	btusb
+wifi	0E8D	7650	MediaTek Inc. device (mt76 family)	mt76
+wifi	0E8D	7663	MediaTek Inc. device (mt76 family)	mt76
+wifi	0E8D	7902	MediaTek Inc. device (mt76 family)	mt76
+wifi	0E8D	7925	MediaTek Inc. device (mt76 family)	mt76
+wifi	0E8D	7961	MediaTek Inc. device (mt76 family)	mt76
+wifi	0EB0	9020	NovaTech NV-902W	rt2500usb
+wifi	0EB0	9021	RT2573	rt73usb
+wifi	0EB0	9071	NovaTech device (rtl8xxxu family)	rtl8xxxu[rtl8192cu],
+serial	0EBA	1080	ITEGNO_PRODUCT_ID	pl2303
+serial	0EBA	2080	ITEGNO_PRODUCT_ID_2080	pl2303
+wifi	0F88	3012	RT2570	rt2500usb
+serial	0F94	0001	FALCOM_TWIST_PID	ftdi
+serial	0F94	0005	FALCOM_SAMBA_PID	ftdi
+debug	0FBB	1000	Amontec JTAGkey-HiSpeed	https://github.com/openocd-org/openocd/blob/master/contrib/60-openocd.rules
+phone	0FCE	9DDE	Sony EDL	https://github.com/bkerler/edl/blob/master/edlclient/Config/usb_ids.py
+phone	0FCE	ADE3	Sony EDL	https://github.com/bkerler/edl/blob/master/edlclient/Config/usb_ids.py
+phone	0FCE	ADE5	Sony EDL	https://github.com/bkerler/edl/blob/master/edlclient/Config/usb_ids.py
+phone	0FCE	ADED	Sony EDL	https://github.com/bkerler/edl/blob/master/edlclient/Config/usb_ids.py
+phone	0FCE	D1E2	Sony BROM	https://github.com/bkerler/mtkclient/blob/main/mtkclient/config/usb_ids.py
+phone	0FCE	D1E9	Sony BROM XA1	https://github.com/bkerler/mtkclient/blob/main/mtkclient/config/usb_ids.py
+phone	0FCE	D1EC	Sony BROM L1	https://github.com/bkerler/mtkclient/blob/main/mtkclient/config/usb_ids.py
+phone	0FCE	F200	Sony BROM (MTK)	https://github.com/bkerler/mtkclient/blob/main/mtkclient/config/usb_ids.py
+serial	0FCF	1003	ANT Development Board	cp210x
+serial	0FCF	1004	ANTUSB Stick	cp210x
+serial	0FCF	1006	ANT Development Board	cp210x
+serial	0FD8	0001	LB_ALTITRACK_PID	ftdi
+serial	0FDE	CA05	CM160	cp210x
+ethernet	0FE6	8101	DM9601 Fast Ethernet Adapter	dm9601
+ethernet	0FE6	9700	DM9601 Fast Ethernet Adapter	sr9700
+ethernet	0FE6	9702	SR9700 with virtual driver CD-ROM - interface 0 is the CD-ROM device	sr9700
+ethernet	0FE6	9800	SR9800 Device	sr9800
+wifi	0FE9	B307	DVICO device (rt2800usb family)	rt2800usb
+phone	1004	6000	LG Preloader (MTK)	https://github.com/bkerler/mtkclient/blob/main/mtkclient/config/usb_ids.py
+wifi	100D	9031	Motorola 802.11n Dualband USB Wireless Adapter	rt2800usb
+wifi	100D	9032	Motorola 802.11n 5G USB Wireless Adapter	rt2800usb
+wifi	103C	1629	unknown vendor device (rtl8xxxu family)	rtl8xxxu[rtl8192cu],
+serial	103E	03E8	TTI_QL355P_PID	ftdi
+wifi	1044	8001	GN-54G	rt2500usb
+wifi	1044	8007	GN-WBKG	rt2500usb
+wifi	1044	8008	GN-WB01GS	rt73usb
+wifi	1044	800A	GN-WI05GS	rt73usb
+wifi	1044	800B	GN-WB30N 802.11n WLAN Card	rt2800usb
+wifi	1044	800C	GN-WB31N 802.11n USB WLAN Card	rt2800usb
+wifi	1044	800D	GN-WB32L 802.11n USB WLAN Card	rt2800usb
+serial	104D	3000	NEWPORT_AGILIS_PID	ftdi
+serial	104D	3002	NEWPORT_CONEX_CC_PID	ftdi
+serial	104D	3006	NEWPORT_CONEX_AGP_PID	ftdi
+wifi	1058	0631	Western Digital Technologies, Inc. device (rtl8xxxu family)	rtl8xxxu[rtl8192cu]
+wifi	1058	0632	Western Digital Technologies, Inc. device (rtw88 family)	rtw88[rtw8812a],
+serial	106F	0003	CPI / Money Controls Bulk Coin Recycler	cp210x
+wifi	107B	55F2	WGU-210 802.11g Adapter [Intersil ISL3886]	p54usb
+serial	10A6	AA26	Knock-off DCU-11 cable	cp210x
+serial	10AB	10C5	Sony-Ericsson / Samsung DataCable	cp210x
+bluetooth	10AB	9108	USI Co., Ltd device (btusb family)	btusb
+bluetooth	10AB	9109	USI Co., Ltd device (btusb family)	btusb
+bluetooth	10AB	9208	USI Co., Ltd device (btusb family)	btusb
+bluetooth	10AB	9209	USI Co., Ltd device (btusb family)	btusb
+bluetooth	10AB	9308	USI Co., Ltd device (btusb family)	btusb
+bluetooth	10AB	9309	USI Co., Ltd device (btusb family)	btusb
+bluetooth	10AB	9408	USI Co., Ltd device (btusb family)	btusb
+bluetooth	10AB	9409	USI Co., Ltd device (btusb family)	btusb
+bluetooth	10AB	9508	USI Co., Ltd device (btusb family)	btusb
+bluetooth	10AB	9509	USI Co., Ltd device (btusb family)	btusb
+bluetooth	10AB	9608	USI Co., Ltd device (btusb family)	btusb
+bluetooth	10AB	9609	USI Co., Ltd device (btusb family)	btusb
+bluetooth	10AB	9F09	USI Co., Ltd device (btusb family)	btusb
+serial	10B5	AC70	Nokia CA-42 USB	cp210x,
+serial	10C4	0F91	Silicon Labs device (cp210x family)	cp210x
+serial	10C4	1101	Arkham Technology DS101 Bus Monitor	cp210x
+serial	10C4	1601	Arkham Technology DS101 Adapter	cp210x
+serial	10C4	800A	SPORTident	cp210x
+serial	10C4	803B	Pololu USB-serial converter	cp210x
+serial	10C4	8044	USB Debug Adapter	cp210x
+serial	10C4	804E	Software Bisque Paramount ME	cp210x
+serial	10C4	8053	Enfora EDG1228	cp210x
+serial	10C4	8054	Enfora GSM2228	cp210x
+serial	10C4	8056	Lorenz Messtechnik devices	cp210x
+serial	10C4	8066	Argussoft In-System Programmer	cp210x
+serial	10C4	806F	IMS USB to RS422 Converter Cable	cp210x
+serial	10C4	807A	Crumb128 board	cp210x
+serial	10C4	80C4	Infrared Thermometer Adapter	cp210x
+serial	10C4	80CA	ATM2400 Sensor Device	cp210x
+serial	10C4	80DD	Tracient RFID	cp210x
+serial	10C4	80F6	Suunto sports instrument	cp210x
+serial	10C4	8115	Arygon NFC/Mifare Reader	cp210x
+serial	10C4	813D	Burnside Telecom Deskmobile	cp210x
+serial	10C4	813F	tams EasyControl	cp210x
+serial	10C4	814A	West Mountain Radio RIGblaster P&P	cp210x
+serial	10C4	814B	West Mountain Radio RIGtalk	cp210x
+serial	10C4	8156	B&G H3000 link cable	cp210x
+serial	10C4	815E	Helicomm IP-Link 1220-DVM	cp210x
+serial	10C4	815F	Timewave HamLinkUSB	cp210x
+serial	10C4	817C	CESINEL MEDCAL N Power Quality Monitor	cp210x
+serial	10C4	817D	CESINEL MEDCAL NT Power Quality Monitor	cp210x
+serial	10C4	817E	CESINEL MEDCAL S Power Quality Monitor	cp210x
+serial	10C4	818B	AVIT Research USB to TTL	cp210x
+serial	10C4	819F	MJS USB Toslink Switcher	cp210x
+serial	10C4	81A6	ThinkOptics WavIt	cp210x
+serial	10C4	81A9	Multiplex RC Interface	cp210x
+serial	10C4	81AC	MSD Dash Hawk	cp210x
+serial	10C4	81AD	INSYS USB Modem	cp210x
+serial	10C4	81C8	Lipowsky Industrie Elektronik GmbH, Baby-JTAG	cp210x
+serial	10C4	81D7	IAI Corp. RCB-CV-USB USB to RS485 Adaptor	cp210x
+serial	10C4	81E2	Lipowsky Industrie Elektronik GmbH, Baby-LIN	cp210x
+serial	10C4	81E7	Aerocomm Radio	cp210x
+serial	10C4	81E8	Zephyr BioHarness	cp210x
+serial	10C4	81F2	C1007 HF band RFID controller	cp210x
+serial	10C4	8218	Lipowsky Industrie Elektronik GmbH, HARP-1	cp210x
+serial	10C4	822B	Modem EDGE(GSM) Comander 2	cp210x
+serial	10C4	826B	Cygnal Integrated Products, Inc., Fasttrax GPS demonstration module	cp210x
+serial	10C4	8281	Nanotec Plug & Drive	cp210x
+serial	10C4	8293	Telegesis ETRX2USB	cp210x
+serial	10C4	82AA	Silicon Labs IFS-USB-DATACABLE used with Quint UPS	cp210x
+serial	10C4	82EF	CESINEL FALCO 6105 AC Power Supply	cp210x
+serial	10C4	82F1	CESINEL MEDCAL EFD Earth Fault Detector	cp210x
+serial	10C4	82F2	CESINEL MEDCAL ST Network Analyzer	cp210x
+serial	10C4	82F4	Starizona MicroTouch	cp210x
+serial	10C4	82F9	Procyon AVS	cp210x
+serial	10C4	8341	Siemens MC35PU GPRS Modem	cp210x
+serial	10C4	8382	Cygnal Integrated Products, Inc.	cp210x
+serial	10C4	83A8	Amber Wireless AMB2560	cp210x
+serial	10C4	83AA	Mark-10 Digital Force Gauge	cp210x
+serial	10C4	83D8	DekTec DTA Plus VHF/UHF Booster/Attenuator	cp210x
+serial	10C4	8411	Kyocera GPS Module	cp210x
+serial	10C4	8414	Decagon USB Cable Adapter	cp210x
+serial	10C4	8418	IRZ Automation Teleport SG-10 GSM/GPRS Modem	cp210x
+serial	10C4	846E	BEI USB Sensor Interface (VCP)	cp210x
+serial	10C4	8470	Juniper Networks BX Series System Console	cp210x
+serial	10C4	8477	Balluff RFID Reader	cp210x
+serial	10C4	84B6	Starizona Hyperion	cp210x
+serial	10C4	851E	CESINEL MEDCAL PT Network Analyzer	cp210x
+serial	10C4	85A7	LifeScan OneTouch Verio IQ	cp210x
+serial	10C4	85B8	CESINEL ReCon T Energy Logger	cp210x
+serial	10C4	85EA	AC-Services IBUS-IF	cp210x
+serial	10C4	85EB	AC-Services CIS-IBUS	cp210x
+serial	10C4	85F8	Virtenio Preon32	cp210x
+serial	10C4	863C	MGP Instruments PDS100	cp210x
+serial	10C4	8664	AC-Services CAN-IF	cp210x
+serial	10C4	8665	AC-Services OBD-IF	cp210x
+serial	10C4	87ED	IMST USB-Stick for Smart Meter	cp210x
+serial	10C4	8856	CEL EM357 ZigBee USB Stick - LR	cp210x
+serial	10C4	8857	CEL EM357 ZigBee USB Stick	cp210x
+serial	10C4	88A4	MMB Networks ZigBee USB Device	cp210x
+serial	10C4	88A5	Planet Innovation Ingeni ZigBee USB Device	cp210x
+serial	10C4	88D8	Acuity Brands nLight Air Adapter	cp210x
+serial	10C4	88FB	CESINEL MEDCAL STII Network Analyzer	cp210x
+serial	10C4	8938	CESINEL MEDCAL S II Network Analyzer	cp210x
+serial	10C4	8946	Ketra N1 Wireless Interface	cp210x
+serial	10C4	8962	Brim Brothers charging dock	cp210x
+serial	10C4	8977	CEL MeshWorks DevKit Device	cp210x
+serial	10C4	8998	KCF Technologies PRN	cp210x
+serial	10C4	89A4	CESINEL FTBC Flexible Thyristor Bridge Controller	cp210x
+serial	10C4	89FB	Qivicon ZigBee Stick	cp210x
+serial	10C4	8A2A	HubZ dual ZigBee and Z-Wave dongle	cp210x
+serial	10C4	8A5B	CEL EM3588 ZigBee USB Stick	cp210x
+serial	10C4	8A5E	CEL EM3588 ZigBee USB Stick Long Range	cp210x
+serial	10C4	8B34	Qivicon ZigBee USB Radio Stick	cp210x
+serial	10C4	EA60	CP210x UART Bridge	cp210x
+serial	10C4	EA61	CP210x UART Bridge	cp210x
+serial	10C4	EA63	CP210x UART Bridge	cp210x
+serial	10C4	EA70	CP2105 Dual UART Bridge	cp210x
+serial	10C4	EA71	CP2108 Quad UART Bridge	cp210x
+serial	10C4	EA7A	Silicon Labs Windows Update (CP2105)	cp210x
+serial	10C4	EA7B	Silicon Labs Windows Update (CP2108)	cp210x
+serial	10C4	F001	Elan Digital Systems USBscope50	cp210x
+serial	10C4	F002	Elan Digital Systems USBwave12	cp210x
+serial	10C4	F003	Elan Digital Systems USBpulse100	cp210x
+serial	10C4	F004	Elan Digital Systems USBcount50	cp210x
+serial	10C5	EA61	Silicon Labs MobiData GPRS USB Modem	cp210x
+serial	10CE	EA6A	MobiData EDGE USB Modem	cp210x
+bluetooth	10D7	B012	Actions Semiconductor ATS2851 based devices	btusb
+wifi	114B	0110	Turbolink UB801R WLAN Adapter	rt2500usb
+wifi	114B	0150	Turbolink UB801RE Wireless 802.11g 54Mbps Network Adapter [RTL8187]	rtl8187[RTL8187]
+ethernet	1189	0893	EP-1427X-2 Ethernet Adapter [Acer]	asix
+serial	11AD	0001	SANWA_PRODUCT_ID	pl2303
+serial	11CA	0212	Verifone USB to Printer (UART, CP2102)	cp210x
+serial	11F5	0001	SX1	pl2303
+serial	11F5	0003	Mobile phone USB cable	pl2303
+serial	11F5	0004	X75	pl2303
+serial	11F5	0005	SXG75/EF81	pl2303
+serial	11F6	2001	Willcom WSIM	pl2303
+serial	11F7	02DF	Serial cable (v2) for TD-10 Mobile Phone	pl2303
+serial	1209	1002	InterBiometrics Relais	ftdi
+serial	1209	1006	InterBiometrics Mini IO-Board	ftdi
+debug	1209	2488	CMSIS-DAP Dapper Miser	usb.ids
+debug	1209	4256	BusVoodoo multi-protocol debug adapter	usb.ids
+debug	1209	7331	Bus Pirate Next Gen (BP5/6) CDC	usb.ids
+debug	1209	7332	Bus Pirate Next Gen logic analyzer	usb.ids
+wifi	124A	4023	WM168g 802.11bg Wireless Adapter [Intersil ISL3886]	p54usb
+wifi	124A	4025	IOGear GWU513 v2 802.11bg Wireless Adapter [Intersil ISL3887]	p54usb
+wifi	124A	4026	AirVasT USB wireless device	p54usb
+wifi	1260	EE22	SMC2862W-G v3 EZ Connect 802.11g Adapter [Intersil ISL3887]	p54usb
+wifi	126F	A006	G240 802.11bg	zd1211rw
+wifi	1286	2041	USB8766_PID_1	mwifiex
+wifi	1286	2042	USB8766_PID_2	mwifiex
+wifi	1286	2043	USB8797_PID_1	mwifiex
+bluetooth	1286	2044	Marvell Bluetooth devices	btusb
+wifi	1286	2044	USB8797_PID_2	mwifiex
+bluetooth	1286	2046	Marvell Semiconductor, Inc. device (btusb family)	btusb
+wifi	1286	2049	USB8801_PID_1	mwifiex
+wifi	1286	204A	USB8801_PID_2	mwifiex
+bluetooth	1286	204E	Marvell Semiconductor, Inc. device (btusb family)	btusb
+wifi	1286	204E	USB8997_PID_2	mwifiex
+wifi	1286	2052	USB8997_PID_1	mwifiex
+serial	128D	0001	TESTO_1_PID	ftdi
+serial	128D	0003	TESTO_3_PID	ftdi
+wifi	129B	1666	TG54USB 802.11bg	zd1211rw
+wifi	129B	1667	802.11bg	zd1211rw
+wifi	129B	1828	Gigaset USB Adapter 300	rt2800usb
+serial	12B8	EC60	Link G4 ECU	cp210x
+serial	12B8	EC62	Link G4+ ECU	cp210x
+bluetooth	1310	0001	Class 1 Bluetooth Dongle	btusb
+serial	1342	0202	EasiDock 200 Serial Port	ftdi
+bluetooth	1358	C123	unknown vendor device (btusb family)	btusb
+debug	1366	0101	SEGGER J-Link [usb.ids: J-Link PLUS]	https://github.com/openocd-org/openocd/blob/master/contrib/60-openocd.rules
+debug	1366	0102	SEGGER J-Link	https://github.com/openocd-org/openocd/blob/master/contrib/60-openocd.rules
+debug	1366	0103	SEGGER J-Link	https://github.com/openocd-org/openocd/blob/master/contrib/60-openocd.rules
+debug	1366	0104	SEGGER J-Link	https://github.com/openocd-org/openocd/blob/master/contrib/60-openocd.rules
+debug	1366	0105	SEGGER J-Link	https://github.com/openocd-org/openocd/blob/master/contrib/60-openocd.rules
+debug	1366	0107	SEGGER J-Link	https://github.com/openocd-org/openocd/blob/master/contrib/60-openocd.rules
+debug	1366	0108	SEGGER J-Link	https://github.com/openocd-org/openocd/blob/master/contrib/60-openocd.rules
+debug	1366	1010	SEGGER J-Link	https://github.com/openocd-org/openocd/blob/master/contrib/60-openocd.rules
+debug	1366	1011	SEGGER J-Link	https://github.com/openocd-org/openocd/blob/master/contrib/60-openocd.rules
+debug	1366	1012	SEGGER J-Link	https://github.com/openocd-org/openocd/blob/master/contrib/60-openocd.rules
+debug	1366	1013	SEGGER J-Link	https://github.com/openocd-org/openocd/blob/master/contrib/60-openocd.rules
+debug	1366	1014	SEGGER J-Link	https://github.com/openocd-org/openocd/blob/master/contrib/60-openocd.rules
+debug	1366	1015	SEGGER J-Link	https://github.com/openocd-org/openocd/blob/master/contrib/60-openocd.rules
+debug	1366	1016	SEGGER J-Link	https://github.com/openocd-org/openocd/blob/master/contrib/60-openocd.rules
+debug	1366	1017	SEGGER J-Link	https://github.com/openocd-org/openocd/blob/master/contrib/60-openocd.rules
+debug	1366	1018	SEGGER J-Link	https://github.com/openocd-org/openocd/blob/master/contrib/60-openocd.rules
+debug	1366	1020	SEGGER J-Link	https://github.com/openocd-org/openocd/blob/master/contrib/60-openocd.rules
+debug	1366	1051	SEGGER J-Link	https://github.com/openocd-org/openocd/blob/master/contrib/60-openocd.rules
+debug	1366	1055	SEGGER J-Link	https://github.com/openocd-org/openocd/blob/master/contrib/60-openocd.rules
+debug	1366	1061	SEGGER J-Link	https://github.com/openocd-org/openocd/blob/master/contrib/60-openocd.rules
+wifi	1371	9022	CWD-854 [RT2573]	rt73usb
+wifi	1371	9032	CWD-854 rev F	rt73usb
+wifi	1371	9401	CWD-854 Wireless 802.11g 54Mbps Network Adapter [RTL8187]	rtl8187[RTL8187]
+debug	138E	9000	Raisonance RLink [usb.ids: Raisonance S.A. STM32 ARM evaluation board / RLink dongle]	https://github.com/openocd-org/openocd/blob/master/contrib/60-openocd.rules
+serial	13AD	9999	Card reader	cp210x
+wifi	13B1	000A	WUSB54G v2 802.11g Adapter [Intersil ISL3887]	p54usb
+wifi	13B1	000C	WUSB54AG 802.11a/g Adapter [Intersil ISL3887]	p54usb
+wifi	13B1	000D	WUSB54G v4 802.11g Adapter [Ralink RT2500USB]	rt2500usb
+wifi	13B1	0011	WUSB54GP v4.0 802.11g Adapter [Ralink RT2500USB]	rt2500usb
+ethernet	13B1	0018	USB200M 10/100 Ethernet Adapter	asix
+wifi	13B1	001A	HU200TS Wireless Adapter	rt2500usb
+wifi	13B1	001E	WUSBF54G 802.11bg	zd1211rw
+wifi	13B1	0020	WUSB54GC v1 802.11g Adapter [Ralink RT73]	rt73usb
+wifi	13B1	0023	WUSB54GR	rt73usb
+wifi	13B1	0024	WUSBF54G v1.1 802.11bg	zd1211rw
+wifi	13B1	0028	WUSB200 802.11g Adapter [Ralink RT2671]	rt73usb
+wifi	13B1	002F	AE1000 v1 802.11n [Ralink RT3572]	rt2800usb
+wifi	13B1	0031	AM10 v1 802.11n [Ralink RT3072]	rt2800usb
+wifi	13B1	003B	AE3000 802.11abgn (3x3) Wireless Adapter [Ralink RT3573]	rt2800usb
+wifi	13B1	003E	AE6000 802.11a/b/g/n/ac Wireless Adapter [MediaTek MT7610U]	mt76
+wifi	13B1	003F	WUSB6300 802.11a/b/g/n/ac Wireless Adapter [Realtek RTL8812AU]	rtw88[rtw8812a],
+ethernet	13B1	0041	Gigabit Ethernet Adapter	r8152
+wifi	13B1	0043	Linksys WUSB6400M	rtw88[rtw8822b]
+wifi	13B1	0045	Linksys WUSB3600 v2	rtw88[rtw8822b]
+wifi	13D1	ABE6	Wireless 802.11g 54Mbps Network Adapter [RTL8187]	rtl8187[RTL8187]
+wifi	13D3	3247	AW-NU222 802.11bgn Wireless Module [Ralink RT2770+RT2720]	rt2800usb
+wifi	13D3	3262	802.11 n/g/b Wireless LAN USB Adapter	rt2800usb
+wifi	13D3	3273	802.11 n/g/b Wireless LAN USB Mini-Card	rt2800usb
+wifi	13D3	3284	Wireless LAN USB Mini-Card	rt2800usb
+bluetooth	13D3	3304	Asus Integrated Bluetooth module [AR3011]	btusb
+wifi	13D3	3305	IMC Networks device (rt2800usb family)	rt2800usb
+wifi	13D3	3307	IMC Networks device (rt2800usb family)	rt2800usb
+wifi	13D3	3321	IMC Networks device (rt2800usb family)	rt2800usb
+wifi	13D3	3322	IMC Networks device (rt2800usb family)	rt2800usb
+wifi	13D3	3327	AW-NU137 802.11bgn Wireless Module [Atheros AR9271]	ath9k_htc
+wifi	13D3	3328	IMC Networks device (ath9k_htc family)	ath9k_htc
+wifi	13D3	3329	IMC Networks device (rt2800usb family)	rt2800usb
+wifi	13D3	3340	IMC Networks device (rt2800usb family)	rt2800usb
+wifi	13D3	3346	IMC Networks	ath9k_htc
+wifi	13D3	3348	IMC Networks device (ath9k_htc family)	ath9k_htc
+wifi	13D3	3349	IMC Networks device (ath9k_htc family)	ath9k_htc
+wifi	13D3	3350	IMC Networks device (ath9k_htc family)	ath9k_htc
+wifi	13D3	3357	IMC Networks device (rtl8xxxu family)	rtl8xxxu[rtl8192cu],
+wifi	13D3	3358	IMC Networks device (rtl8xxxu family)	rtl8xxxu[rtl8192cu],
+wifi	13D3	3359	IMC Networks device (rtl8xxxu family)	rtl8xxxu[rtl8192cu],
+bluetooth	13D3	3362	Atheros AR3012 Bluetooth 4.0 Adapter	btusb
+wifi	13D3	3365	IMC Networks device (rt2800usb family)	rt2800usb
+bluetooth	13D3	3375	Atheros AR3012 Bluetooth 4.0 Adapter	btusb
+bluetooth	13D3	3393	IMC Networks device (btusb family)	btusb
+bluetooth	13D3	3394	Bluetooth	btusb
+bluetooth	13D3	3395	IMC Networks device (btusb family)	btusb
+wifi	13D3	3399	IMC Networks device (rt2800usb family)	rt2800usb
+wifi	13D3	3400	IMC Networks device (rt2800usb family)	rt2800usb
+wifi	13D3	3401	IMC Networks device (rt2800usb family)	rt2800usb
+bluetooth	13D3	3402	IMC Networks device (btusb family)	btusb
+bluetooth	13D3	3408	IMC Networks device (btusb family)	btusb
+bluetooth	13D3	3410	IMC Networks device (btusb family)	btusb
+bluetooth	13D3	3414	IMC Networks device (btusb family)	btusb
+bluetooth	13D3	3416	IMC Networks device (btusb family)	btusb
+bluetooth	13D3	3423	IMC Networks device (btusb family)	btusb
+wifi	13D3	3431	IMC Networks device (mt7601u family)	mt7601u
+bluetooth	13D3	3432	IMC Networks device (btusb family)	btusb
+wifi	13D3	3434	IMC Networks device (mt7601u family)	mt7601u
+bluetooth	13D3	3458	IMC Networks device (btusb family)	btusb
+bluetooth	13D3	3459	IMC Networks device (btusb family)	btusb
+bluetooth	13D3	3461	IMC Networks device (btusb family)	btusb
+bluetooth	13D3	3462	IMC Networks device (btusb family)	btusb
+bluetooth	13D3	3472	IMC Networks device (btusb family)	btusb
+bluetooth	13D3	3474	Atheros AR3012 Bluetooth	btusb
+bluetooth	13D3	3487	IMC Networks device (btusb family)	btusb
+bluetooth	13D3	3490	IMC Networks device (btusb family)	btusb
+bluetooth	13D3	3491	IMC Networks device (btusb family)	btusb
+bluetooth	13D3	3494	IMC Networks device (btusb family)	btusb
+bluetooth	13D3	3496	IMC Networks device (btusb family)	btusb
+bluetooth	13D3	3501	IMC Networks device (btusb family)	btusb
+bluetooth	13D3	3526	Bluetooth Radio	btusb
+bluetooth	13D3	3529	Realtek 8821CE Bluetooth devices	btusb
+bluetooth	13D3	3548	IMC Networks device (btusb family)	btusb
+bluetooth	13D3	3549	Realtek 8822CU Bluetooth devices	btusb
+bluetooth	13D3	3553	IMC Networks device (btusb family)	btusb
+bluetooth	13D3	3555	IMC Networks device (btusb family)	btusb
+bluetooth	13D3	3560	Additional MediaTek MT7615E Bluetooth devices	btusb
+bluetooth	13D3	3563	IMC Networks device (btusb family)	btusb
+bluetooth	13D3	3564	IMC Networks device (btusb family)	btusb
+bluetooth	13D3	3567	IMC Networks device (btusb family)	btusb
+bluetooth	13D3	3568	IMC Networks device (btusb family)	btusb
+bluetooth	13D3	3570	IMC Networks device (btusb family)	btusb
+bluetooth	13D3	3571	IMC Networks device (btusb family)	btusb
+bluetooth	13D3	3572	IMC Networks device (btusb family)	btusb
+bluetooth	13D3	3578	IMC Networks device (btusb family)	btusb
+bluetooth	13D3	3583	IMC Networks device (btusb family)	btusb
+bluetooth	13D3	3585	MediaTek MT7922 Bluetooth devices	btusb
+bluetooth	13D3	3586	IMC Networks device (btusb family)	btusb
+bluetooth	13D3	3587	IMC Networks device (btusb family)	btusb
+bluetooth	13D3	3591	IMC Networks device (btusb family)	btusb
+bluetooth	13D3	3592	IMC Networks device (btusb family)	btusb
+bluetooth	13D3	3602	IMC Networks device (btusb family)	btusb
+bluetooth	13D3	3603	IMC Networks device (btusb family)	btusb
+bluetooth	13D3	3604	IMC Networks device (btusb family)	btusb
+bluetooth	13D3	3605	IMC Networks device (btusb family)	btusb
+bluetooth	13D3	3606	IMC Networks device (btusb family)	btusb
+bluetooth	13D3	3607	IMC Networks device (btusb family)	btusb
+bluetooth	13D3	3608	IMC Networks device (btusb family)	btusb
+bluetooth	13D3	3614	IMC Networks device (btusb family)	btusb
+bluetooth	13D3	3615	IMC Networks device (btusb family)	btusb
+bluetooth	13D3	3616	IMC Networks device (btusb family)	btusb
+bluetooth	13D3	3617	IMC Networks device (btusb family)	btusb
+wifi	1413	5400	Telsey 802.11g USB2.0 Adapter	p54usb
+wifi	1435	0210	Inventel UR054G	p54usb
+wifi	1435	0326	ZyXEL NWD271N	carl9170
+wifi	1435	0427	UR054g 802.11g Wireless Adapter [Intersil ISL3887]	p54usb
+wifi	1435	0711	UR055G 802.11bg	zd1211rw
+wifi	1435	0804	AR9170+AR9104 802.11abgn Wireless Adapter	carl9170
+serial	1453	4026	26-183 Serial Cable	pl2303
+debug	1457	5118	Debug Board for Neo1973 [usb.ids: OpenMoko Neo1973 Debug board (V2+)]	https://github.com/openocd-org/openocd/blob/master/contrib/60-openocd.rules
+serial	1457	5118	OpenMoko Neo1973 Debug board (V2+)	ftdi
+wifi	1472	0009	Aolynk WUB320g	rt73usb
+wifi	1482	3C09	Vaillant device (rt2800usb family)	rt2800usb
+wifi	148F	1706	RT2500USB Wireless Adapter	rt2500usb
+wifi	148F	2070	RT2070 Wireless Adapter	rt2800usb
+wifi	148F	2570	RT2570 Wireless Adapter	rt2500usb
+wifi	148F	2573	RT2501/RT2573 Wireless Adapter	rt73usb
+wifi	148F	2671	RT2601/RT2671 Wireless Adapter	rt73usb
+wifi	148F	2770	RT2770 Wireless Adapter	rt2800usb
+wifi	148F	2870	RT2870 Wireless Adapter	rt2800usb
+wifi	148F	3070	RT2870/RT3070 Wireless Adapter	rt2800usb
+wifi	148F	3071	RT3071 Wireless Adapter	rt2800usb
+wifi	148F	3072	RT3072 Wireless Adapter	rt2800usb
+wifi	148F	3370	RT3370 Wireless Adapter	rt2800usb
+wifi	148F	3572	RT3572 Wireless Adapter	rt2800usb
+wifi	148F	3573	RT3573 Wireless Adapter	rt2800usb
+wifi	148F	5370	RT5370 Wireless Adapter	rt2800usb
+wifi	148F	5372	RT5372 Wireless Adapter	rt2800usb
+wifi	148F	5572	RT5572 Wireless Adapter	rt2800usb
+wifi	148F	7601	MT7601U Wireless Adapter	mt7601u
+wifi	148F	760A	Ralink Technology, Corp. device (mt7601u family)	mt7601u
+wifi	148F	760B	MT7601U Wireless Adapter	mt7601u
+wifi	148F	760C	Ralink Technology, Corp. device (mt7601u family)	mt7601u
+wifi	148F	760D	Ralink Technology, Corp. device (mt7601u family)	mt7601u
+wifi	148F	7610	Ralink Technology, Corp. device (mt76 family)	mt76
+wifi	148F	761A	MT7610U ("Archer T2U" 2.4G+5G WLAN Adapter	mt76
+wifi	148F	8070	Ralink Technology, Corp. device (rt2800usb family)	rt2800usb
+wifi	148F	9020	RT2500USB Wireless Adapter	rt2500usb
+wifi	148F	9021	RT2501USB Wireless Adapter	rt73usb
+wifi	148F	9097	Amped Wireless	rtw88[rtw8812a],
+wifi	148F	F101	I-O DATA	rt2800usb
+wifi	148F	F301	Ralink Technology, Corp. device (rt2800usb family)	rt2800usb
+sdr	14AA	0160	Freecom USB2.0 DVB-T	rtl28xxu
+sdr	14AA	0161	Freecom USB2.0 DVB-T	rtl28xxu
+wifi	14B2	3C02	Conceptronic C54RU v2 802.11bg Wireless Adapter [Ralink RT2571]	rt2500usb
+wifi	14B2	3C06	Conceptronic C300RU v1 802.11bgn Wireless Adapter [Ralink RT2870]	rt2800usb
+wifi	14B2	3C07	802.11n adapter	rt2800usb
+wifi	14B2	3C08	Alpha Networks	rt2800usb
+wifi	14B2	3C09	802.11n adapter	rt2800usb
+wifi	14B2	3C10	Ralink Technology, Corp. device (rt73usb family)	rt73usb
+wifi	14B2	3C11	Ralink Technology, Corp. device (rt2800usb family)	rt2800usb
+wifi	14B2	3C12	Ralink Technology, Corp. device (rt2800usb family)	rt2800usb
+wifi	14B2	3C22	Conceptronic C54RU v3 802.11bg Wireless Adapter [Ralink RT2571W]	rt73usb
+wifi	14B2	3C23	Airlink101 AWLL6080 802.11bgn Wireless Adapter [Ralink RT2870]	rt2800usb
+wifi	14B2	3C25	DrayTek Vigor N61 802.11bgn Wireless Adapter [Ralink RT2870]	rt2800usb
+wifi	14B2	3C27	Airlink101 AWLL6070 802.11bgn Wireless Adapter [Ralink RT2770]	rt2800usb
+wifi	14B2	3C28	Conceptronic C300RU v2 802.11bgn Wireless Adapter [Ralink RT2770]	rt2800usb
+wifi	14B2	3C2C	Keebox W150NU 802.11bgn Wireless Adapter [Ralink RT3070]	rt2800usb
+wifi	14EA	AB10	GW-US54GZ	zd1211rw
+ethernet	14EA	AB11	GU-1000T	asix
+wifi	14EA	AB13	GW-US54Mini 802.11bg	zd1211rw
+debug	1514	2008	Microchip RISC-V Debug	https://github.com/openocd-org/openocd/blob/master/contrib/60-openocd.rules
+serial	1514	2008	MICROSEMI_ARROW_SF2PLUS_BOARD_PID	ftdi
+debug	1514	200A	Microchip RISC-V Debug	https://github.com/openocd-org/openocd/blob/master/contrib/60-openocd.rules
+serial	1546	0502	U-Blox devices	ftdi
+serial	1546	0503	UBLOX_C099F9P_ODIN_PID	ftdi
+serial	1546	0506	FreeCalypso USB adapters	ftdi
+sdr	1554	5020	PixelView PV-DT235U(RN) (FC0012)	https://github.com/osmocom/rtl-sdr/blob/master/rtl-sdr.rules
+serial	1555	0004	Owen AC4 USB-RS485 Converter	cp210x
+ethernet	1557	7720	model 01+ Ethernet	asix
+ethernet	1557	8150	model 01 Ethernet interface	rtl8150
+serial	155A	1006	ELDAT Easywave RX09	cp210x
+wifi	157E	300A	TEW-429UB 802.11bg	zd1211rw
+wifi	157E	300B	TEW-429UB 802.11bg	zd1211rw
+wifi	157E	300D	TEW-429UB C1 802.11bg	zd1211rw
+wifi	157E	300E	SMC SMCWUSB-N 802.11bgn 2x2:2 Wireless Adapter [Ralink RT2870]	rt2800usb
+wifi	157E	3013	TEW-645UB 802.11bgn 1x2:2 Wireless Adapter [Ralink RT2770]	rt2800usb
+wifi	157E	3204	Allnet ALL0298 v2 802.11bg	zd1211rw
+wifi	157E	3207	TEW-509UB A1 802.11abg Wireless Adapter [ZyDAS ZD1211]	zd1211rw
+wifi	1582	6003	WL-430U 802.11bg	zd1211rw
+debug	15A2	0042	OSBDM [usb.ids: OSBDM - Debug Port]	https://github.com/openocd-org/openocd/blob/master/contrib/60-openocd.rules
+debug	15A2	0058	OSBDM	https://github.com/openocd-org/openocd/blob/master/contrib/60-openocd.rules
+debug	15A2	005E	OSBDM	https://github.com/openocd-org/openocd/blob/master/contrib/60-openocd.rules
+wifi	15A9	0002	SparkLAN WL-682 802.11bg Wireless Adapter [Intersil ISL3887]	p54usb
+wifi	15A9	0004	WUBR-177G [Ralink RT2571W]	rt73usb
+wifi	15A9	0006	Wireless 11n USB Adapter	rt2800usb
+wifi	15A9	0010	802.11n USB Wireless Card	rt2800usb
+wifi	15A9	0012	WUBR-208N 802.11abgn Wireless Adapter [Ralink RT2870]	rt2800usb
+debug	15BA	0003	Olimex ARM-USB-OCD [usb.ids: OpenOCD JTAG]	https://github.com/openocd-org/openocd/blob/master/contrib/60-openocd.rules
+serial	15BA	0003	OpenOCD JTAG	ftdi
+debug	15BA	0004	Olimex ARM-USB-OCD-TINY [usb.ids: OpenOCD JTAG TINY]	https://github.com/openocd-org/openocd/blob/master/contrib/60-openocd.rules
+serial	15BA	0004	OpenOCD JTAG TINY	ftdi
+debug	15BA	001E	Olimex ARM-JTAG-EW	https://github.com/openocd-org/openocd/blob/master/contrib/60-openocd.rules
+debug	15BA	002A	Olimex ARM-USB-OCD-TINY-H [usb.ids: ARM-USB-TINY-H JTAG interface]	https://github.com/openocd-org/openocd/blob/master/contrib/60-openocd.rules
+serial	15BA	002A	ARM-USB-TINY-H JTAG interface	ftdi
+debug	15BA	002B	Olimex ARM-USB-OCD-H [usb.ids: ARM-USB-OCD-H JTAG+RS232]	https://github.com/openocd-org/openocd/blob/master/contrib/60-openocd.rules
+serial	15BA	002B	ARM-USB-OCD-H JTAG+RS232	ftdi
+wifi	15C5	0008	Advance Multimedia Internet Technology Inc. (AMIT) WL532U 802.11g Adapter	rt2800usb
+sdr	15F4	0131	Astrometa DVB-T/T2/C FM & DAB receiver [RTL2832P]	rtl28xxu
+sdr	15F4	0133	HanfTek DAB+FM+DVB-T	https://github.com/osmocom/rtl-sdr/blob/master/rtl-sdr.rules
+wifi	1630	0005	802.11g Wireless Adapter [Intersil ISL3886]	p54usb
+ethernet	1631	6200	GWUSB2E	asix
+wifi	1631	C019	RT2573	rt73usb
+serial	165C	0002	Serial Adapter	ftdi
+wifi	1668	1050	802UIG-1 802.11g Wireless Mini Adapter [Intersil ISL3887]	p54usb
+wifi	1668	1200	802AIN Wireless N Network Adapter [Atheros AR9170+AR9101]	carl9170
+wifi	1668	8102	Actiontec Electronics, Inc. [hex] device (rtlwifi family)	rtlwifi
+serial	166A	0101	C-Bus Multi-room Audio Matrix Switcher	cp210x
+serial	166A	0201	C-Bus Pascal Automation Controller	cp210x
+serial	166A	0301	C-Bus Wireless PC Interface	cp210x
+serial	166A	0303	C-Bus interface	cp210x
+serial	166A	0304	C-Bus Black and White Touchscreen	cp210x
+serial	166A	0305	C-Bus Spectrum Colour Touchscreen	cp210x
+serial	166A	0401	C-Bus Architectural Dimmer	cp210x
+wifi	167B	4001	Pure Digital Technologies, Inc. device (rt2800usb family)	rt2800usb
+wifi	1690	0722	RT2573	rt73usb
+wifi	1690	0740	802.11n Wireless LAN Card	rt2800usb
+wifi	1690	0744	Askey Computer Corp. [hex] device (rt2800usb family)	rt2800usb
+wifi	1690	0761	Askey Computer Corp. [hex] device (rt2800usb family)	rt2800usb
+wifi	1690	0764	Askey Computer Corp. [hex] device (rt2800usb family)	rt2800usb
+attack	16C0	0478	PJRC Teensy HalfKay bootloader [default]	usb.ids
+attack	16C0	047C	Teensy Keyboard (legacy)	usb.ids
+attack	16C0	047D	Teensy Keyboard+Debug (legacy)	usb.ids
+attack	16C0	0482	Teensyduino Keyboard/Mouse/Joystick (USB_HID) [default]	https://github.com/PaulStoffregen/cores/blob/master/teensy4/usb_desc.h
+attack	16C0	0483	Teensyduino USB Serial	https://github.com/PaulStoffregen/cores/blob/master/teensy4/usb_desc.h
+attack	16C0	0486	Teensyduino RawHID (covert-channel capable)	https://github.com/PaulStoffregen/cores/blob/master/teensy4/usb_desc.h
+attack	16C0	0487	Teensyduino Serial/Keyboard/Mouse/Joystick	https://github.com/PaulStoffregen/cores/blob/master/teensy4/usb_desc.h
+attack	16C0	04D0	Teensyduino Keyboard only	https://github.com/PaulStoffregen/cores/blob/master/teensy4/usb_desc.h
+attack	16C0	04D3	Teensyduino Keyboard/Touchscreen	https://github.com/PaulStoffregen/cores/blob/master/teensy4/usb_desc.h
+attack	16C0	04D4	Teensyduino Keyboard/Mouse/Touchscreen	https://github.com/PaulStoffregen/cores/blob/master/teensy4/usb_desc.h
+debug	16C0	05DC	USBasp (V-USB shared libusb ID; strings "www.fischl.de"/"USBasp")	usb.ids
+attack	16C0	05DF	V-USB shared HID (non mouse/kbd/joystick)	usb.ids
+debug	16C0	06AD	ixo-usb-jtag - Emulation of a Altera Bus Blaster I on a Cypress FX2 IC	https://github.com/openocd-org/openocd/blob/master/contrib/60-openocd.rules
+serial	16C0	09B0	Lunatico Seletek	cp210x
+serial	16C0	09B1	Lunatico Seletek	cp210x
+attack	16C0	27D9	V-USB shared generic HID	usb.ids
+attack	16C0	27DA	V-USB shared Mouse	usb.ids
+attack	16D0	0753	Digistump Digispark micronucleus bootloader (~5-6 s, then re-enumerates) [default]	usb.ids
+bluetooth	16D3	0002	Frontline ComProbe Bluetooth Sniffer	btusb
+serial	16D6	0001	Jablotron serial interface	cp210x
+serial	16DC	0010	PL512 Power Supply System	cp210x
+serial	16DC	0011	MARATON Power Supply System	cp210x
+serial	16DC	0012	MPOD Multi Channel Power Supply System	cp210x
+serial	16DC	0015	CML Control, Measurement and Data Logging System	cp210x
+ethernet	1737	0039	USB1000 Gigabit Notebook Adapter	asix
+wifi	1737	0070	WUSB100 v1 RangePlus Wireless Network Adapter [Ralink RT2870]	rt2800usb
+wifi	1737	0071	WUSB600N v1 Dual-Band Wireless-N Network Adapter [Ralink RT2870]	rt2800usb
+wifi	1737	0073	WUSB54GC v2 802.11g Adapter [Realtek RTL8187B]	rtl8187[RTL8187B]
+wifi	1737	0077	WUSB54GC v3 802.11g Adapter [Ralink RT2070L]	rt2800usb
+wifi	1737	0078	WUSB100 v2 RangePlus Wireless Network Adapter [Ralink RT3070]	rt2800usb
+wifi	1737	0079	WUSB600N v2 Dual-Band Wireless-N Network Adapter [Ralink RT3572]	rt2800usb
+wifi	1740	0100	EUB1200AC AC1200 DB Wireless Adapter [Realtek RTL8812AU]	rtw88[rtw8812a],
+wifi	1740	0600	EUB600v1 802.11abgn Wireless Adapter [Ralink RT3572]	rt2800usb
+wifi	1740	0602	Senao device (rt2800usb family)	rt2800usb
+wifi	1740	0605	LevelOne WUA-0605 N_Max Wireless USB Adapter	rt2800usb
+wifi	1740	0615	LevelOne WUA-0615 N_Max Wireless USB Adapter	rt2800usb
+wifi	1740	1000	NUB-350 802.11g Wireless Adapter [Intersil ISL3887]	p54usb
+wifi	1740	2000	NUB-8301 802.11bg	zd1211rw
+wifi	1740	3701	EUB-3701 EXT 802.11g Wireless Adapter [Ralink RT2571W]	rt73usb
+wifi	1740	7100	Senao device (rt73usb family)	rt73usb
+wifi	1740	9701	EnGenius 802.11n Wireless USB Adapter	rt2800usb
+wifi	1740	9702	EnGenius 802.11n Wireless USB Adapter	rt2800usb
+wifi	1740	9703	EnGenius 802.11n Wireless USB Adapter	rt2800usb
+wifi	1740	9705	EnGenius 802.11n Wireless USB Adapter	rt2800usb
+wifi	1740	9706	EUB9706 802.11n Wireless Adapter [Ralink RT3072]	rt2800usb
+wifi	1740	9707	Senao device (rt2800usb family)	rt2800usb
+wifi	1740	9708	Senao device (rt2800usb family)	rt2800usb
+wifi	1740	9709	Senao device (rt2800usb family)	rt2800usb
+wifi	1740	9801	EUB9801 802.11abgn Wireless Adapter [Ralink RT3572]	rt2800usb
+wifi	1761	0B05	802.11n Network Adapter (wrong ID - swapped vendor and device)	rt2800usb
+wifi	177F	0153	LW153 802.11n Adapter [ralink rt3070]	rt2800usb
+wifi	177F	0163	Sweex device (rt2800usb family)	rt2800usb
+wifi	177F	0164	Sweex device (rt2800usb family)	rt2800usb
+wifi	177F	0165	Sweex device (rt2800usb family)	rt2800usb
+wifi	177F	0254	Sweex device (rt2800usb family)	rt2800usb
+wifi	177F	0302	Sweex device (rt2800usb family)	rt2800usb
+wifi	177F	0313	LW313 802.11n Adapter [ralink rt2770 + rt2720]	rt2800usb
+wifi	177F	0323	Sweex device (rt2800usb family)	rt2800usb
+wifi	177F	0324	Sweex device (rt2800usb family)	rt2800usb
+wifi	177F	1163	Sweex device (rt2800usb family)	rt2800usb
+serial	1781	0C30	Telldus TellStick	ftdi
+debug	1781	0C63	USBprog with OpenOCD firmware	https://github.com/openocd-org/openocd/blob/master/contrib/60-openocd.rules
+debug	1781	0C9F	USBtinyISP	usb.ids
+phone	1782	4D00	Spreadtrum/Unisoc download (BootROM/FDL) mode	https://github.com/ilyakurdyukov/spreadtrum_flash/blob/main/spd_dump.c
+wifi	178D	02BE	unknown vendor device (rt73usb family)	rt73usb
+serial	17A8	0001	Optical Eye/3-wire	cp210x
+serial	17A8	0005	M-Bus Master MultiPort 250D	cp210x
+serial	17A8	0011	444MHz RF sniffer	cp210x
+serial	17A8	0013	870MHz RF sniffer	cp210x
+serial	17A8	0101	Kamstrup 868 MHz wM-Bus C-Mode Meter Reader (Int Ant)	cp210x
+serial	17A8	0102	Kamstrup 868 MHz wM-Bus C-Mode Meter Reader (Ext Ant)	cp210x
+ethernet	17EF	304B	AX88179 Gigabit Ethernet [ThinkPad OneLink GigaLAN]	ax88179
+ethernet	17EF	304F	RTL8153 Gigabit Ethernet [ThinkPad OneLink Pro Dock]	r8152
+ethernet	17EF	3054	Lenovo device (r8152 family)	r8152
+ethernet	17EF	3062	ThinkPad Dock Ethernet [Realtek RTL8153B]	r8152
+ethernet	17EF	3069	ThinkPad TBT3 LAN	r8152
+ethernet	17EF	3082	Lenovo device (r8152 family)	r8152
+ethernet	17EF	3098	Lenovo device (r8152 family)	r8152
+ethernet	17EF	7203	Ethernet adapter [U2L 100P-Y1]	asix
+ethernet	17EF	7205	Thinkpad LAN	r8152
+ethernet	17EF	720C	Lenovo device (r8152 family)	r8152
+ethernet	17EF	7214	Lenovo device (r8152 family)	r8152
+ethernet	17EF	721E	Lenovo device (r8152 family)	r8152
+ethernet	17EF	A359	Lenovo device (r8152 family)	r8152
+ethernet	17EF	A387	Lenovo device (r8152 family)	r8152
+serial	17F4	AAAA	Jazz Blood Glucose Meter	cp210x
+wifi	182D	096B	Sitecom WL-107	p54usb
+serial	1843	0200	Vaisala USB Instrument Cable	cp210x
+ethernet	184F	0051	Microchip's EVB-LAN8670-USB 10BASE-T1S Ethernet Device	smsc95xx
+sdr	185B	0620	Compro VideoMate U620F	rtl28xxu
+sdr	185B	0650	Compro VideoMate U650F	rtl28xxu
+sdr	185B	0680	Compro Videomate U680F (E4000)	https://github.com/osmocom/rtl-sdr/blob/master/rtl-sdr.rules
+wifi	18C5	0002	CG-WLUSB2GO	rt73usb
+wifi	18C5	0008	CG-WLUSB2GNR Corega Wireless USB Adapter	rt2800usb
+wifi	18C5	0012	CG-WLUSB10 Corega Wireless USB Adapter	rt2800usb
+phone	18D1	2D00	Android Open Accessory (AOA) accessory	https://github.com/M0Rf30/android-udev-rules/blob/main/51-android.rules
+phone	18D1	2D01	AOA accessory+ADB	usb.ids
+phone	18D1	2D02	AOA audio	https://github.com/M0Rf30/android-udev-rules/blob/main/51-android.rules
+phone	18D1	2D03	AOA audio+ADB	usb.ids
+phone	18D1	2D04	AOA accessory+audio	https://github.com/M0Rf30/android-udev-rules/blob/main/51-android.rules
+phone	18D1	2D05	AOA accessory+audio+ADB	usb.ids
+phone	18D1	4E20	Nexus S fastboot	usb.ids
+phone	18D1	4E30	Galaxy Nexus fastboot	usb.ids
+phone	18D1	4E40	Nexus 7 fastboot	usb.ids
+phone	18D1	4EE0	Google Nexus/Pixel fastboot	usb.ids
+phone	18D1	4EE1	Pixel MTP	usb.ids
+phone	18D1	4EE2	Pixel MTP+ADB	usb.ids
+phone	18D1	4EE3	Pixel RNDIS tether	https://github.com/M0Rf30/android-udev-rules/blob/main/51-android.rules
+phone	18D1	4EE4	Pixel RNDIS+ADB	usb.ids
+phone	18D1	4EE5	Pixel PTP	https://github.com/M0Rf30/android-udev-rules/blob/main/51-android.rules
+phone	18D1	4EE6	Pixel PTP+ADB	usb.ids
+phone	18D1	4EE7	Pixel charging+ADB	usb.ids
+phone	18D1	4EEB	Pixel CDC-NCM tether	https://github.com/M0Rf30/android-udev-rules/blob/main/51-android.rules
+phone	18D1	4EEC	Pixel CDC-NCM+ADB	https://github.com/M0Rf30/android-udev-rules/blob/main/51-android.rules
+phone	18D1	D001	Nexus 4 fastboot	usb.ids
+phone	18D1	D00D	Generic Android fastboot (Xiaomi/LG etc. reuse Google VID)	usb.ids
+wifi	18E8	6196	RT2573	rt73usb
+wifi	18E8	6229	RT2573	rt73usb
+wifi	18E8	6232	Wireless 802.11g 54Mbps Network Adapter [RTL8187]	rtl8187[RTL8187]
+wifi	18E8	6238	Qcom device (rt73usb family)	rt73usb
+wifi	18E8	6259	Qcom device (rt2800usb family)	rt2800usb
+serial	18EF	E00F	ELV USB-I2C-Interface	cp210x
+serial	18EF	E025	ELV Marble Sound Board 1	cp210x
+serial	18EF	E030	ELV ALC 8xxx Battery Charger	cp210x
+serial	18EF	E032	ELV TFD500 Data Logger	cp210x
+serial	1901	0015	Nemo Tracker	ftdi
+serial	1901	0190	GE B850 CP2105 Recorder interface	cp210x
+serial	1901	0193	GE B650 CP2104 PMC interface	cp210x
+serial	1901	0194	GE Healthcare Remote Alarm Box	cp210x
+serial	1901	0195	GE B850/B650/B450 CP2104 DP UART interface	cp210x
+serial	1901	0196	GE B850 CP2105 DP UART interface	cp210x
+serial	1901	0197	GE CS1000 M.2 Key E serial interface	cp210x
+serial	1901	0198	GE CS1000 Display serial interface	cp210x
+wifi	1915	2234	Linksys WUSB54G v1 OEM 802.11g Adapter [Intersil ISL3886]	p54usb
+wifi	1915	2235	Linksys WUSB54GP v1 OEM 802.11g Adapter [Intersil ISL3886]	p54usb
+sdr	1915	7777	Bitcraze Crazyradio (PA) nRF24 dongle (MouseJack-capable)	usb.ids
+serial	199B	BA30	LORD WSDA-200-USB	cp210x
+serial	19CF	3000	Parrot NMEA GPS Flight Recorder	cp210x
+phone	19D2	0016	ZTE diag	https://github.com/bkerler/edl/blob/master/edlclient/Config/usb_ids.py
+phone	19D2	0076	ZTE download mode	https://github.com/bkerler/edl/blob/master/edlclient/Config/usb_ids.py
+bluetooth	19FF	0239	Bluetooth 4.0 Adapter [Broadcom, 1.12, BCM20702A0]	btusb
+serial	1A28	6010	NOVITUS_BONO_E_PID	ftdi
+wifi	1A32	0304	802.11n Wireless LAN Card	rt2800usb
+serial	1A72	1000	PI_C866_PID	ftdi
+serial	1A72	1001	PI_C663_PID	ftdi
+serial	1A72	1002	PI_C725_PID	ftdi
+serial	1A72	1005	PI_E517_PID	ftdi
+serial	1A72	1007	PI_C863_PID	ftdi
+serial	1A72	1008	E-861 PiezoWalk NEXACT Controller	ftdi
+serial	1A72	1009	PI_C867_PID	ftdi
+serial	1A72	100D	PI_E609_PID	ftdi
+serial	1A72	100E	PI_E709_PID	ftdi
+serial	1A72	100F	PI_100F_PID	ftdi
+serial	1A72	1011	PI_1011_PID	ftdi
+serial	1A72	1012	PI_1012_PID	ftdi
+serial	1A72	1013	PI_1013_PID	ftdi
+serial	1A72	1014	PI_1014_PID	ftdi
+serial	1A72	1015	PI_1015_PID	ftdi
+serial	1A72	1016	PI_1016_PID	ftdi
+serial	1A79	6001	BAYER_CONTOUR_CABLE_PID	ftdi
+serial	1A86	5523	CH341 in serial mode, usb to serial port converter	ch341
+debug	1A86	55DD	WCH CH347T chip in mode 3	https://github.com/openocd-org/openocd/blob/master/contrib/60-openocd.rules
+debug	1A86	55DE	WCH CH347F chip	https://github.com/openocd-org/openocd/blob/master/contrib/60-openocd.rules
+serial	1A86	7522	CH340 serial converter	ch341
+serial	1A86	7523	CH340 serial converter	ch341
+serial	1ADB	0001	C662 Serial Cable	cp210x
+serial	1B1C	1C00	Controller for Corsair Link	cp210x
+serial	1B1C	1C02	AX1500i Power Supply	cp210x
+serial	1B1F	C006	FTDI_ELV_WS300_PID	ftdi
+serial	1B3D	0100	MTXORB_FTDI_RANGE_0100_PID	ftdi
+serial	1B3D	0101	MTXORB_FTDI_RANGE_0101_PID	ftdi
+serial	1B3D	0102	MTXORB_FTDI_RANGE_0102_PID	ftdi
+serial	1B3D	0103	MTXORB_FTDI_RANGE_0103_PID	ftdi
+serial	1B3D	0104	MTXORB_FTDI_RANGE_0104_PID	ftdi
+serial	1B3D	0105	MTXORB_FTDI_RANGE_0105_PID	ftdi
+serial	1B3D	0106	MTXORB_FTDI_RANGE_0106_PID	ftdi
+serial	1B3D	0107	MTXORB_FTDI_RANGE_0107_PID	ftdi
+serial	1B3D	0108	MTXORB_FTDI_RANGE_0108_PID	ftdi
+serial	1B3D	0109	MTXORB_FTDI_RANGE_0109_PID	ftdi
+serial	1B3D	010A	MTXORB_FTDI_RANGE_010A_PID	ftdi
+serial	1B3D	010B	MTXORB_FTDI_RANGE_010B_PID	ftdi
+serial	1B3D	010C	MTXORB_FTDI_RANGE_010C_PID	ftdi
+serial	1B3D	010D	MTXORB_FTDI_RANGE_010D_PID	ftdi
+serial	1B3D	010E	MTXORB_FTDI_RANGE_010E_PID	ftdi
+serial	1B3D	010F	MTXORB_FTDI_RANGE_010F_PID	ftdi
+serial	1B3D	0110	MTXORB_FTDI_RANGE_0110_PID	ftdi
+serial	1B3D	0111	MTXORB_FTDI_RANGE_0111_PID	ftdi
+serial	1B3D	0112	MTXORB_FTDI_RANGE_0112_PID	ftdi
+serial	1B3D	0113	MTXORB_FTDI_RANGE_0113_PID	ftdi
+serial	1B3D	0114	MTXORB_FTDI_RANGE_0114_PID	ftdi
+serial	1B3D	0115	MTXORB_FTDI_RANGE_0115_PID	ftdi
+serial	1B3D	0116	MTXORB_FTDI_RANGE_0116_PID	ftdi
+serial	1B3D	0117	MTXORB_FTDI_RANGE_0117_PID	ftdi
+serial	1B3D	0118	MTXORB_FTDI_RANGE_0118_PID	ftdi
+serial	1B3D	0119	MTXORB_FTDI_RANGE_0119_PID	ftdi
+serial	1B3D	011A	MTXORB_FTDI_RANGE_011A_PID	ftdi
+serial	1B3D	011B	MTXORB_FTDI_RANGE_011B_PID	ftdi
+serial	1B3D	011C	MTXORB_FTDI_RANGE_011C_PID	ftdi
+serial	1B3D	011D	MTXORB_FTDI_RANGE_011D_PID	ftdi
+serial	1B3D	011E	MTXORB_FTDI_RANGE_011E_PID	ftdi
+serial	1B3D	011F	MTXORB_FTDI_RANGE_011F_PID	ftdi
+serial	1B3D	0120	MTXORB_FTDI_RANGE_0120_PID	ftdi
+serial	1B3D	0121	MTXORB_FTDI_RANGE_0121_PID	ftdi
+serial	1B3D	0122	MTXORB_FTDI_RANGE_0122_PID	ftdi
+serial	1B3D	0123	MTXORB_FTDI_RANGE_0123_PID	ftdi
+serial	1B3D	0124	MTXORB_FTDI_RANGE_0124_PID	ftdi
+serial	1B3D	0125	MTXORB_FTDI_RANGE_0125_PID	ftdi
+serial	1B3D	0126	MTXORB_FTDI_RANGE_0126_PID	ftdi
+serial	1B3D	0127	MTXORB_FTDI_RANGE_0127_PID	ftdi
+serial	1B3D	0128	MTXORB_FTDI_RANGE_0128_PID	ftdi
+serial	1B3D	0129	MTXORB_FTDI_RANGE_0129_PID	ftdi
+serial	1B3D	012A	MTXORB_FTDI_RANGE_012A_PID	ftdi
+serial	1B3D	012B	MTXORB_FTDI_RANGE_012B_PID	ftdi
+serial	1B3D	012C	MTXORB_FTDI_RANGE_012C_PID	ftdi
+serial	1B3D	012D	MTXORB_FTDI_RANGE_012D_PID	ftdi
+serial	1B3D	012E	MTXORB_FTDI_RANGE_012E_PID	ftdi
+serial	1B3D	012F	MTXORB_FTDI_RANGE_012F_PID	ftdi
+serial	1B3D	0130	MTXORB_FTDI_RANGE_0130_PID	ftdi
+serial	1B3D	0131	MTXORB_FTDI_RANGE_0131_PID	ftdi
+serial	1B3D	0132	MTXORB_FTDI_RANGE_0132_PID	ftdi
+serial	1B3D	0133	MTXORB_FTDI_RANGE_0133_PID	ftdi
+serial	1B3D	0134	MTXORB_FTDI_RANGE_0134_PID	ftdi
+serial	1B3D	0135	MTXORB_FTDI_RANGE_0135_PID	ftdi
+serial	1B3D	0136	MTXORB_FTDI_RANGE_0136_PID	ftdi
+serial	1B3D	0137	MTXORB_FTDI_RANGE_0137_PID	ftdi
+serial	1B3D	0138	MTXORB_FTDI_RANGE_0138_PID	ftdi
+serial	1B3D	0139	MTXORB_FTDI_RANGE_0139_PID	ftdi
+serial	1B3D	013A	MTXORB_FTDI_RANGE_013A_PID	ftdi
+serial	1B3D	013B	MTXORB_FTDI_RANGE_013B_PID	ftdi
+serial	1B3D	013C	MTXORB_FTDI_RANGE_013C_PID	ftdi
+serial	1B3D	013D	MTXORB_FTDI_RANGE_013D_PID	ftdi
+serial	1B3D	013E	MTXORB_FTDI_RANGE_013E_PID	ftdi
+serial	1B3D	013F	MTXORB_FTDI_RANGE_013F_PID	ftdi
+serial	1B3D	0140	MTXORB_FTDI_RANGE_0140_PID	ftdi
+serial	1B3D	0141	MTXORB_FTDI_RANGE_0141_PID	ftdi
+serial	1B3D	0142	MTXORB_FTDI_RANGE_0142_PID	ftdi
+serial	1B3D	0143	MTXORB_FTDI_RANGE_0143_PID	ftdi
+serial	1B3D	0144	MTXORB_FTDI_RANGE_0144_PID	ftdi
+serial	1B3D	0145	MTXORB_FTDI_RANGE_0145_PID	ftdi
+serial	1B3D	0146	MTXORB_FTDI_RANGE_0146_PID	ftdi
+serial	1B3D	0147	MTXORB_FTDI_RANGE_0147_PID	ftdi
+serial	1B3D	0148	MTXORB_FTDI_RANGE_0148_PID	ftdi
+serial	1B3D	0149	MTXORB_FTDI_RANGE_0149_PID	ftdi
+serial	1B3D	014A	MTXORB_FTDI_RANGE_014A_PID	ftdi
+serial	1B3D	014B	MTXORB_FTDI_RANGE_014B_PID	ftdi
+serial	1B3D	014C	MTXORB_FTDI_RANGE_014C_PID	ftdi
+serial	1B3D	014D	MTXORB_FTDI_RANGE_014D_PID	ftdi
+serial	1B3D	014E	MTXORB_FTDI_RANGE_014E_PID	ftdi
+serial	1B3D	014F	MTXORB_FTDI_RANGE_014F_PID	ftdi
+serial	1B3D	0150	MTXORB_FTDI_RANGE_0150_PID	ftdi
+serial	1B3D	0151	MTXORB_FTDI_RANGE_0151_PID	ftdi
+serial	1B3D	0152	MTXORB_FTDI_RANGE_0152_PID	ftdi
+serial	1B3D	0153	MTXORB_FTDI_RANGE_0153_PID	ftdi
+serial	1B3D	0154	MTXORB_FTDI_RANGE_0154_PID	ftdi
+serial	1B3D	0155	MTXORB_FTDI_RANGE_0155_PID	ftdi
+serial	1B3D	0156	MTXORB_FTDI_RANGE_0156_PID	ftdi
+serial	1B3D	0157	MTXORB_FTDI_RANGE_0157_PID	ftdi
+serial	1B3D	0158	MTXORB_FTDI_RANGE_0158_PID	ftdi
+serial	1B3D	0159	MTXORB_FTDI_RANGE_0159_PID	ftdi
+serial	1B3D	015A	MTXORB_FTDI_RANGE_015A_PID	ftdi
+serial	1B3D	015B	MTXORB_FTDI_RANGE_015B_PID	ftdi
+serial	1B3D	015C	MTXORB_FTDI_RANGE_015C_PID	ftdi
+serial	1B3D	015D	MTXORB_FTDI_RANGE_015D_PID	ftdi
+serial	1B3D	015E	MTXORB_FTDI_RANGE_015E_PID	ftdi
+serial	1B3D	015F	MTXORB_FTDI_RANGE_015F_PID	ftdi
+serial	1B3D	0160	MTXORB_FTDI_RANGE_0160_PID	ftdi
+serial	1B3D	0161	MTXORB_FTDI_RANGE_0161_PID	ftdi
+serial	1B3D	0162	MTXORB_FTDI_RANGE_0162_PID	ftdi
+serial	1B3D	0163	MTXORB_FTDI_RANGE_0163_PID	ftdi
+serial	1B3D	0164	MTXORB_FTDI_RANGE_0164_PID	ftdi
+serial	1B3D	0165	MTXORB_FTDI_RANGE_0165_PID	ftdi
+serial	1B3D	0166	MTXORB_FTDI_RANGE_0166_PID	ftdi
+serial	1B3D	0167	MTXORB_FTDI_RANGE_0167_PID	ftdi
+serial	1B3D	0168	MTXORB_FTDI_RANGE_0168_PID	ftdi
+serial	1B3D	0169	MTXORB_FTDI_RANGE_0169_PID	ftdi
+serial	1B3D	016A	MTXORB_FTDI_RANGE_016A_PID	ftdi
+serial	1B3D	016B	MTXORB_FTDI_RANGE_016B_PID	ftdi
+serial	1B3D	016C	MTXORB_FTDI_RANGE_016C_PID	ftdi
+serial	1B3D	016D	MTXORB_FTDI_RANGE_016D_PID	ftdi
+serial	1B3D	016E	MTXORB_FTDI_RANGE_016E_PID	ftdi
+serial	1B3D	016F	MTXORB_FTDI_RANGE_016F_PID	ftdi
+serial	1B3D	0170	MTXORB_FTDI_RANGE_0170_PID	ftdi
+serial	1B3D	0171	MTXORB_FTDI_RANGE_0171_PID	ftdi
+serial	1B3D	0172	MTXORB_FTDI_RANGE_0172_PID	ftdi
+serial	1B3D	0173	MTXORB_FTDI_RANGE_0173_PID	ftdi
+serial	1B3D	0174	MTXORB_FTDI_RANGE_0174_PID	ftdi
+serial	1B3D	0175	MTXORB_FTDI_RANGE_0175_PID	ftdi
+serial	1B3D	0176	MTXORB_FTDI_RANGE_0176_PID	ftdi
+serial	1B3D	0177	MTXORB_FTDI_RANGE_0177_PID	ftdi
+serial	1B3D	0178	MTXORB_FTDI_RANGE_0178_PID	ftdi
+serial	1B3D	0179	MTXORB_FTDI_RANGE_0179_PID	ftdi
+serial	1B3D	017A	MTXORB_FTDI_RANGE_017A_PID	ftdi
+serial	1B3D	017B	MTXORB_FTDI_RANGE_017B_PID	ftdi
+serial	1B3D	017C	MTXORB_FTDI_RANGE_017C_PID	ftdi
+serial	1B3D	017D	MTXORB_FTDI_RANGE_017D_PID	ftdi
+serial	1B3D	017E	MTXORB_FTDI_RANGE_017E_PID	ftdi
+serial	1B3D	017F	MTXORB_FTDI_RANGE_017F_PID	ftdi
+serial	1B3D	0180	MTXORB_FTDI_RANGE_0180_PID	ftdi
+serial	1B3D	0181	MTXORB_FTDI_RANGE_0181_PID	ftdi
+serial	1B3D	0182	MTXORB_FTDI_RANGE_0182_PID	ftdi
+serial	1B3D	0183	MTXORB_FTDI_RANGE_0183_PID	ftdi
+serial	1B3D	0184	MTXORB_FTDI_RANGE_0184_PID	ftdi
+serial	1B3D	0185	MTXORB_FTDI_RANGE_0185_PID	ftdi
+serial	1B3D	0186	MTXORB_FTDI_RANGE_0186_PID	ftdi
+serial	1B3D	0187	MTXORB_FTDI_RANGE_0187_PID	ftdi
+serial	1B3D	0188	MTXORB_FTDI_RANGE_0188_PID	ftdi
+serial	1B3D	0189	MTXORB_FTDI_RANGE_0189_PID	ftdi
+serial	1B3D	018A	MTXORB_FTDI_RANGE_018A_PID	ftdi
+serial	1B3D	018B	MTXORB_FTDI_RANGE_018B_PID	ftdi
+serial	1B3D	018C	MTXORB_FTDI_RANGE_018C_PID	ftdi
+serial	1B3D	018D	MTXORB_FTDI_RANGE_018D_PID	ftdi
+serial	1B3D	018E	MTXORB_FTDI_RANGE_018E_PID	ftdi
+serial	1B3D	018F	MTXORB_FTDI_RANGE_018F_PID	ftdi
+serial	1B3D	0190	MTXORB_FTDI_RANGE_0190_PID	ftdi
+serial	1B3D	0191	MTXORB_FTDI_RANGE_0191_PID	ftdi
+serial	1B3D	0192	MTXORB_FTDI_RANGE_0192_PID	ftdi
+serial	1B3D	0193	MTXORB_FTDI_RANGE_0193_PID	ftdi
+serial	1B3D	0194	MTXORB_FTDI_RANGE_0194_PID	ftdi
+serial	1B3D	0195	MTXORB_FTDI_RANGE_0195_PID	ftdi
+serial	1B3D	0196	MTXORB_FTDI_RANGE_0196_PID	ftdi
+serial	1B3D	0197	MTXORB_FTDI_RANGE_0197_PID	ftdi
+serial	1B3D	0198	MTXORB_FTDI_RANGE_0198_PID	ftdi
+serial	1B3D	0199	MTXORB_FTDI_RANGE_0199_PID	ftdi
+serial	1B3D	019A	MTXORB_FTDI_RANGE_019A_PID	ftdi
+serial	1B3D	019B	MTXORB_FTDI_RANGE_019B_PID	ftdi
+serial	1B3D	019C	MTXORB_FTDI_RANGE_019C_PID	ftdi
+serial	1B3D	019D	MTXORB_FTDI_RANGE_019D_PID	ftdi
+serial	1B3D	019E	MTXORB_FTDI_RANGE_019E_PID	ftdi
+serial	1B3D	019F	MTXORB_FTDI_RANGE_019F_PID	ftdi
+serial	1B3D	01A0	MTXORB_FTDI_RANGE_01A0_PID	ftdi
+serial	1B3D	01A1	MTXORB_FTDI_RANGE_01A1_PID	ftdi
+serial	1B3D	01A2	MTXORB_FTDI_RANGE_01A2_PID	ftdi
+serial	1B3D	01A3	MTXORB_FTDI_RANGE_01A3_PID	ftdi
+serial	1B3D	01A4	MTXORB_FTDI_RANGE_01A4_PID	ftdi
+serial	1B3D	01A5	MTXORB_FTDI_RANGE_01A5_PID	ftdi
+serial	1B3D	01A6	MTXORB_FTDI_RANGE_01A6_PID	ftdi
+serial	1B3D	01A7	MTXORB_FTDI_RANGE_01A7_PID	ftdi
+serial	1B3D	01A8	MTXORB_FTDI_RANGE_01A8_PID	ftdi
+serial	1B3D	01A9	MTXORB_FTDI_RANGE_01A9_PID	ftdi
+serial	1B3D	01AA	MTXORB_FTDI_RANGE_01AA_PID	ftdi
+serial	1B3D	01AB	MTXORB_FTDI_RANGE_01AB_PID	ftdi
+serial	1B3D	01AC	MTXORB_FTDI_RANGE_01AC_PID	ftdi
+serial	1B3D	01AD	MTXORB_FTDI_RANGE_01AD_PID	ftdi
+serial	1B3D	01AE	MTXORB_FTDI_RANGE_01AE_PID	ftdi
+serial	1B3D	01AF	MTXORB_FTDI_RANGE_01AF_PID	ftdi
+serial	1B3D	01B0	MTXORB_FTDI_RANGE_01B0_PID	ftdi
+serial	1B3D	01B1	MTXORB_FTDI_RANGE_01B1_PID	ftdi
+serial	1B3D	01B2	MTXORB_FTDI_RANGE_01B2_PID	ftdi
+serial	1B3D	01B3	MTXORB_FTDI_RANGE_01B3_PID	ftdi
+serial	1B3D	01B4	MTXORB_FTDI_RANGE_01B4_PID	ftdi
+serial	1B3D	01B5	MTXORB_FTDI_RANGE_01B5_PID	ftdi
+serial	1B3D	01B6	MTXORB_FTDI_RANGE_01B6_PID	ftdi
+serial	1B3D	01B7	MTXORB_FTDI_RANGE_01B7_PID	ftdi
+serial	1B3D	01B8	MTXORB_FTDI_RANGE_01B8_PID	ftdi
+serial	1B3D	01B9	MTXORB_FTDI_RANGE_01B9_PID	ftdi
+serial	1B3D	01BA	MTXORB_FTDI_RANGE_01BA_PID	ftdi
+serial	1B3D	01BB	MTXORB_FTDI_RANGE_01BB_PID	ftdi
+serial	1B3D	01BC	MTXORB_FTDI_RANGE_01BC_PID	ftdi
+serial	1B3D	01BD	MTXORB_FTDI_RANGE_01BD_PID	ftdi
+serial	1B3D	01BE	MTXORB_FTDI_RANGE_01BE_PID	ftdi
+serial	1B3D	01BF	MTXORB_FTDI_RANGE_01BF_PID	ftdi
+serial	1B3D	01C0	MTXORB_FTDI_RANGE_01C0_PID	ftdi
+serial	1B3D	01C1	MTXORB_FTDI_RANGE_01C1_PID	ftdi
+serial	1B3D	01C2	MTXORB_FTDI_RANGE_01C2_PID	ftdi
+serial	1B3D	01C3	MTXORB_FTDI_RANGE_01C3_PID	ftdi
+serial	1B3D	01C4	MTXORB_FTDI_RANGE_01C4_PID	ftdi
+serial	1B3D	01C5	MTXORB_FTDI_RANGE_01C5_PID	ftdi
+serial	1B3D	01C6	MTXORB_FTDI_RANGE_01C6_PID	ftdi
+serial	1B3D	01C7	MTXORB_FTDI_RANGE_01C7_PID	ftdi
+serial	1B3D	01C8	MTXORB_FTDI_RANGE_01C8_PID	ftdi
+serial	1B3D	01C9	MTXORB_FTDI_RANGE_01C9_PID	ftdi
+serial	1B3D	01CA	MTXORB_FTDI_RANGE_01CA_PID	ftdi
+serial	1B3D	01CB	MTXORB_FTDI_RANGE_01CB_PID	ftdi
+serial	1B3D	01CC	MTXORB_FTDI_RANGE_01CC_PID	ftdi
+serial	1B3D	01CD	MTXORB_FTDI_RANGE_01CD_PID	ftdi
+serial	1B3D	01CE	MTXORB_FTDI_RANGE_01CE_PID	ftdi
+serial	1B3D	01CF	MTXORB_FTDI_RANGE_01CF_PID	ftdi
+serial	1B3D	01D0	MTXORB_FTDI_RANGE_01D0_PID	ftdi
+serial	1B3D	01D1	MTXORB_FTDI_RANGE_01D1_PID	ftdi
+serial	1B3D	01D2	MTXORB_FTDI_RANGE_01D2_PID	ftdi
+serial	1B3D	01D3	MTXORB_FTDI_RANGE_01D3_PID	ftdi
+serial	1B3D	01D4	MTXORB_FTDI_RANGE_01D4_PID	ftdi
+serial	1B3D	01D5	MTXORB_FTDI_RANGE_01D5_PID	ftdi
+serial	1B3D	01D6	MTXORB_FTDI_RANGE_01D6_PID	ftdi
+serial	1B3D	01D7	MTXORB_FTDI_RANGE_01D7_PID	ftdi
+serial	1B3D	01D8	MTXORB_FTDI_RANGE_01D8_PID	ftdi
+serial	1B3D	01D9	MTXORB_FTDI_RANGE_01D9_PID	ftdi
+serial	1B3D	01DA	MTXORB_FTDI_RANGE_01DA_PID	ftdi
+serial	1B3D	01DB	MTXORB_FTDI_RANGE_01DB_PID	ftdi
+serial	1B3D	01DC	MTXORB_FTDI_RANGE_01DC_PID	ftdi
+serial	1B3D	01DD	MTXORB_FTDI_RANGE_01DD_PID	ftdi
+serial	1B3D	01DE	MTXORB_FTDI_RANGE_01DE_PID	ftdi
+serial	1B3D	01DF	MTXORB_FTDI_RANGE_01DF_PID	ftdi
+serial	1B3D	01E0	MTXORB_FTDI_RANGE_01E0_PID	ftdi
+serial	1B3D	01E1	MTXORB_FTDI_RANGE_01E1_PID	ftdi
+serial	1B3D	01E2	MTXORB_FTDI_RANGE_01E2_PID	ftdi
+serial	1B3D	01E3	MTXORB_FTDI_RANGE_01E3_PID	ftdi
+serial	1B3D	01E4	MTXORB_FTDI_RANGE_01E4_PID	ftdi
+serial	1B3D	01E5	MTXORB_FTDI_RANGE_01E5_PID	ftdi
+serial	1B3D	01E6	MTXORB_FTDI_RANGE_01E6_PID	ftdi
+serial	1B3D	01E7	MTXORB_FTDI_RANGE_01E7_PID	ftdi
+serial	1B3D	01E8	MTXORB_FTDI_RANGE_01E8_PID	ftdi
+serial	1B3D	01E9	MTXORB_FTDI_RANGE_01E9_PID	ftdi
+serial	1B3D	01EA	MTXORB_FTDI_RANGE_01EA_PID	ftdi
+serial	1B3D	01EB	MTXORB_FTDI_RANGE_01EB_PID	ftdi
+serial	1B3D	01EC	MTXORB_FTDI_RANGE_01EC_PID	ftdi
+serial	1B3D	01ED	MTXORB_FTDI_RANGE_01ED_PID	ftdi
+serial	1B3D	01EE	MTXORB_FTDI_RANGE_01EE_PID	ftdi
+serial	1B3D	01EF	MTXORB_FTDI_RANGE_01EF_PID	ftdi
+serial	1B3D	01F0	MTXORB_FTDI_RANGE_01F0_PID	ftdi
+serial	1B3D	01F1	MTXORB_FTDI_RANGE_01F1_PID	ftdi
+serial	1B3D	01F2	MTXORB_FTDI_RANGE_01F2_PID	ftdi
+serial	1B3D	01F3	MTXORB_FTDI_RANGE_01F3_PID	ftdi
+serial	1B3D	01F4	MTXORB_FTDI_RANGE_01F4_PID	ftdi
+serial	1B3D	01F5	MTXORB_FTDI_RANGE_01F5_PID	ftdi
+serial	1B3D	01F6	MTXORB_FTDI_RANGE_01F6_PID	ftdi
+serial	1B3D	01F7	MTXORB_FTDI_RANGE_01F7_PID	ftdi
+serial	1B3D	01F8	MTXORB_FTDI_RANGE_01F8_PID	ftdi
+serial	1B3D	01F9	MTXORB_FTDI_RANGE_01F9_PID	ftdi
+serial	1B3D	01FA	MTXORB_FTDI_RANGE_01FA_PID	ftdi
+serial	1B3D	01FB	MTXORB_FTDI_RANGE_01FB_PID	ftdi
+serial	1B3D	01FC	MTXORB_FTDI_RANGE_01FC_PID	ftdi
+serial	1B3D	01FD	MTXORB_FTDI_RANGE_01FD_PID	ftdi
+serial	1B3D	01FE	MTXORB_FTDI_RANGE_01FE_PID	ftdi
+serial	1B3D	01FF	MTXORB_FTDI_RANGE_01FF_PID	ftdi
+serial	1B3D	4701	MTXORB_FTDI_RANGE_4701_PID	ftdi
+serial	1B3D	9300	MTXORB_FTDI_RANGE_9300_PID	ftdi
+serial	1B3D	9301	MTXORB_FTDI_RANGE_9301_PID	ftdi
+serial	1B3D	9302	MTXORB_FTDI_RANGE_9302_PID	ftdi
+serial	1B3D	9303	MTXORB_FTDI_RANGE_9303_PID	ftdi
+serial	1B3D	9304	MTXORB_FTDI_RANGE_9304_PID	ftdi
+serial	1B3D	9305	MTXORB_FTDI_RANGE_9305_PID	ftdi
+serial	1B3D	9306	MTXORB_FTDI_RANGE_9306_PID	ftdi
+serial	1B3D	9307	MTXORB_FTDI_RANGE_9307_PID	ftdi
+serial	1B3D	9308	MTXORB_FTDI_RANGE_9308_PID	ftdi
+serial	1B3D	9309	MTXORB_FTDI_RANGE_9309_PID	ftdi
+serial	1B3D	930A	MTXORB_FTDI_RANGE_930A_PID	ftdi
+serial	1B3D	930B	MTXORB_FTDI_RANGE_930B_PID	ftdi
+serial	1B3D	930C	MTXORB_FTDI_RANGE_930C_PID	ftdi
+serial	1B3D	930D	MTXORB_FTDI_RANGE_930D_PID	ftdi
+serial	1B3D	930E	MTXORB_FTDI_RANGE_930E_PID	ftdi
+serial	1B3D	930F	MTXORB_FTDI_RANGE_930F_PID	ftdi
+serial	1B3D	9310	MTXORB_FTDI_RANGE_9310_PID	ftdi
+serial	1B3D	9311	MTXORB_FTDI_RANGE_9311_PID	ftdi
+serial	1B3D	9312	MTXORB_FTDI_RANGE_9312_PID	ftdi
+serial	1B3D	9313	MTXORB_FTDI_RANGE_9313_PID	ftdi
+serial	1B3D	9314	MTXORB_FTDI_RANGE_9314_PID	ftdi
+serial	1B3D	9315	MTXORB_FTDI_RANGE_9315_PID	ftdi
+serial	1B3D	9316	MTXORB_FTDI_RANGE_9316_PID	ftdi
+serial	1B3D	9317	MTXORB_FTDI_RANGE_9317_PID	ftdi
+serial	1B3D	9318	MTXORB_FTDI_RANGE_9318_PID	ftdi
+serial	1B3D	9319	MTXORB_FTDI_RANGE_9319_PID	ftdi
+serial	1B3D	931A	MTXORB_FTDI_RANGE_931A_PID	ftdi
+serial	1B3D	931B	MTXORB_FTDI_RANGE_931B_PID	ftdi
+serial	1B3D	931C	MTXORB_FTDI_RANGE_931C_PID	ftdi
+serial	1B3D	931D	MTXORB_FTDI_RANGE_931D_PID	ftdi
+serial	1B3D	931E	MTXORB_FTDI_RANGE_931E_PID	ftdi
+serial	1B3D	931F	MTXORB_FTDI_RANGE_931F_PID	ftdi
+attack	1B4F	9203	SparkFun Pro Micro 3.3V bootloader	https://github.com/sparkfun/Arduino_Boards/blob/main/sparkfun/avr/boards.txt
+attack	1B4F	9204	SparkFun Pro Micro 3.3V/8MHz	https://github.com/sparkfun/Arduino_Boards/blob/main/sparkfun/avr/boards.txt
+attack	1B4F	9205	SparkFun Pro Micro 5V bootloader	https://github.com/sparkfun/Arduino_Boards/blob/main/sparkfun/avr/boards.txt
+attack	1B4F	9206	SparkFun Pro Micro 5V/16MHz (very common BadUSB base) [default]	https://github.com/sparkfun/Arduino_Boards/blob/main/sparkfun/avr/boards.txt
+attack	1B4F	9208	SparkFun LilyPad USB (unmerged patch: "LilyPad Arduino BadUSB")	https://github.com/arduino/ArduinoCore-avr/blob/master/boards.txt
+serial	1B5C	0103	ICP DAS I-756xU devices	ftdi
+serial	1B5C	0104	ICPDAS_I7561U_PID	ftdi
+serial	1B5C	0105	ICPDAS_I7563U_PID	ftdi
+wifi	1B75	3070	Ovislink Corp. device (rt2800usb family)	rt2800usb
+wifi	1B75	3071	Ovislink Corp. device (rt2800usb family)	rt2800usb
+wifi	1B75	3072	AirLive WN-360USB adapter	rt2800usb
+wifi	1B75	7318	Ovislink Corp. device (rt73usb family)	rt73usb
+wifi	1B75	7733	Ovislink Corp. device (rt2800usb family)	rt2800usb
+wifi	1B75	8187	AirLive WL-1600USB 802.11g Adapter [Realtek RTL8187L]	rtl8187[RTL8187]
+wifi	1B75	9170	AirLive X.USB 802.11abgn [Atheros AR9170+AR9104]	carl9170
+wifi	1B75	A200	AirLive WN-200USB wireless 11b/g/n dongle	rt2800usb
+sdr	1B80	D393	DVB-T receiver [RTL2832U]	rtl28xxu
+sdr	1B80	D394	MaxMedia HU394-T	rtl28xxu
+sdr	1B80	D395	Peak DVB-T USB	rtl28xxu
+sdr	1B80	D397	KWorld KW-UB450-T USB DVB-T Pico TV (TUA9001) [usb.ids: DVB-T receiver [RTL2832U]]	https://github.com/osmocom/rtl-sdr/blob/master/rtl-sdr.rules
+sdr	1B80	D398	Zaapa ZT-MINDVBZP (FC0012) [usb.ids: DVB-T receiver [RTL2832U]]	https://github.com/osmocom/rtl-sdr/blob/master/rtl-sdr.rules
+sdr	1B80	D39D	Sveon STV20	rtl28xxu
+sdr	1B80	D3A4	TURBO-X Pure TV Tuner DTT-2000	rtl28xxu
+sdr	1B80	D3A8	ASUS My Cinema-U3100Mini Plus V2	rtl28xxu
+sdr	1B80	D3AF	Sveon STV27	rtl28xxu
+sdr	1B80	D3B0	Sveon STV21	rtl28xxu
+phone	1B8E	C003	Amlogic USB burning mode (S805/S905 and older)	https://github.com/M0Rf30/android-udev-rules/blob/main/51-android.rules
+phone	1B8E	C004	Amlogic USB burning mode (GXL/GXM/G12+)	https://github.com/M0Rf30/android-udev-rules/blob/main/51-android.rules
+serial	1B91	0064	TML_USB_SERIAL_PID	ftdi
+serial	1B93	1013	Phoenix Contact UPS Device	cp210x
+serial	1BA4	0002	EM358 Virtual COM Port	cp210x
+serial	1BC9	6001	ALTI2_N3_PID	ftdi
+serial	1BE3	07A6	WAGO 750-923 USB Service Cable	cp210x
+ethernet	1C04	0015	QNAP System Inc. device (aqc111 family)	aqc111
+serial	1C0C	0102	Plug Computer	ftdi
+serial	1C40	0477	EZPrototypes devices	ftdi
+debug	1CBE	00FD	TI/Luminary Stellaris In-Circuit Debug Interface (ICDI) Board	https://github.com/openocd-org/openocd/blob/master/contrib/60-openocd.rules
+debug	1CBE	00FF	TI Tiva-based ICDI and XDS110 probes in DFU mode [usb.ids: Stellaris ROM DFU Bootloader]	https://github.com/openocd-org/openocd/blob/master/contrib/60-openocd.rules
+debug	1CBE	02A5	TI XDS110 Debug Probe (Launchpads and Standalone)	https://github.com/openocd-org/openocd/blob/master/contrib/60-openocd.rules
+serial	1CD7	0217	Altera USB Blaster 3	ftdi
+serial	1CF1	0001	Sensor Terminal Board	ftdi
+serial	1CF1	0004	Wireless Handheld Terminal	ftdi
+sdr	1D19	1101	DK DVB-T Dongle	rtl28xxu
+sdr	1D19	1102	DK mini DVB-T Dongle	rtl28xxu
+sdr	1D19	1103	Dexatek DK 5217 DVB-T Dongle (FC2580)	https://github.com/osmocom/rtl-sdr/blob/master/rtl-sdr.rules
+sdr	1D19	1104	MSI DigiVox Micro HD	rtl28xxu
+ethernet	1D2A	0801	LyconSys FiberGecko 100	asix
+wifi	1D4D	0002	Ralink RT2770/2720 802.11b/g/n Wireless LAN Mini-USB Device	rt2800usb
+wifi	1D4D	000C	Ralink RT3070 802.11b/g/n Wireless Lan USB Device	rt2800usb
+wifi	1D4D	000E	Ralink RT3070 802.11b/g/n Wireless Lan USB Device	rt2800usb
+wifi	1D4D	0010	PEGATRON CORPORATION device (rt2800usb family)	rt2800usb
+wifi	1D4D	0011	PEGATRON CORPORATION device (rt2800usb family)	rt2800usb
+sdr	1D50	6000	Ubertooth Zero	usb.ids
+sdr	1D50	6001	Ubertooth Zero (DFU)	usb.ids
+sdr	1D50	6002	Ubertooth One (Bluetooth sniffer)	usb.ids
+sdr	1D50	6003	Ubertooth One (DFU)	usb.ids
+debug	1D50	6017	and run sudo udevadm control -R [usb.ids: Black Magic Debug Probe (DFU)]	https://github.com/blackmagic-debug/blackmagic/blob/main/driver/99-blackmagic-plugdev.rules
+debug	1D50	6018	and run sudo udevadm control -R [usb.ids: Black Magic Debug Probe (Application)]	https://github.com/blackmagic-debug/blackmagic/blob/main/driver/99-blackmagic-plugdev.rules
+sdr	1D50	6047	modern RfCats [usb.ids: RfCat Chronos Dongle]	https://github.com/atlas0fd00m/rfcat/blob/master/etc/udev/rules.d/20-rfcat.rules
+sdr	1D50	6048	modern RfCats [usb.ids: RfCat Dons Dongle]	https://github.com/atlas0fd00m/rfcat/blob/master/etc/udev/rules.d/20-rfcat.rules
+sdr	1D50	6049	RfCat bootloader subsystem (uses it's own product id) [usb.ids: RfCat Chronos bootloader]	https://github.com/atlas0fd00m/rfcat/blob/master/etc/udev/rules.d/20-rfcat.rules
+sdr	1D50	604A	RfCat bootloader subsystem (uses it's own product id) [usb.ids: RfCat Dons bootloader]	https://github.com/atlas0fd00m/rfcat/blob/master/etc/udev/rules.d/20-rfcat.rules
+sdr	1D50	604B	HackRF Jawbreaker Software-Defined Radio	https://github.com/greatscottgadgets/hackrf/blob/master/host/libhackrf/53-hackrf.rules
+sdr	1D50	605B	modern RfCats [usb.ids: RfCat YARD Stick One]	https://github.com/atlas0fd00m/rfcat/blob/master/etc/udev/rules.d/20-rfcat.rules
+sdr	1D50	605C	RfCat bootloader subsystem (uses it's own product id) [usb.ids: YARD Stick One bootloader]	https://github.com/atlas0fd00m/rfcat/blob/master/etc/udev/rules.d/20-rfcat.rules
+sdr	1D50	6066	Nuand bladeRF	usb.ids
+sdr	1D50	6081	bladeRF (bootloader)	usb.ids
+sdr	1D50	6089	Great Scott Gadgets HackRF One SDR	https://github.com/greatscottgadgets/hackrf/blob/master/host/libhackrf/53-hackrf.rules
+sdr	1D50	60A1	Airspy	https://github.com/airspy/airspyone_host/blob/master/airspy-tools/52-airspy.rules
+sdr	1D50	60E6	GreatFET (GoodFET/Facedancer replacement)	usb.ids
+sdr	1D50	60E7	GreatFET target	usb.ids
+sdr	1D50	6108	Myriad-RF LimeSDR	usb.ids
+sdr	1D50	CC15	rad1o badge for CCC summer camp 2015	https://github.com/greatscottgadgets/hackrf/blob/master/host/libhackrf/53-hackrf.rules
+sdr	1D50	ECC0	RfCat bootloader subsystem (uses it's own product id)	https://github.com/atlas0fd00m/rfcat/blob/master/etc/udev/rules.d/20-rfcat.rules
+sdr	1D50	ECC1	modern RfCats	https://github.com/atlas0fd00m/rfcat/blob/master/etc/udev/rules.d/20-rfcat.rules
+attack	1D6B	0100	Linux Foundation PTP gadget	usb.ids
+attack	1D6B	0101	Linux Foundation Audio gadget	usb.ids
+attack	1D6B	0102	Linux Foundation EEM gadget	https://github.com/torvalds/linux/tree/master/drivers/usb/gadget/legacy
+attack	1D6B	0103	Linux Foundation NCM gadget	usb.ids
+attack	1D6B	0104	Linux Foundation Multifunction Composite gadget (g_multi; also BeagleBone default)	https://github.com/torvalds/linux/tree/master/drivers/usb/gadget/legacy
+attack	1D6B	0105	Linux Foundation FunctionFS gadget	usb.ids
+attack	1D6B	0137	P4wnP1 (legacy) default gadget (serial "deadbeefdeadbeef")	https://github.com/RoganDawes/P4wnP1/blob/master/setup.cfg
+attack	1D6B	1347	P4wnP1 A.L.O.A. default gadget (mfr "MaMe82", product "P4wnP1 by MaMe82", serial "deadbeef1337") [default]	https://github.com/RoganDawes/P4wnP1_aloa/blob/master/service/defaults.go
+serial	1D6F	0010	Seluxit ApS RF Dongle	cp210x
+sdr	1DF7	2500	SDRplay RSP1	usb.ids
+sdr	1DF7	3000	SDRplay RSP1A	usb.ids
+sdr	1DF7	3010	SDRplay RSP2/RSP2pro	usb.ids
+sdr	1DF7	3020	SDRplay RSPduo	usb.ids
+sdr	1DF7	3030	SDRplay RSPdx	usb.ids
+sdr	1DF7	3050	SDRplay RSP1B	usb.ids
+sdr	1DF7	3060	SDRplay RSPdxR2	usb.ids
+serial	1E29	0102	CPX Adapter >=HW10.09 [CP2102]	cp210x
+serial	1E29	0501	CP2102 [CMSP]	cp210x
+serial	1E8E	6001	P8GR	ftdi
+wifi	1EDA	2012	Air2210 54 Mbps Wireless Adapter	rt2800usb
+wifi	1EDA	2210	Air2210 54 Mbps Wireless Adapter	rt2800usb
+wifi	1EDA	2310	Air2310 150 Mbps Wireless Adapter	rt2800usb
+wifi	1EDA	2315	AirTies Wireless Networks device (ath9k_htc family)	ath9k_htc
+phone	1F3A	1010	Allwinner Android fastboot	https://github.com/M0Rf30/android-udev-rules/blob/main/51-android.rules
+phone	1F3A	EFE8	Allwinner FEL (BootROM USB recovery)	https://github.com/linux-sunxi/sunxi-tools/blob/master/fel_lib.h
+sdr	1F4D	A803	Crypto ReDi PC 50 A	rtl28xxu
+sdr	1F4D	B803	Lifeview LV5TDLX DVB-T [RTL2832U]	rtl28xxu
+sdr	1F4D	C803	NotOnlyTV (Lifeview) LV5TDLX DVB-T [RTL2832U]	rtl28xxu
+sdr	1F4D	D286	MyGica TD312 (FC0012)	https://github.com/osmocom/rtl-sdr/blob/master/rtl-sdr.rules
+sdr	1F4D	D803	PROlectrix DV107669	rtl28xxu
+serial	1FB9	0100	Lake Shore Model 121 Current Source	cp210x
+serial	1FB9	0200	Lake Shore Model 218A Temperature Monitor	cp210x
+serial	1FB9	0201	Lake Shore Model 219 Temperature Monitor	cp210x
+serial	1FB9	0202	Lake Shore Model 233 Temperature Transmitter	cp210x
+serial	1FB9	0203	Lake Shore Model 235 Temperature Transmitter	cp210x
+serial	1FB9	0300	Lake Shore Model 335 Temperature Controller	cp210x
+serial	1FB9	0301	Lake Shore Model 336 Temperature Controller	cp210x
+serial	1FB9	0302	Lake Shore Model 350 Temperature Controller	cp210x
+serial	1FB9	0303	Lake Shore Model 371 AC Bridge	cp210x
+serial	1FB9	0400	Lake Shore Model 411 Handheld Gaussmeter	cp210x
+serial	1FB9	0401	Lake Shore Model 425 Gaussmeter	cp210x
+serial	1FB9	0402	Lake Shore Model 455A Gaussmeter	cp210x
+serial	1FB9	0403	Lake Shore Model 475A Gaussmeter	cp210x
+serial	1FB9	0404	Lake Shore Model 465 Three Axis Gaussmeter	cp210x
+serial	1FB9	0600	Lake Shore Model 625A Superconducting MPS	cp210x
+serial	1FB9	0601	Lake Shore Model 642A Magnet Power Supply	cp210x
+serial	1FB9	0602	Lake Shore Model 648 Magnet Power Supply	cp210x
+serial	1FB9	0700	Lake Shore Model 737 VSM Controller	cp210x
+serial	1FB9	0701	Lake Shore Model 776 Hall Matrix	cp210x
+sdr	1FC9	000C	LPC4330FET180 [ARM Cortex M4 + M0] (device firmware upgrade mode)	https://github.com/greatscottgadgets/hackrf/blob/master/host/libhackrf/53-hackrf.rules
+ethernet	2001	1A00	DUB-E100 Fast Ethernet Adapter(rev.A) [ASIX AX88172]	asix
+ethernet	2001	1A02	DUB-E100 Fast Ethernet Adapter(rev.C1) [ASIX AX88772]	asix
+wifi	2001	3307	D-Link Corp. device (rtl8xxxu family)	rtl8xxxu[rtl8192cu],
+wifi	2001	3308	DWA-121 802.11n Wireless N 150 Pico Adapter [Realtek RTL8188CUS]	rtl8xxxu[rtl8192cu],
+wifi	2001	3309	DWA-135 802.11n Wireless N Adapter(rev.A1) [Realtek RTL8192CU]	rtl8xxxu[rtl8192cu],
+wifi	2001	330A	DWA-133 802.11n Wireless N Adapter [Realtek RTL8192CU]	rtl8xxxu[rtl8192cu],
+wifi	2001	330B	D-Link Corp. device (rtl8xxxu family)	rtl8xxxu[rtl8192cu]
+wifi	2001	330C	D-Link Corp. device (rtlwifi family)	rtlwifi
+wifi	2001	330D	DWA-131 802.11n Wireless N Nano Adapter (rev.B1) [Realtek RTL8192CU]	rtl8xxxu[rtl8192cu],
+wifi	2001	330E	D-Link Corp. device (rtw88 family)	rtw88[rtw8812a],
+wifi	2001	330F	DWA-125 Wireless N 150 Adapter(rev.D1) [Realtek RTL8188ETV]	rtl8xxxu[rtl8188eu]
+wifi	2001	3310	DWA-123 Wireless N 150 Adapter (rev.D1)	rtl8xxxu[rtl8188eu]
+wifi	2001	3311	D-Link USB-GO-N150	rtl8xxxu[rtl8188eu]
+wifi	2001	3312	D-Link DWA-131 rev C1	rtl8xxxu[rtl8192eu]
+wifi	2001	3313	D-Link Corp. device (rtw88 family)	rtw88[rtw8812a],
+wifi	2001	3314	DWA-171 AC600 DB Wireless Adapter(rev.A1) [Realtek RTL8811AU]	rtw88[rtw8821a],
+wifi	2001	3315	DWA-182 Wireless AC Dualband Adapter(rev.C) [Realtek RTL8812AU]	rtw88[rtw8812a],
+wifi	2001	3316	D-Link Corp. device (rtw88 family)	rtw88[rtw8812a],
+wifi	2001	3317	DWA-137 Wireless N High-Gain Adapter [Ralink RT5372]	rt2800usb
+wifi	2001	3318	D-Link Corp. device (rtw88 family)	rtw88[rtw8821a],
+wifi	2001	3319	DWA-131 Wireless N Nano Adapter (Rev. E1) [Realtek RTL8192EU]	rtl8xxxu[rtl8192eu]
+wifi	2001	331A	D-Link Corp. device (rtw88 family)	rtw88[rtw8814a],
+wifi	2001	331B	D-Link DWA-121 rev B1	rtl8xxxu[rtl8188eu]
+wifi	2001	331C	Dlink - DWA-182 - D1	rtw88[rtw8822b]
+wifi	2001	331D	D-Link Corp. device (rtw88 family)	rtw88[rtw8821c]
+wifi	2001	331E	Dlink - DWA-181	rtw88[rtw8822b]
+wifi	2001	331F	Dlink - DWA-183 D Ver	rtw88[rtw8822b]
+wifi	2001	3321	D-Link Corp. device (rtw89 family)	rtw89[rtw89_8852au]
+wifi	2001	3322	D-Link DWA-T185 rev. A1	rtw88[rtw8822b]
+wifi	2001	3323	D-Link Corp. device (rtw89 family)	rtw89[rtw89_8852au]
+wifi	2001	3327	D-Link Corp. device (rtw89 family)	rtw89[rtw89_8852bu]
+wifi	2001	3328	D-Link AN3U rev. A1	rtl8xxxu[rtl8192fu]
+wifi	2001	3329	D-Link AC13U rev. A1	rtw88[rtw8822c]
+wifi	2001	332A	D-Link AX9U rev. A1	rtw89[rtw89_8851bu]
+wifi	2001	332B	D-Link Corp. device (rtw89 family)	rtw89[rtw89_8922au]
+wifi	2001	332C	D-Link Corp. device (rtw89 family)	rtw89[rtw89_8852au]
+wifi	2001	3701	DWL-G120 Spinnaker 802.11g [Intersil ISL3886]	p54usb
+wifi	2001	3703	AirPlus G DWL-G122 Wireless Adapter(rev.A1) [Intersil ISL3880]	p54usb
+wifi	2001	3704	AirPlus G DWL-G122 Wireless Adapter(rev.A2) [Intersil ISL3887]	p54usb
+wifi	2001	3705	AirPlus G DWL-G120 Wireless Adapter(rev.C) [Intersil ISL3887]	p54usb
+wifi	2001	3762	Conceptronic C54U	p54usb
+wifi	2001	3C00	AirPlus G DWL-G122 Wireless Adapter(rev.B1) [Ralink RT2571]	rt2500usb
+ethernet	2001	3C05	DUB-E100 Fast Ethernet Adapter(rev.B1) [ASIX AX88772]	asix
+wifi	2001	3C15	DWA-140 RangeBooster N Adapter(rev.B3) [Ralink RT5372]	rt2800usb
+wifi	2001	3C17	DWA-123 Wireless N 150 Adapter(rev.A1) [Ralink RT3370]	rt2800usb
+wifi	2001	3C19	DWA-125 Wireless N 150 Adapter(rev.A3) [Ralink RT5370]	rt2800usb
+wifi	2001	3C1A	DWA-160 802.11abgn Xtreme N Dual Band Adapter(rev.B2) [Ralink RT5572]	rt2800usb
+wifi	2001	3C1B	DWA-127 Wireless N 150 High-Gain Adapter(rev.A1) [Ralink RT3070]	rt2800usb
+wifi	2001	3C1C	D-Link Corp. device (rt2800usb family)	rt2800usb
+wifi	2001	3C1D	D-Link Corp. device (rt2800usb family)	rt2800usb
+wifi	2001	3C1E	DWA-125 Wireless N 150 Adapter(rev.B1) [Ralink RT5370]	rt2800usb
+wifi	2001	3C1F	D-Link Corp. device (rt2800usb family)	rt2800usb
+wifi	2001	3C20	D-Link Corp. device (rt2800usb family)	rt2800usb
+wifi	2001	3C21	D-Link Corp. device (rt2800usb family)	rt2800usb
+wifi	2001	3C22	D-Link Corp. device (rt2800usb family)	rt2800usb
+wifi	2001	3C23	LG innotek	rt2800usb
+wifi	2001	3C25	D-Link Corp. device (rt2800usb family)	rt2800usb
+wifi	2001	3D02	D-LINK DWA-171 rev B1	mt76
+wifi	2001	3D04	D-Link Corp. device (mt7601u family)	mt7601u
+ethernet	2001	4A00	DUB-1312 Gigabit Ethernet Adapter	ax88179
+ethernet	2001	B301	D-Link Corp. device (r8152 family)	r8152
+wifi	2019	1201	PLANEX device (rtl8xxxu family)	rtl8xxxu[rtl8192cu],
+wifi	2019	4902	PLANEX device (rtl8xxxu family)	rtl8xxxu[rtl8192cu],
+wifi	2019	4903	GW-USFang300 802.11abgn Wireless Adapter [Realtek RTL8192DU]	rtlwifi
+wifi	2019	4904	GW-USUltra300 802.11abgn Wireless Adapter [Realtek RTL8192DU]	rtlwifi
+wifi	2019	5201	PLANEX device (rt2800usb family)	rt2800usb
+wifi	2019	5303	GW-US54GXS 802.11bg	zd1211rw
+wifi	2019	5304	GWUS300 802.11n	carl9170
+wifi	2019	AB01	GW-US54HP	rt73usb
+wifi	2019	AB24	GW-US300MiniS	rt2800usb
+wifi	2019	AB25	GW-USMini2N 802.11n Wireless Adapter [Ralink RT2870]	rt2800usb
+wifi	2019	AB29	GW-USMicro300	rt2800usb
+wifi	2019	AB2A	GW-USNano2 802.11n Wireless Adapter [Realtek RTL8188CUS]	rtl8xxxu[rtl8192cu],
+wifi	2019	AB2B	GW-USEco300 802.11bgn Wireless Adapter [Realtek RTL8192CU]	rtl8xxxu[rtl8192cu],
+wifi	2019	AB2C	GW-USDual300 802.11abgn Wireless Adapter [Realtek RTL8192DU]	rtlwifi
+wifi	2019	AB2D	PLANEX device (rtlwifi family)	rtlwifi
+wifi	2019	AB2E	PLANEX device (rtl8xxxu family)	rtl8xxxu[rtl8192cu],
+wifi	2019	AB30	PLANEX device (rtw88 family)	rtw88[rtw8812a],
+wifi	2019	AB31	Planex GW-450D	mt76
+wifi	2019	AB32	PLANEX device (rtw88 family)	rtw88[rtw8821a],
+wifi	2019	AB33	PLANEX device (rtl8xxxu family)	rtl8xxxu[rtl8192eu]
+wifi	2019	AB50	GW-US54Mini2	rt73usb
+wifi	2019	ED01	"Driverless" devices that need ejecting	zd1211rw
+wifi	2019	ED06	GW-US300MiniW 802.11bgn Wireless Adapter	rt2800usb
+wifi	2019	ED14	GW-USMicroN	rt2800usb
+wifi	2019	ED17	GW-USValue-EZ 802.11n Wireless Adapter [Realtek RTL8188CUS]	rtl8xxxu[rtl8192cu],
+wifi	2019	ED19	PLANEX device (rt2800usb family)	rt2800usb
+wifi	203D	1480	ENUWI-N3 [802.11n Wireless N150 Adapter]	rt2800usb
+wifi	203D	14A1	Encore Electronics Inc. device (rt2800usb family)	rt2800usb
+wifi	203D	14A9	Encore Electronics Inc. device (rt2800usb family)	rt2800usb
+serial	20B7	0713	Milkymist JTAG/serial	ftdi
+debug	20B7	9DB1	Glasgow Interface Explorer	usb.ids
+wifi	20B8	8888	unknown vendor device (rt2800usb family)	rt2800usb
+wifi	20F4	624D	TRENDnet device (rtl8xxxu family)	rtl8xxxu[rtl8192cu],
+wifi	20F4	648B	TEW-648UBM 802.11n 150Mbps Micro Wireless N Adapter [Realtek RTL8188CUS]	rtl8xxxu[rtl8192cu],
+wifi	20F4	664B	TEW-664UB H/W:V2.0R	rtlwifi
+wifi	20F4	724A	TRENDnet device (rt2800usb family)	rt2800usb
+wifi	20F4	804B	TEW-804UB 802.11a/b/g/n/ac (1x1) Wireless Adapter [Realtek RTL8811AU]	rtw88[rtw8821a]
+wifi	20F4	805A	TRENDnet TEW-805UBH	rtw88[rtw8822b]
+wifi	20F4	805B	TEW-805UB 300Mbps+867Mbps Wireless AC Adapter [Realtek RTL8812AU]	rtw88[rtw8812a],
+wifi	20F4	806B	TEW-806UBH 802.11a/b/g/n/ac (1x1) Wireless Adapter [MediaTek MT7610U]	mt76
+wifi	20F4	808A	TRENDnet TEW-808UBM	rtw88[rtw8822b]
+wifi	20F4	809A	TRENDnet device (rtw88 family)	rtw88[rtw8814a],
+wifi	20F4	809B	TRENDnet device (rtw88 family)	rtw88[rtw8814a],
+ethernet	20F4	E02B	TRENDnet device (r8152 family)	r8152
+ethernet	20F4	E02C	TRENDnet device (r8152 family)	r8152
+ethernet	20F4	E05A	TRENDnet device (aqc111 family)	aqc111
+serial	2100	9001	RTSYSTEMS_USB_S03_PID	ftdi
+serial	2100	9E50	USB-59 Radio Cable [Yaesu VX-8/D/DR]	ftdi
+serial	2100	9E51	RTSYSTEMS_USB_57A_PID	ftdi
+serial	2100	9E52	Yaesu VX-7	ftdi
+serial	2100	9E53	RTSYSTEMS_USB_29A_PID	ftdi
+serial	2100	9E54	CT29B Radio Cable	ftdi
+serial	2100	9E55	RTSYSTEMS_USB_29F_PID	ftdi
+serial	2100	9E56	RTSYSTEMS_USB_62B_PID	ftdi
+serial	2100	9E57	RTS01 Radio Cable	ftdi
+serial	2100	9E58	USB63C Radio Cable [Yaesu FTDX-1200]	ftdi
+serial	2100	9E59	RTSYSTEMS_USB_29C_PID	ftdi
+serial	2100	9E5A	RTSYSTEMS_USB_81B_PID	ftdi
+serial	2100	9E5B	RTSYSTEMS_USB_82B_PID	ftdi
+serial	2100	9E5C	RTSYSTEMS_USB_K5D_PID	ftdi
+serial	2100	9E5D	K4Y Radio Cable	ftdi
+serial	2100	9E5E	RTSYSTEMS_USB_K5G_PID	ftdi
+serial	2100	9E5F	FT232RL [RTS05 Serial Cable]	ftdi
+serial	2100	9E60	RTSYSTEMS_USB_60_PID	ftdi
+serial	2100	9E61	RTSYSTEMS_USB_61_PID	ftdi
+serial	2100	9E62	RTSYSTEMS_USB_62_PID	ftdi
+serial	2100	9E63	RTSYSTEMS_USB_63B_PID	ftdi
+serial	2100	9E64	RTSYSTEMS_USB_64_PID	ftdi
+serial	2100	9E65	RTSYSTEMS_USB_65_PID	ftdi
+serial	2100	9E66	RTSYSTEMS_USB_92_PID	ftdi
+serial	2100	9E67	RTSYSTEMS_USB_92D_PID	ftdi
+serial	2100	9E68	RTSYSTEMS_USB_W5R_PID	ftdi
+serial	2100	9E69	RTSYSTEMS_USB_A5R_PID	ftdi
+serial	2100	9E6A	RTSYSTEMS_USB_PW1_PID	ftdi
+serial	2184	0030	GW Instek GDM-834x Digital Multimeter	cp210x
+serial	2184	0057	GW Instek device (ch341 family)	ch341
+debug	21A9	1001	Saleae Logic16	usb.ids
+debug	21A9	1003	Saleae Logic 4	usb.ids
+debug	21A9	1004	Saleae Logic 8	usb.ids
+debug	21A9	1005	Saleae Logic Pro 8	usb.ids
+debug	21A9	1006	Saleae Logic Pro 16	usb.ids
+phone	2207	301A	Rockchip RK3036 MaskROM/Loader (rockusb)	https://github.com/rockchip-linux/rkdeveloptool/blob/master/99-rk-rockusb.rules
+phone	2207	310C	Rockchip RK3128 rockusb	https://github.com/rockchip-linux/rkdeveloptool/blob/master/99-rk-rockusb.rules
+phone	2207	320A	Rockchip RK3288 rockusb	https://github.com/rockchip-linux/rkdeveloptool/blob/master/99-rk-rockusb.rules
+phone	2207	320B	Rockchip RK3229 rockusb	https://github.com/rockchip-linux/rkdeveloptool/blob/master/99-rk-rockusb.rules
+phone	2207	320C	Rockchip RK3328 rockusb	https://github.com/rockchip-linux/rkdeveloptool/blob/master/99-rk-rockusb.rules
+phone	2207	330A	Rockchip RK3368 rockusb	https://github.com/rockchip-linux/rkdeveloptool/blob/master/99-rk-rockusb.rules
+phone	2207	330C	Rockchip RK3399 rockusb	https://github.com/rockchip-linux/rkdeveloptool/blob/master/99-rk-rockusb.rules
+phone	2207	350A	Rockchip RK3566 rockusb	https://github.com/rockchip-linux/rkdeveloptool/blob/master/99-rk-rockusb.rules
+debug	22B7	150D	isodebug v1	https://github.com/openocd-org/openocd/blob/master/contrib/60-openocd.rules
+serial	22B7	150D	Sienna devices	ftdi
+phone	22D9	0006	OPPO Preloader (MTK)	https://github.com/bkerler/mtkclient/blob/main/mtkclient/config/usb_ids.py
+attack	2341	0036	Arduino Leonardo bootloader (Caterina, ~8 s)	https://github.com/arduino/ArduinoCore-avr/blob/master/boards.txt
+attack	2341	0037	Arduino Micro bootloader	https://github.com/arduino/ArduinoCore-avr/blob/master/boards.txt
+attack	2341	0237	Arduino Micro bootloader (alt)	https://github.com/arduino/ArduinoCore-avr/blob/master/boards.txt
+attack	2341	8037	Arduino Micro [default]	https://github.com/arduino/ArduinoCore-avr/blob/master/boards.txt
+wifi	2357	0100	TL-WN8200ND [Realtek RTL8192CU]	rtl8xxxu[rtl8192cu],
+wifi	2357	0101	RTL8812AU Archer T4U 802.11ac	rtw88[rtw8812a],
+wifi	2357	0103	Archer T4UH wireless Realtek 8812AU	rtw88[rtw8812a],
+wifi	2357	0105	Archer T1U 802.11a/n/ac Wireless Adapter [MediaTek MT7610U]	mt76
+wifi	2357	0106	Archer T9UH v1 [Realtek RTL8814AU]	rtw88[rtw8814a],
+wifi	2357	0107	TL-WN821N v5/v6 [RTL8192EU]	rtl8xxxu[rtl8192eu]
+wifi	2357	0108	TL-WN822N Version 4 RTL8192EU	rtl8xxxu[rtl8192eu]
+wifi	2357	0109	TL-WN823N v2/v3 [Realtek RTL8192EU]	rtl8xxxu[rtl8192eu]
+wifi	2357	010B	Archer T2UHP [MediaTek MT7610U]	mt76
+wifi	2357	010C	TL-WN722N v2/v3 [Realtek RTL8188EUS]	rtl8xxxu[rtl8188eu]
+wifi	2357	010D	Archer T4U v2 [Realtek RTL8812AU]	rtw88[rtw8812a],
+wifi	2357	010E	Archer T4UH v2 [Realtek RTL8812AU]	rtw88[rtw8812a],
+wifi	2357	010F	Archer T4UHP [Realtek RTL8812AU]	rtw88[rtw8812a],
+wifi	2357	0111	TP-Link TL-WN727N v5.21	rtl8xxxu[rtl8188eu]
+wifi	2357	0115	Archer T4U ver.3	rtw88[rtw8822b]
+wifi	2357	0116	TP-Link device (rtw88 family)	rtw88[rtw8822b]
+wifi	2357	0117	TP-Link device (rtw88 family)	rtw88[rtw8822b]
+wifi	2357	011E	AC600 wireless Realtek RTL8811AU [Archer T2U Nano]	rtw88[rtw8821a],
+wifi	2357	011F	TP Link	rtw88[rtw8821a],
+wifi	2357	0120	Archer T2U PLUS [RTL8821AU]	rtw88[rtw8821a],
+wifi	2357	0122	TP-Link device (rtw88 family)	rtw88[rtw8812a],
+wifi	2357	0123	TP-LINK T2UHP_US_v1	mt76
+wifi	2357	0126	TP-Link TL-WN8200ND V2	rtl8xxxu[rtl8192eu]
+wifi	2357	012D	Archer T3U [Realtek RTL8812BU]	rtw88[rtw8822b]
+wifi	2357	012E	TP-Link device (rtw88 family)	rtw88[rtw8822b]
+wifi	2357	0135	TP-Link TL-WN823N V2	rtl8xxxu[rtl8192fu]
+wifi	2357	0137	TP-Link TL-WDN6200	mt76
+wifi	2357	0138	TP-Link Archer T3U Plus v1	rtw88[rtw8822b]
+wifi	2357	013F	TP-Link device (rtw89 family)	rtw89[rtw89_8852au]
+wifi	2357	0140	TP-Link device (rtw89 family)	rtw89[rtw89_8852au]
+wifi	2357	0141	TP-Link device (rtw89 family)	rtw89[rtw89_8852au]
+ethernet	2357	0601	UE300 10/100/1000 LAN (ethernet mode) [Realtek RTL8153]	r8152
+ethernet	2357	0602	TP-Link device (r8152 family)	r8152
+bluetooth	2357	0604	Additional Realtek 8761BUV Bluetooth devices	btusb
+attack	239A	80F4	CircuitPython on Raspberry Pi Pico: pico-ducky default [default]	https://github.com/adafruit/circuitpython/tree/main/ports/raspberrypi/boards
+attack	239A	8120	CircuitPython on Pico W (pico-ducky W)	https://github.com/adafruit/circuitpython/tree/main/ports/raspberrypi/boards
+serial	23F2	0003	FTDI_NDI_EMGUIDE_GEMINI_PID	ftdi
+serial	2405	0003	West Mountain Radio RIGblaster Advantage	cp210x
+serial	2478	2008	U209-000-R Serial Port	pl2303
+sdr	2500	0002	B100	https://github.com/EttusResearch/uhd/blob/master/host/utils/uhd-usrp.rules
+sdr	2500	0020	B200 [usb.ids: USRP B210]	https://github.com/EttusResearch/uhd/blob/master/host/utils/uhd-usrp.rules
+sdr	2500	0021	B200 [usb.ids: USRP B200-mini]	https://github.com/EttusResearch/uhd/blob/master/host/utils/uhd-usrp.rules
+sdr	2500	0022	B200 [usb.ids: USRP B205-mini]	https://github.com/EttusResearch/uhd/blob/master/host/utils/uhd-usrp.rules
+sdr	2500	0023	B200	https://github.com/EttusResearch/uhd/blob/master/host/utils/uhd-usrp.rules
+sdr	2500	0200	Ettus USRP B200	usb.ids
+bluetooth	2550	8761	unknown vendor device (btusb family)	btusb
+wifi	2604	0012	U12	rtw88[rtw8812a],
+serial	2626	EA60	UART Bridge Controller [cp210x]	cp210x
+serial	2639	0101	Awinda Station	ftdi
+serial	2639	0102	Awinda Dongle	ftdi
+serial	2639	0200	MTw	ftdi
+serial	2639	0300	Motion Tracker Development Board	ftdi
+serial	2639	0301	MTi Converter	ftdi
+serial	2639	D00D	Wireless Receiver	ftdi
+debug	263D	4001	PLS USB/JTAG Adapter for SPC5xxx	https://github.com/openocd-org/openocd/blob/master/contrib/60-openocd.rules
+wifi	2717	4106	MediaTek MT7601U [MI WiFi]	mt7601u
+phone	2717	FF08	Xiaomi ADB	usb.ids
+phone	2717	FF18	Xiaomi PTP+ADB	usb.ids
+phone	2717	FF40	Xiaomi MTP	usb.ids
+phone	2717	FF48	Xiaomi MTP+ADB	usb.ids
+phone	2717	FF88	Xiaomi RNDIS+ADB	usb.ids
+wifi	28DE	2432	Valve Software device (rtw89 family)	rtw89[rtw89_8852cu_valve]
+wifi	293C	5702	Comcast Xfinity KXW02AAA	mt76
+wifi	2955	0001	unknown vendor device (mt7601u family)	mt7601u
+wifi	2955	1001	unknown vendor device (mt7601u family)	mt7601u
+wifi	2955	1003	unknown vendor device (mt7601u family)	mt7601u
+attack	2A03	0036	Arduino.org Leonardo bootloader	https://github.com/arduino/ArduinoCore-avr/blob/master/boards.txt
+attack	2A03	0037	Arduino.org Micro bootloader	https://github.com/arduino/ArduinoCore-avr/blob/master/boards.txt
+attack	2A03	8036	Arduino.org Leonardo	https://github.com/arduino/ArduinoCore-avr/blob/master/boards.txt
+attack	2A03	8037	Arduino.org Micro	https://github.com/arduino/ArduinoCore-avr/blob/master/boards.txt
+debug	2A19	1009	Numato Mimas A7 - Artix 7 FPGA Board	https://github.com/openocd-org/openocd/blob/master/contrib/60-openocd.rules
+wifi	2A5F	1000	unknown vendor device (mt7601u family)	mt7601u
+phone	2A70	4EE7	OnePlus charging+ADB	usb.ids
+phone	2A70	904E	OnePlus PTP+ADB	usb.ids
+debug	2AEC	1106	Ambiq Micro EVK and Debug boards.	https://github.com/openocd-org/openocd/blob/master/contrib/60-openocd.rules
+debug	2AEC	6010	Ambiq Micro EVK and Debug boards.	https://github.com/openocd-org/openocd/blob/master/contrib/60-openocd.rules
+debug	2AEC	6011	Ambiq Micro EVK and Debug boards. [usb.ids: Converter]	https://github.com/openocd-org/openocd/blob/master/contrib/60-openocd.rules
+bluetooth	2B89	8761	unknown vendor device (btusb family)	btusb
+wifi	2C4E	0100	MW300UM RTL8192EU wifi	rtl8xxxu[rtl8192eu]
+wifi	2C4E	0102	MERCUSYS MW150US v2	rtl8xxxu[rtl8188eu]
+wifi	2C4E	0103	Mercury UD13	mt76
+wifi	2C4E	0104	Mercusys MW300UH	rtl8xxxu[rtl8192eu]
+wifi	2C4E	0105	Mercucys INC device (rtw88 family)	rtw88[rtw8821c]
+wifi	2C4E	0107	Mercusys MA30H	rtw88[rtw8822b]
+wifi	2C4E	010A	Mercusys MA30N	rtw88[rtw8822b]
+wifi	2C4E	0128	Mercusys MA60XNB	rtw89[rtw89_8851bu]
+wifi	2C7C	8206	Quectel Wireless Solutions Co., Ltd. device (rtw89 family)	rtw89[rtw89_8852cu]
+serial	2CAF	13A2	IDS GmbH devices	ftdi
+serial	2CAF	13A3	Omron devices	ftdi
+sdr	2CF0	5246	Nuand bladeRF	usb.ids
+sdr	2CF0	5250	Nuand bladeRF 2.0 micro	usb.ids
+sdr	2D2D	504D	Proxmark3 (proxmark.org VID; RRG/Iceman firmware)	usb.ids
+attack	2E8A	0003	RP2040 BOOTSEL (UF2 mass storage)	https://github.com/raspberrypi/usb-pid/blob/main/Readme.md
+debug	2E8A	0004	Raspberry Pi PicoProbe (obsolete)	https://github.com/raspberrypi/usb-pid/blob/main/Readme.md
+attack	2E8A	0005	MicroPython on Pico	https://github.com/raspberrypi/usb-pid/blob/main/Readme.md
+attack	2E8A	0009	Pico SDK stdio CDC	https://github.com/raspberrypi/usb-pid/blob/main/Readme.md
+attack	2E8A	000A	Pico SDK stdio CDC (RP2040)	https://github.com/raspberrypi/usb-pid/blob/main/Readme.md
+attack	2E8A	000B	CircuitPython on Pico 2 (RP2350)	https://github.com/raspberrypi/usb-pid/blob/main/Readme.md
+debug	2E8A	000C	Raspberry Pi Debug Probe (CMSIS-DAP)	https://github.com/raspberrypi/usb-pid/blob/main/Readme.md
+attack	2E8A	000F	RP2350 BOOTSEL	https://github.com/raspberrypi/usb-pid/blob/main/Readme.md
+attack	2E8A	0013	Raspberry Pi USB Ethernet gadget (Pi OS)	https://github.com/raspberrypi/usb-pid/blob/main/Readme.md
+ethernet	2ECA	C101	unknown vendor device (aqc111 family)	aqc111
+sdr	2FA2	5A02	SDR Device	https://github.com/analogdevicesinc/plutosdr-fw/blob/master/scripts/53-adi-plutosdr-usb.rules
+sdr	2FA2	5A32	DFU Device	https://github.com/analogdevicesinc/plutosdr-fw/blob/master/scripts/53-adi-plutosdr-usb.rules
+bluetooth	2FF8	3051	unknown vendor device (btusb family)	btusb
+bluetooth	2FF8	B011	unknown vendor device (btusb family)	btusb
+debug	303A	1001	Espressif USB JTAG/serial debug units	https://github.com/openocd-org/openocd/blob/master/contrib/60-openocd.rules
+debug	303A	1002	Espressif USB JTAG/serial debug units	https://github.com/openocd-org/openocd/blob/master/contrib/60-openocd.rules
+serial	3195	F190	MSO-19	cp210x
+serial	3195	F280	MSO-28	cp210x
+serial	3195	F281	MSO-28	cp210x
+debug	32BF	B210	T-Head CK-Link Lite (PingTouGe Semiconductor)	https://github.com/openocd-org/openocd/blob/master/contrib/60-openocd.rules
+ethernet	33F7	0004	Linux Automation GmbH USB 10Base-T1L	asix
+serial	345F	3020	Terminating entry	pl2303
+wifi	3574	6121	unknown vendor device (rtw89 family)	rtw89[rtw89_8852bu]
+wifi	3574	6211	Comfast CF-952AX	mt76
+wifi	35B2	0502	unknown vendor device (rtw89 family)	rtw89[rtw89_8852cu]
+wifi	35BC	0100	unknown vendor device (rtw89 family)	rtw89[rtw89_8852bu]
+wifi	35BC	0101	unknown vendor device (rtw89 family)	rtw89[rtw89_8852cu]
+wifi	35BC	0102	unknown vendor device (rtw89 family)	rtw89[rtw89_8852cu]
+wifi	35BC	0107	TP-Link TXE50UH	mt76
+wifi	35BC	0108	unknown vendor device (rtw89 family)	rtw89[rtw89_8852bu]
+bluetooth	35F5	7922	unknown vendor device (btusb family)	btusb
+wifi	3625	010A	unknown vendor device (rtw89 family)	rtw89[rtw89_8922au]
+wifi	3625	010B	TP-Link Archer TX10UB Nano	rtw89[rtw89_8851bu]
+wifi	3625	010D	unknown vendor device (rtw89 family)	rtw89[rtw89_8852au]
+wifi	3625	010F	unknown vendor device (rtw89 family)	rtw89[rtw89_8852au]
+wifi	37AD	0100	unknown vendor device (rtw89 family)	rtw89[rtw89_8922au]
+wifi	37AD	0101	unknown vendor device (rtw89 family)	rtw89[rtw89_8922au]
+wifi	37AD	0103	unknown vendor device (rtw89 family)	rtw89[rtw89_8852cu]
+wifi	37AD	0104	unknown vendor device (rtw89 family)	rtw89[rtw89_8922au]
+wifi	37AD	0106	unknown vendor device (rtw89 family)	rtw89[rtw89_8922au]
+wifi	3823	6249	unknown vendor device (rtw88 family)	rtw88[rtw8821a],
+sdr	3923	7813	B200	https://github.com/EttusResearch/uhd/blob/master/host/utils/uhd-usrp.rules
+sdr	3923	7814	B200	https://github.com/EttusResearch/uhd/blob/master/host/utils/uhd-usrp.rules
+serial	3923	7A0B	National Instruments USB Serial Console	cp210x
+ethernet	3980	0003	PRODUCT_ID_SP128AR	rtl8150
+wifi	413C	5513	WLA3310 Wireless Adapter [Intersil ISL3887]	p54usb
+wifi	413C	8102	TrueMobile 1300 802.11g Wireless Adapter [Intersil ISL3880]	p54usb
+wifi	413C	8104	Wireless 1450 Dual-band (802.11a/b/g) Adapter [Intersil ISL3887]	p54usb
+bluetooth	413C	8126	Wireless 355 Bluetooth	btusb
+bluetooth	413C	8152	Dell Wireless 370 and 410 devices	btusb
+bluetooth	413C	8156	Wireless 370 Bluetooth Mini-card	btusb
+serial	413C	9500	USB CP210x UART Bridge Controller [DW700]	cp210x
+ethernet	413C	B097	Dell Computer Corp. device (r8152 family)	r8152
+debug	42BF	B210	Bouffalo Lab BL616/BL702 CK-Link clones	https://github.com/openocd-org/openocd/blob/master/contrib/60-openocd.rules
+serial	4348	5523	USB->RS 232 adapter with Prolific PL 2303 chipset	ch341
+wifi	4855	0090	Memorex device (rtl8xxxu family)	rtl8xxxu[rtl8192cu],
+wifi	4855	0091	Memorex device (rtl8xxxu family)	rtl8xxxu[rtl8192cu],
+wifi	4856	0091	unknown vendor device (rtl8xxxu family)	rtl8xxxu[rtl8192cu],
+wifi	5041	2234	Linksys WUSB54G	p54usb
+wifi	5041	2235	Linksys WUSB54G Portable	p54usb
+serial	5050	0100	Papouch devices based on FTDI chip	ftdi
+serial	5050	0101	PAPOUCH_AP485_PID	ftdi
+serial	5050	0102	PAPOUCH_SB422_PID	ftdi
+serial	5050	0103	PAPOUCH_SB485_2_PID	ftdi
+serial	5050	0104	PAPOUCH_AP485_2_PID	ftdi
+serial	5050	0105	PAPOUCH_SB422_2_PID	ftdi
+serial	5050	0106	PAPOUCH_SB485S_PID	ftdi
+serial	5050	0107	PAPOUCH_SB485C_PID	ftdi
+serial	5050	0300	PAPOUCH_LEC_PID	ftdi
+serial	5050	0301	PAPOUCH_SB232_PID	ftdi
+serial	5050	0400	PAPOUCH_TMU_PID	ftdi
+serial	5050	0500	PAPOUCH_IRAMP_PID	ftdi
+serial	5050	0700	PAPOUCH_DRAK5_PID	ftdi
+serial	5050	0800	PAPOUCH_QUIDO8x8_PID	ftdi
+serial	5050	0900	PAPOUCH_QUIDO4x4_PID	ftdi
+serial	5050	0A00	PAPOUCH_QUIDO2x2_PID	ftdi
+serial	5050	0B00	PAPOUCH_QUIDO10x1_PID	ftdi
+serial	5050	0C00	PAPOUCH_QUIDO30x3_PID	ftdi
+serial	5050	0D00	PAPOUCH_QUIDO60x3_PID	ftdi
+serial	5050	0E00	PAPOUCH_QUIDO2x16_PID	ftdi
+serial	5050	0F00	PAPOUCH_QUIDO3x32_PID	ftdi
+serial	5050	1000	PAPOUCH_DRAK6_PID	ftdi
+serial	5050	8000	PAPOUCH_UPSUSB_PID	ftdi
+serial	5050	8001	PAPOUCH_MU_PID	ftdi
+serial	5050	8002	PAPOUCH_SIMUKEY_PID	ftdi
+serial	5050	8003	PAPOUCH_AD4USB_PID	ftdi
+serial	5050	8004	PAPOUCH_GMUX_PID	ftdi
+serial	5050	8005	PAPOUCH_GMSR_PID	ftdi
+serial	5372	2303	SUPERIAL_PRODUCT_ID	pl2303
+sdr	5654	CA42	MasterHD 3	rtl28xxu
+debug	584E	414F	ANGIE USB-JTAG Adapter	https://github.com/openocd-org/openocd/blob/master/contrib/60-openocd.rules
+debug	584E	424E	ANGIE USB-JTAG Adapter	https://github.com/openocd-org/openocd/blob/master/contrib/60-openocd.rules
+debug	584E	4A55	ANGIE USB-JTAG Adapter	https://github.com/openocd-org/openocd/blob/master/contrib/60-openocd.rules
+wifi	5A57	0260	RT2570	rt2500usb
+wifi	5A57	0280	802.11a/b/g/n USB Wireless LAN Card	rt2800usb
+wifi	5A57	0282	802.11b/g/n USB Wireless LAN Card	rt2800usb
+wifi	5A57	0283	802.11b/g/n USB Wireless LAN Card	rt2800usb
+wifi	5A57	0284	802.11a/b/g/n USB Wireless LAN Card	rt2800usb
+wifi	5A57	5257	Metronic 495257 wifi 802.11ng	rt2800usb
+ethernet	6189	182D	LN-029 10/100 Ethernet Adapter	asix
+serial	6189	2068	USB to serial cable (v2)	pl2303
+bluetooth	6655	8771	unknown vendor device (btusb family)	btusb
+wifi	6891	A727	3CRUSB10075 802.11bg [ZyDAS ZD1211]	zd1211rw
+wifi	6933	5001	unknown vendor device (rt73usb family)	rt73usb
+wifi	7167	3840	unknown vendor device (rt73usb family)	rt73usb
+wifi	7392	3822	Edimax Technology Co., Ltd device (rtw89 family)	rtw89[rtw89_8922au]
+wifi	7392	4085	Edimax Technology Co., Ltd device (rt2800usb family)	rt2800usb
+wifi	7392	4822	Edimax Technology Co., Ltd device (rtw89 family)	rtw89[rtw89_8922au]
+wifi	7392	5822	Edimax Technology Co., Ltd device (rtw89 family)	rtw89[rtw89_8922au]
+wifi	7392	6822	Edimax Technology Co., Ltd device (rtw89 family)	rtw89[rtw89_8852bu]
+wifi	7392	7318	Edimax Technology Co., Ltd device (rt73usb family)	rt73usb
+wifi	7392	7618	Edimax Technology Co., Ltd device (rt73usb family)	rt73usb
+wifi	7392	7710	Edimax Technology Co., Ltd device (mt7601u family)	mt7601u
+wifi	7392	7711	EW-7711UTn nLite Wireless Adapter [Ralink RT3070]	rt2800usb
+wifi	7392	7717	EW-7717UN 802.11n Wireless Adapter [Ralink RT2770]	rt2800usb
+wifi	7392	7718	EW-7718UN 802.11n Wireless Adapter [Ralink RT2870]	rt2800usb
+wifi	7392	7722	EW-7722UTn 802.11n Wireless Adapter [Ralink RT3072]	rt2800usb
+wifi	7392	7733	EW-7733UnD 802.11abgn 3x3:3 [Ralink RT3573]	rt2800usb
+wifi	7392	7811	EW-7811Un 802.11n Wireless Adapter [Realtek RTL8188CUS]	rtl8xxxu[rtl8192cu],
+wifi	7392	7822	EW-7612UAn V2 802.11n Wireless Adapter [Realtek RTL8192CU]	rtl8xxxu[rtl8192cu],
+bluetooth	7392	A611	EW-7611ULB 802.11b/g/n and Bluetooth 4.0 Adapter	btusb
+wifi	7392	A611	EW-7611ULB 802.11b/g/n and Bluetooth 4.0 Adapter	rtl8xxxu[rtl8723bu]
+wifi	7392	A711	EW-7711MAC 802.11ac Wireless Adapter	mt76
+wifi	7392	A811	EW-7811UTC 802.11ac Wireless Adapter	rtw88[rtw8821a],
+wifi	7392	A812	Edimax Technology Co., Ltd device (rtw88 family)	rtw88[rtw8821a],
+wifi	7392	A813	Edimax Technology Co., Ltd device (rtw88 family)	rtw88[rtw8821a],
+wifi	7392	A822	Edimax Technology Co., Ltd device (rtw88 family)	rtw88[rtw8812a],
+wifi	7392	A833	Edimax Technology Co., Ltd device (rtw88 family)	rtw88[rtw8814a],
+wifi	7392	A834	Edimax Technology Co., Ltd device (rtw88 family)	rtw88[rtw8814a],
+wifi	7392	B611	Edimax Technology Co., Ltd device (rtw88 family)	rtw88[rtw8821a],
+wifi	7392	B711	EW-7722UAC 802.11a/b/g/n/ac (2x2) Wireless Adapter [MediaTek MT7612U]	mt76
+wifi	7392	B722	EDIMAX EW-7722UTn V3	rtl8xxxu[rtl8192fu]
+wifi	7392	B811	Edimax EW-7811Un V2	rtl8xxxu[rtl8188eu]
+wifi	7392	B822	EW-7822ULC 802.11ac Wireless Adapter [Realtek RTL8812AU]	rtw88[rtw8822b]
+bluetooth	7392	C611	Edimax Technology Co., Ltd device (btusb family)	btusb
+wifi	7392	C711	Devolo Wifi ac Stick	mt76
+wifi	7392	C811	Edimax Technology Co., Ltd device (rtw88 family)	rtw88[rtw8821c]
+wifi	7392	C822	Edimax EW-7822UTC	rtw88[rtw8822b]
+wifi	7392	D611	Edimax EW-7611ULB V2	rtw88[rtw8723d]
+wifi	7392	D811	Edimax Technology Co., Ltd device (rtw88 family)	rtw88[rtw8821c]
+wifi	7392	D822	Edimax Technology Co., Ltd device (rtw88 family)	rtw88[rtw8822b]
+wifi	7392	E611	Edimax EW-7611UXB	rtw89[rtw89_8851bu]
+wifi	7392	E822	Edimax Technology Co., Ltd device (rtw88 family)	rtw88[rtw8822b]
+wifi	7392	F822	Edimax EW-7822UAD	rtw88[rtw8822b]
+bluetooth	8087	0025	Wireless-AC 9260 Bluetooth Adapter	btusb
+bluetooth	8087	0026	AX201 Bluetooth	btusb
+bluetooth	8087	0029	AX200 Bluetooth	btusb
+bluetooth	8087	0032	AX210 Bluetooth	btusb
+bluetooth	8087	0033	AX211 Bluetooth	btusb
+bluetooth	8087	0035	Intel Corp. device (btusb family)	btusb
+bluetooth	8087	0036	BE200 Bluetooth	btusb
+bluetooth	8087	0037	Intel Corp. device (btusb family)	btusb
+bluetooth	8087	0038	Intel Corp. device (btusb family)	btusb
+bluetooth	8087	0039	Intel Corp. device (btusb family)	btusb
+bluetooth	8087	07DA	Centrino Bluetooth Wireless Transceiver	btusb
+bluetooth	8087	07DC	Bluetooth wireless interface	btusb
+bluetooth	8087	0A2A	Bluetooth wireless interface	btusb
+bluetooth	8087	0A2B	Bluetooth wireless interface	btusb
+bluetooth	8087	0A5A	Intel Bluetooth USB Bootloader (RAM module)	btusb
+bluetooth	8087	0AA7	Wireless-AC 3168 Bluetooth	btusb
+bluetooth	8087	0AAA	Bluetooth 9460/9560 Jefferson Peak (JfP)	btusb
+wifi	8516	2070	unknown vendor device (rt2800usb family)	rt2800usb
+wifi	8516	2770	unknown vendor device (rt2800usb family)	rt2800usb
+wifi	8516	2870	unknown vendor device (rt2800usb family)	rt2800usb
+wifi	8516	3070	unknown vendor device (rt2800usb family)	rt2800usb
+wifi	8516	3071	unknown vendor device (rt2800usb family)	rt2800usb
+wifi	8516	3072	Alpha Networks	rt2800usb
+wifi	8516	3572	unknown vendor device (rt2800usb family)	rt2800usb
+ethernet	9710	7730	MCS7730 10/100 Mbps Ethernet adapter	mcs7830
+ethernet	9710	7830	MCS7830 10/100 Mbps Ethernet adapter	mcs7830
+ethernet	9710	7832	MCS7832 10/100 Mbps Ethernet adapter	mcs7830
+wifi	9846	9041	unknown vendor device (rtl8xxxu family)	rtl8xxxu[rtl8192cu],
+serial	9986	7523	unknown vendor device (ch341 family)	ch341
+sdr	9AC4	4B8F	ProxMark-3 RFID Instrument (J. Westhues VID)	usb.ids
+debug	9E88	9E8F	Marvell Sheevaplug [usb.ids: Plug Computer Basic [SheevaPlug]]	https://github.com/openocd-org/openocd/blob/master/contrib/60-openocd.rules
+serial	9E88	9E8F	Plug Computer Basic [SheevaPlug]	ftdi
+debug	C251	2710	Keil Software, Inc. ULink	https://github.com/openocd-org/openocd/blob/master/contrib/60-openocd.rules
+debug	C251	2750	Keil Software, Inc. ULink	https://github.com/openocd-org/openocd/blob/master/contrib/60-openocd.rules
+wifi	CACE	0300	AirPcap NX [Atheros AR9170+AR9104]	carl9170
+attack	CAFE	4000	TinyUSB examples: VID 0xCAFE, PID 0x4000/class-bitmap (unallocated VID; any CAFE:40xx)	https://github.com/hathach/tinyusb/blob/master/examples/device/hid_composite/src/usb_descriptors.c
+wifi	CDAB	8010	unknown vendor device (rtl8xxxu family)	rtl8xxxu[rtl8192cu]
+attack	D3C0	D34D	O.MG Cable instance observed in a 2024 thesis (bcdUSB 1.10, no remote-wakeup, mouse if0 + keyboard if1); O....	https://files.ifi.uzh.ch/CSG/staff/gruebl/extern/theses/ba-vanvliet.pdf
+serial	DEEE	0300	EVOLUTION_ER1_PID	ftdi
+serial	DEEE	0302	EVO_HYBRID_PID	ftdi
+serial	DEEE	0303	EVO_RCM4_PID	ftdi
+attack	F000	FF01	Hak5 Bash Bunny ATTACKMODE HID [default]	https://documentation.hak5.org/bash-bunny/writing-payloads/attackmode.md
+attack	F000	FF02	Hak5 Bash Bunny ATTACKMODE HID STORAGE [default]	https://documentation.hak5.org/bash-bunny/writing-payloads/attackmode.md
+attack	F000	FF03	Hak5 Bash Bunny ATTACKMODE HID RNDIS_ETHERNET [default]	https://documentation.hak5.org/bash-bunny/writing-payloads/attackmode.md
+attack	F000	FF04	Hak5 Bash Bunny ATTACKMODE HID ECM_ETHERNET [default]	https://documentation.hak5.org/bash-bunny/writing-payloads/attackmode.md
+attack	F000	FF05	Hak5 Bash Bunny ATTACKMODE HID STORAGE RNDIS_ETHERNET [default]	https://documentation.hak5.org/bash-bunny/writing-payloads/attackmode.md
+attack	F000	FF06	Hak5 Bash Bunny ATTACKMODE HID STORAGE ECM_ETHERNET [default]	https://documentation.hak5.org/bash-bunny/writing-payloads/attackmode.md
+attack	F000	FF07	Hak5 Bash Bunny ATTACKMODE SERIAL RNDIS_ETHERNET [default]	https://documentation.hak5.org/bash-bunny/writing-payloads/attackmode.md
+attack	F000	FF08	Hak5 Bash Bunny ATTACKMODE SERIAL ECM_ETHERNET [default]	https://documentation.hak5.org/bash-bunny/writing-payloads/attackmode.md
+attack	F000	FF10	Hak5 Bash Bunny ATTACKMODE STORAGE [default]	https://documentation.hak5.org/bash-bunny/writing-payloads/attackmode.md
+attack	F000	FF11	Hak5 Bash Bunny ATTACKMODE SERIAL [default]	https://documentation.hak5.org/bash-bunny/writing-payloads/attackmode.md
+attack	F000	FF12	Hak5 Bash Bunny ATTACKMODE RNDIS_ETHERNET [default]	https://documentation.hak5.org/bash-bunny/writing-payloads/attackmode.md
+attack	F000	FF13	Hak5 Bash Bunny ATTACKMODE ECM_ETHERNET [default]	https://documentation.hak5.org/bash-bunny/writing-payloads/attackmode.md
+attack	F000	FF14	Hak5 Bash Bunny ATTACKMODE HID SERIAL [default]	https://documentation.hak5.org/bash-bunny/writing-payloads/attackmode.md
+attack	F000	FF20	Hak5 Bash Bunny ATTACKMODE STORAGE RNDIS_ETHERNET [default]	https://documentation.hak5.org/bash-bunny/writing-payloads/attackmode.md
+attack	F000	FF21	Hak5 Bash Bunny ATTACKMODE STORAGE ECM_ETHERNET [default]	https://documentation.hak5.org/bash-bunny/writing-payloads/attackmode.md
+attack	F000	FFF0	Hak5 Bash Bunny ATTACKMODE SERIAL STORAGE (arming mode) [default]	https://documentation.hak5.org/bash-bunny/writing-payloads/attackmode.md
+wifi	F201	5370	unknown vendor device (rt2800usb family)	rt2800usb
+sdr	FFFE	0002	USRP1	https://github.com/EttusResearch/uhd/blob/master/host/utils/uhd-usrp.rules

@@ -171,6 +171,81 @@ const CHIPS: &[(u16, u16, Kind, &str)] = &[
     (0x0E8D, 0x2000, Kind::Phone, "MediaTek preloader"),
 ];
 
+/// The research table (data/chip_ids.tsv): chips and tools by exact ID, from Linux driver ID
+/// tables, tool udev rules and vendor repos. Loaded once.
+static TABLE: &str = include_str!("../../data/chip_ids.tsv");
+
+/// What a row of the table is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Row {
+    Chip(Kind),
+    /// A programmable board, injector, implant or its bootloader.
+    Tool,
+}
+
+fn table() -> &'static std::collections::HashMap<(u16, u16), Vec<(Row, &'static str)>> {
+    static T: std::sync::OnceLock<std::collections::HashMap<(u16, u16), Vec<(Row, &'static str)>>> =
+        std::sync::OnceLock::new();
+    T.get_or_init(|| {
+        let mut m: std::collections::HashMap<(u16, u16), Vec<(Row, &'static str)>> =
+            std::collections::HashMap::new();
+        for line in TABLE.lines().filter(|l| !l.starts_with('#')) {
+            let f: Vec<&str> = line.split('\t').collect();
+            let (Some(fam), Some(v), Some(p), Some(name)) =
+                (f.first(), f.get(1), f.get(2), f.get(3))
+            else {
+                continue;
+            };
+            let (Ok(v), Ok(p)) = (u16::from_str_radix(v, 16), u16::from_str_radix(p, 16)) else {
+                continue;
+            };
+            let row = match *fam {
+                "wifi" => Row::Chip(Kind::WiFi),
+                "ethernet" => Row::Chip(Kind::Ethernet),
+                "serial" => Row::Chip(Kind::Serial),
+                "sdr" => Row::Chip(Kind::Radio),
+                "debug" => Row::Chip(Kind::Debug),
+                "phone" => Row::Chip(Kind::Phone),
+                "bluetooth" => Row::Chip(Kind::Bluetooth),
+                "attack" => Row::Tool,
+                _ => continue,
+            };
+            m.entry((v, p)).or_default().push((row, *name));
+        }
+        m
+    })
+}
+
+/// Every row of the table for this ID.
+pub fn rows(vid: u16, pid: u16) -> &'static [(Row, &'static str)] {
+    table().get(&(vid, pid)).map(Vec::as_slice).unwrap_or(&[])
+}
+
+/// A programmable board, injector or implant this ID is the default of.
+pub fn tool(vid: u16, pid: u16) -> Option<&'static str> {
+    rows(vid, pid)
+        .iter()
+        .find(|(r, _)| *r == Row::Tool)
+        .map(|(_, n)| *n)
+}
+
+/// A bootloader (the stage that runs before a board's program, then re-enumerates as it).
+pub fn bootloader(vid: u16, pid: u16) -> Option<&'static str> {
+    const MORE: [(u16, u16, &str); 2] = [
+        (0x0483, 0xDF11, "STM32 DFU bootloader"),
+        (0x16D0, 0x0753, "Digispark micronucleus bootloader"),
+    ];
+    MORE.iter()
+        .find(|(v, p, _)| (*v, *p) == (vid, pid))
+        .map(|(.., n)| *n)
+        .or_else(|| {
+            tool(vid, pid).filter(|n| {
+                let l = n.to_lowercase();
+                l.contains("bootloader") || l.contains("bootsel") || l.contains("dfu")
+            })
+        })
+}
+
 /// Vendors that make one kind of thing.
 const VENDORS: &[(u16, Kind, &str)] = &[
     (0x1366, Kind::Debug, "SEGGER (J-Link)"),
@@ -379,10 +454,21 @@ pub fn clues(r: &DeviceReport) -> Vec<Clue> {
         }
     }
     if let (Some(v), Some(p)) = (r.vid, r.pid) {
+        let mut by_id = false;
         if let Some((.., k, name)) = CHIPS.iter().find(|(cv, cp, ..)| (*cv, *cp) == (v, p)) {
             put(*k, format!("its ID {v:04X}:{p:04X} is a {name}"));
-        } else if let Some((_, k, name)) = VENDORS.iter().find(|(cv, ..)| *cv == v) {
-            put(*k, format!("its vendor ID {v:04X} is {name}"));
+            by_id = true;
+        }
+        for (row, name) in rows(v, p) {
+            if let Row::Chip(k) = row {
+                put(*k, format!("its ID {v:04X}:{p:04X} is {name}"));
+                by_id = true;
+            }
+        }
+        if !by_id {
+            if let Some((_, k, name)) = VENDORS.iter().find(|(cv, ..)| *cv == v) {
+                put(*k, format!("its vendor ID {v:04X} is {name}"));
+            }
         }
     }
     let mut names: Vec<(&str, String)> = Vec::new();
@@ -435,6 +521,28 @@ pub fn unexplained(r: &DeviceReport, clues: &[Clue]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_table_names_chips_tools_and_bootloaders() {
+        assert!(
+            rows(0x0BDA, 0x8812)
+                .iter()
+                .any(|(r, _)| *r == Row::Chip(Kind::WiFi))
+        );
+        assert!(
+            rows(0x0403, 0x6001)
+                .iter()
+                .any(|(r, _)| *r == Row::Chip(Kind::Serial))
+        );
+        assert!(tool(0xF000, 0xFF01).is_some_and(|n| n.contains("Bash Bunny")));
+        assert!(
+            tool(0x046D, 0xC529).is_none(),
+            "a real Logitech ID is no tool by itself"
+        );
+        assert!(bootloader(0x2341, 0x0036).is_some());
+        assert!(bootloader(0x2E8A, 0x0003).is_some());
+        assert!(table().len() > 2500);
+    }
 
     #[test]
     fn names_say_what_a_device_is() {

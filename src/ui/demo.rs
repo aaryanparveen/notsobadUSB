@@ -1348,4 +1348,80 @@ mod verdict_tests {
             unknown.risk.summary
         );
     }
+
+    #[test]
+    fn a_flipper_badusb_default_is_named_whatever_id_it_borrows() {
+        // Logitech's 046D:C529, no serial, self-powered 500 mA, one boot keyboard with 16-byte
+        // interrupt IN and OUT endpoints.
+        let f = held(|r| {
+            set_ids(
+                r,
+                0x046D,
+                0xC529,
+                0x0100,
+                "Flipper Devices Inc.",
+                "Flipper Zero",
+                None,
+            );
+            let mut cfg = config_raw(&[(0x03, 1, 1, &[(0x81, 3, 16, 2), (0x01, 3, 16, 2)])], 500);
+            cfg[7] = 0xC0; // self-powered
+            r.usb = Some(usb(
+                device_raw(0x0200, 0, 0x046D, 0xC529, 0x0100, 64),
+                cfg,
+                Speed::Full,
+                3,
+                "Flipper Devices Inc.",
+                "Flipper Zero",
+                None,
+            ));
+        });
+        assert!(
+            f.risk
+                .reasons
+                .iter()
+                .any(|x| x.text.starts_with("Matches the Flipper Zero")),
+            "{:?}",
+            f.risk.reasons
+        );
+        assert!(f.risk.level >= Level::Caution);
+        // Linux gadget leftovers.
+        let g = held(|r| {
+            let m = "Linux 5.10.17+ with 20980000.usb";
+            set_ids(
+                r,
+                0x1D6B,
+                0x0104,
+                0x0510,
+                m,
+                "Multifunction Composite Gadget",
+                None,
+            );
+            r.usb = Some(usb(
+                device_raw(0x0200, 0xEF, 0x1D6B, 0x0104, 0x0510, 64),
+                config_raw(
+                    &[
+                        (0x02, 0x06, 0, &[(0x81, 3, 16, 9)]),
+                        (0x0A, 0, 0, &[(0x82, 2, 512, 0), (0x02, 2, 512, 0)]),
+                    ],
+                    500,
+                ),
+                Speed::High,
+                3,
+                m,
+                "Multifunction Composite Gadget",
+                None,
+            ));
+        });
+        assert!(
+            g.risk
+                .reasons
+                .iter()
+                .any(|x| x.text.starts_with("Runs Linux's USB gadget stack"))
+        );
+        assert!(
+            g.risk.reasons.iter().any(|x| x.text.contains("1D6B:0104")),
+            "{:?}",
+            g.risk.reasons
+        );
+    }
 }

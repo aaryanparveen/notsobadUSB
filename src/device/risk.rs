@@ -144,6 +144,462 @@ fn borrowed_id(name: &str) -> bool {
     not_typing.iter().any(|w| n.contains(w)) && !typing.iter().any(|w| n.contains(w))
 }
 
+/// Vendor IDs of maker boards and shared open-hardware pools (an honest identity there is a
+/// programmable board, not a brand being impersonated).
+const MAKER_VIDS: [u16; 12] = [
+    0x2341, 0x2A03, 0x1B4F, 0x16C0, 0x16D0, 0x239A, 0x2E8A, 0x1209, 0xCAFE, 0x303A, 0x1D50, 0x1D6B,
+];
+
+/// The checks gathered by the research (see data/chip_ids.tsv for the ID table): tool and
+/// bootloader IDs, Linux gadget leftovers, firmware-library fingerprints, a known tool's
+/// default shape, chip IDs that present what that chip can't, endpoint and alternate-setting
+/// sanity, and a fuller reading of HID report descriptors. Each only ever adds.
+fn research_checks(
+    r: &DeviceReport,
+    kb: bool,
+    mouse: bool,
+    disk: bool,
+    add: &mut dyn FnMut(i32, String),
+) {
+    use super::kind::{self, Kind as K, Row};
+    let (vid, pid) = (r.vid.unwrap_or(0), r.pid.unwrap_or(0));
+    // A tool's or board's default ID (the curated attack list has its own line).
+    if r.attack_match.is_none() {
+        if let Some(t) = kind::tool(vid, pid) {
+            add(
+                20,
+                format!("Its ID {vid:04X}:{pid:04X} is {t}: a programmable board or attack tool"),
+            );
+        }
+    }
+    let Some(u) = &r.usb else {
+        return;
+    };
+    let lower = |o: &Option<String>| o.as_deref().unwrap_or("").to_lowercase();
+    let (mfr, prod, serial) = (
+        lower(&u.manufacturer),
+        lower(&u.product),
+        u.serial.clone().unwrap_or_default(),
+    );
+    let names: Vec<String> = u
+        .config
+        .iter()
+        .flat_map(|c| c.interfaces.iter().filter_map(|i| i.name.clone()))
+        .collect();
+    let named = |w: &str| names.iter().any(|n| n.to_lowercase().contains(w));
+    // Linux's USB gadget stack left on its defaults: a small computer posing as a device.
+    const GADGET_IFS: [&str; 9] = [
+        "rndis communications control",
+        "rndis ethernet data",
+        "cdc ethernet control model (ecm)",
+        "cdc ethernet data",
+        "cdc network control model (ncm)",
+        "cdc network data",
+        "cdc abstract control model (acm)",
+        "cdc acm data",
+        "cdc serial",
+    ];
+    let linux_mfr = mfr.starts_with("linux ") && mfr.contains(" with ");
+    if linux_mfr || GADGET_IFS.iter().any(|g| named(g)) {
+        add(
+            if kb { 35 } else { 25 },
+            "Runs Linux's USB gadget stack with its default strings: a small computer posing as a device (Pi Zero, Bash Bunny, P4wnP1, Key Croc)".into(),
+        );
+    }
+    // Defaults of injection frameworks and maker libraries.
+    let brand = !MAKER_VIDS.contains(&vid) && super::ids::vendor_name(vid).is_some();
+    let mut lib: Option<&str> = None;
+    if mfr == "usb input device" && prod == "usb input device" {
+        lib = Some(if serial == "111111111111" {
+            "USB Rubber Ducky defaults (\"USB Input Device\", serial 111111111111)"
+        } else {
+            "USB Rubber Ducky default strings (\"USB Input Device\")"
+        });
+    } else if mfr.contains("mame82")
+        || prod.contains("p4wnp1")
+        || serial == "deadbeef1337"
+        || serial == "deadbeefdeadbeef"
+    {
+        lib = Some("P4wnP1 defaults");
+    } else if mfr.contains("digistump") || prod == "digikey" {
+        lib = Some("Digispark DigiKeyboard defaults");
+    } else if mfr.contains("teensyduino") {
+        lib = Some("Teensyduino");
+    } else if mfr.contains("tinyusb") || prod.contains("tinyusb") {
+        lib = Some("TinyUSB example defaults");
+    } else if named("circuitpython") {
+        lib = Some("CircuitPython (pico-ducky and similar)");
+    } else if serial.len() == 5
+        && serial.starts_with("HID")
+        && serial[3..].bytes().all(|b| (b'A'..=b'P').contains(&b))
+    {
+        lib = Some("Arduino's HID library (serial HIDxx)");
+    } else if names.iter().any(|n| n == "Reset") && mfr.contains("raspberry pi") {
+        lib = Some("the Raspberry Pi Pico SDK");
+    }
+    if let Some(l) = lib {
+        if brand {
+            add(
+                35,
+                format!(
+                    "Firmware fingerprint of {l} under {}'s vendor ID: an impersonation",
+                    super::ids::vendor_name(vid).unwrap_or("a brand")
+                ),
+            );
+        } else {
+            add(
+                20,
+                format!("Firmware fingerprint of {l}: a programmable injector"),
+            );
+        }
+    }
+    let Some(c) = &u.config else {
+        return;
+    };
+    let self_powered = c.attributes & 0x40 != 0;
+    let boot_kb: Vec<_> = c
+        .interfaces
+        .iter()
+        .filter(|i| i.alt == 0 && i.class == 3 && i.protocol == 1)
+        .collect();
+    // The Flipper Zero's BadUSB default: Logitech's ID, no serial, self-powered at 500 mA, one
+    // boot keyboard with 16-byte interrupt IN and OUT endpoints.
+    if (vid, pid) == (0x046D, 0xC529)
+        && u.serial.is_none()
+        && self_powered
+        && c.interfaces.iter().filter(|i| i.alt == 0).count() == 1
+        && boot_kb.len() == 1
+        && boot_kb[0]
+            .endpoints
+            .iter()
+            .filter(|e| e.attributes & 3 == 3 && e.max_packet == 16)
+            .count()
+            == 2
+    {
+        add(35, "Matches the Flipper Zero's BadUSB default: Logitech's ID with no serial, self-powered at 500 mA, one boot keyboard with 16-byte IN and OUT endpoints".into());
+    } else if kb && self_powered {
+        add(
+            10,
+            "A self-powered keyboard: it says it has its own power supply, which keyboards don't"
+                .into(),
+        );
+    }
+    if kb && c.attributes & 0x20 == 0 {
+        add(
+            5,
+            "A keyboard that can't wake the PC (no remote wakeup), unlike most real ones".into(),
+        );
+    }
+    // A known chip's ID presenting what that chip can't.
+    let chips: Vec<&str> = kind::rows(vid, pid)
+        .iter()
+        .filter(|(r, _)| {
+            matches!(
+                r,
+                Row::Chip(K::WiFi | K::Ethernet | K::Serial | K::Radio | K::Bluetooth)
+            )
+        })
+        .map(|(_, n)| *n)
+        .collect();
+    if let Some(chip) = chips.first() {
+        if kb {
+            add(
+                35,
+                format!("Its ID is {chip}, but it presents a keyboard: that chip can't type"),
+            );
+        } else if disk {
+            add(15, format!("Its ID is {chip}, but it presents storage"));
+        }
+    }
+    // Endpoint sanity.
+    let mp0 = u.device.max_packet0;
+    let bad_mp0 = match u.speed {
+        super::usb::Speed::Low => mp0 != 8,
+        super::usb::Speed::Full => ![8, 16, 32, 64].contains(&mp0),
+        super::usb::Speed::High => mp0 != 64,
+        _ => false,
+    };
+    if bad_mp0 {
+        add(
+            10,
+            format!(
+                "Endpoint 0 size {mp0} is not allowed at {}",
+                u.speed.short()
+            ),
+        );
+    }
+    for i in c.interfaces.iter().filter(|i| i.class == 3) {
+        if i.endpoints.iter().any(|e| e.attributes & 3 == 2) {
+            add(
+                10,
+                format!(
+                    "HID interface {} has bulk endpoints (HID uses interrupt endpoints)",
+                    i.number
+                ),
+            );
+            break;
+        }
+    }
+    if matches!(u.speed, super::usb::Speed::Low)
+        && c.interfaces.iter().any(|i| {
+            i.endpoints
+                .iter()
+                .any(|e| e.attributes & 3 == 3 && e.interval < 10)
+        })
+    {
+        add(
+            5,
+            "Low-speed interrupt endpoint polled faster than every 10 ms (not allowed)".into(),
+        );
+    }
+    // Alternate settings of another class: a function switched on later.
+    for i in c.interfaces.iter().filter(|i| i.alt != 0) {
+        if let Some(base) = c
+            .interfaces
+            .iter()
+            .find(|b| b.number == i.number && b.alt == 0)
+        {
+            if base.class != i.class {
+                add(
+                    15,
+                    format!(
+                        "Interface {} has an alternate setting of another class ({:02X} under {:02X}): a function that can be switched on later",
+                        i.number, i.class, base.class
+                    ),
+                );
+                break;
+            }
+        }
+    }
+    // Interface associations that misname what they group.
+    for a in &c.iads {
+        if let Some(first) = c
+            .interfaces
+            .iter()
+            .find(|i| i.number == a.first && i.alt == 0)
+        {
+            if first.class != a.class
+                && !(a.class == 0x02 && first.class == 0x0A)
+                && !(a.class == 0x0E || a.class == 0x01)
+            {
+                add(
+                    10,
+                    format!(
+                        "An interface association says class {:02X} but its first interface is {:02X}",
+                        a.class, first.class
+                    ),
+                );
+                break;
+            }
+        }
+    }
+    // A fuller reading of the HID report descriptors (only ever raises).
+    for i in c.interfaces.iter().filter(|i| i.alt == 0 && i.class == 3) {
+        let Some(rd) = i.report_descriptor.as_deref() else {
+            continue;
+        };
+        let h = hid_scan(rd);
+        if let Some(what) = h.abuse {
+            add(
+                20,
+                format!(
+                    "Interface {}'s report descriptor breaks the HID rules ({what}): hand-made, or aimed at the parser",
+                    i.number
+                ),
+            );
+        }
+        if h.keys_elsewhere {
+            add(
+                15,
+                format!(
+                    "Interface {} hides keyboard keys in a non-keyboard collection",
+                    i.number
+                ),
+            );
+        }
+        if h.app_launch && !kb {
+            add(
+                if mouse { 10 } else { 20 },
+                format!(
+                    "Interface {} can press app-launch and system keys (browser, search, power) without being a keyboard",
+                    i.number
+                ),
+            );
+        }
+        if h.keyboard && !h.led && h.minimal {
+            add(
+                15,
+                format!(
+                    "Interface {} is a bare-bones keyboard (tiny key array, no LEDs): how injection libraries write them",
+                    i.number
+                ),
+            );
+        }
+    }
+}
+
+/// What a HID report descriptor holds, read item by item (only ever used to raise the verdict).
+#[derive(Default, Debug)]
+pub struct HidScan {
+    pub keyboard: bool,
+    pub led: bool,
+    /// A key array of at most 2 keys, or one that stops at 0x73, without LEDs (with `led`).
+    pub minimal: bool,
+    /// Keyboard-page keys inside a collection that is not a keyboard.
+    pub keys_elsewhere: bool,
+    /// Consumer app-launch/AC usages or system power/sleep.
+    pub app_launch: bool,
+    /// The first broken rule found.
+    pub abuse: Option<&'static str>,
+}
+
+pub fn hid_scan(rd: &[u8]) -> HidScan {
+    let mut h = HidScan::default();
+    let (mut page, mut stack): (u32, Vec<u32>) = (0, Vec::new());
+    let (mut lmin, mut lmax, mut rsize, mut rcount): (i64, i64, u32, u32) = (0, 0, 0, 0);
+    let mut usages: Vec<(u32, u32)> = Vec::new();
+    let mut umin: Option<(u32, u32)> = None;
+    let mut depth = 0usize;
+    let mut tlc: (u32, u32) = (0, 0);
+    let mut i = 0usize;
+    let abuse = |h: &mut HidScan, w: &'static str| {
+        if h.abuse.is_none() {
+            h.abuse = Some(w);
+        }
+    };
+    while i < rd.len() {
+        let b = rd[i];
+        if b == 0xFE {
+            abuse(&mut h, "a long item");
+            let n = rd.get(i + 1).copied().unwrap_or(0) as usize;
+            i += 3 + n;
+            continue;
+        }
+        let size = match b & 3 {
+            3 => 4,
+            n => n as usize,
+        };
+        if size > 0 && i + 1 + size > rd.len() {
+            abuse(&mut h, "an item cut off at the end");
+            break;
+        }
+        let mut v: u32 = 0;
+        for k in 0..size {
+            v |= u32::from(rd.get(i + 1 + k).copied().unwrap_or(0)) << (8 * k);
+        }
+        let signed = match size {
+            1 => i64::from(v as u8 as i8),
+            2 => i64::from(v as u16 as i16),
+            4 => i64::from(v as i32),
+            _ => 0,
+        };
+        let (pg, us) = if size == 4 {
+            (v >> 16, v & 0xFFFF)
+        } else {
+            (page, v)
+        };
+        match b & 0xFC {
+            // Main items.
+            0x80 | 0x90 | 0xB0 => {
+                let input = b & 0xFC == 0x80;
+                let output = b & 0xFC == 0x90;
+                let mut all: Vec<(u32, u32)> = usages.clone();
+                if let Some(m) = umin {
+                    all.push(m);
+                }
+                let keys = all.iter().any(|(p, _)| *p == 0x07);
+                if input && keys {
+                    if tlc == (0x01, 6) || tlc == (0x01, 7) {
+                        h.keyboard = true;
+                        if v & 2 == 0 && (rcount <= 2 || lmax <= 0x73) {
+                            h.minimal = true;
+                        }
+                    } else {
+                        h.keys_elsewhere = true;
+                    }
+                }
+                if output && all.iter().any(|(p, _)| *p == 0x08) {
+                    h.led = true;
+                }
+                if input
+                    && all.iter().any(|(p, u)| {
+                        (*p == 0x0C && (0x180..=0x29F).contains(u))
+                            || (*p == 0x01 && (*u == 0x81 || *u == 0x82))
+                    })
+                {
+                    h.app_launch = true;
+                }
+                if rsize > 32 {
+                    abuse(&mut h, "a field wider than 32 bits");
+                }
+                if lmin > lmax && !(lmin >= 0 && lmax < 0) {
+                    abuse(&mut h, "a logical minimum above its maximum");
+                }
+                usages.clear();
+                umin = None;
+            }
+            0xA0 => {
+                if depth == 0 {
+                    tlc = usages.first().copied().unwrap_or((page, 0));
+                }
+                depth += 1;
+                if depth > 8 {
+                    abuse(&mut h, "collections nested more than 8 deep");
+                }
+                usages.clear();
+                umin = None;
+            }
+            0xC0 => {
+                if depth == 0 {
+                    abuse(&mut h, "an End Collection with no collection open");
+                } else {
+                    depth -= 1;
+                }
+            }
+            0xD0 | 0xE0 | 0xF0 => abuse(&mut h, "a reserved main item"),
+            // Global items.
+            0x04 => page = v,
+            0x14 => lmin = signed,
+            0x24 => {
+                lmax = if size > 0 && signed < 0 && lmin >= 0 {
+                    i64::from(v)
+                } else {
+                    signed
+                }
+            }
+            0x74 => rsize = v,
+            0x84 if v == 0 => abuse(&mut h, "report ID 0"),
+            0x94 => {
+                rcount = v;
+            }
+            0xA4 => stack.push(page),
+            0xB4 => match stack.pop() {
+                Some(p) => page = p,
+                None => abuse(&mut h, "a Pop with nothing pushed"),
+            },
+            // Local items.
+            0x08 => usages.push((pg, us)),
+            0x18 => umin = Some((pg, us)),
+            0x28 => {
+                if let Some((p0, u0)) = umin {
+                    if pg == p0 && u0 > us {
+                        abuse(&mut h, "a usage minimum above its maximum");
+                    }
+                }
+                if umin.is_none() {
+                    umin = Some((pg, us));
+                }
+            }
+            _ => {}
+        }
+        i += 1 + size;
+    }
+    if depth != 0 {
+        abuse(&mut h, "collections left open");
+    }
+    h
+}
+
 /// Control, zero-width or direction-changing characters: invisible, or reorder what is shown.
 fn hides_chars(s: &str) -> bool {
     s.chars().any(|c| {
@@ -514,7 +970,7 @@ pub fn assess(r: &DeviceReport, b: &Behaviour) -> Risk {
             {
                 if i.report_descriptor.as_deref().is_some_and(hid_keyboard) {
                     add(
-                        20,
+                        30,
                         format!(
                             "Interface {} says it is a mouse, but its report descriptor makes it a keyboard",
                             i.number
@@ -565,6 +1021,8 @@ pub fn assess(r: &DeviceReport, b: &Behaviour) -> Risk {
             }
         }
     }
+    research_checks(r, kb, mouse, disk, &mut add);
+
     // What its ID is registered as against what it presents (keyboards have their own rule).
     if let Some(name) = r
         .vid
@@ -713,7 +1171,15 @@ pub fn assess(r: &DeviceReport, b: &Behaviour) -> Risk {
             }
         }
     }
-    if let Some(vid) = r.vid {
+    if let Some(who) = r.vid.and_then(super::ids::unallocated_vendor) {
+        add(
+            30,
+            format!(
+                "Vendor ID {:04X} was never allocated by the USB-IF: it is {who}",
+                r.vid.unwrap_or(0)
+            ),
+        );
+    } else if let Some(vid) = r.vid {
         if super::ids::registered_vendor(vid).is_none() && super::ids::vendor_name(vid).is_none() {
             add(
                 if kb { 10 } else { 5 },
@@ -1019,6 +1485,62 @@ pub fn more_about(text: &str) -> Option<&'static str> {
             "Its ID is registered as",
             "The ID belongs to a product of another kind: IDs get borrowed to look familiar.",
         ),
+        (
+            "Typed a payload",
+            "What it typed matches the families of public keystroke-injection payloads (hidden PowerShell, download-and-run, Defender tampering, credential theft, exfiltration, covering tracks).",
+        ),
+        (
+            "Handed out",
+            "Known implants (Bash Bunny, WiFi Pineapple, P4wnP1) hand out these networks by default.",
+        ),
+        (
+            "Its disk answers as Linux",
+            "A real flash controller names its maker; Linux's gadget driver answers with its own default name.",
+        ),
+        (
+            "Its ID ",
+            "Default IDs of programmable boards and injection tools; changeable, but often left as shipped.",
+        ),
+        (
+            "Runs Linux's USB gadget stack",
+            "Linux gadgets fill in their manufacturer and interface names by default; real products replace them.",
+        ),
+        (
+            "Firmware fingerprint",
+            "Injection frameworks and maker libraries leave recognisable strings and serials behind.",
+        ),
+        (
+            "Matches the Flipper Zero",
+            "The Flipper's BadUSB app borrows a Logitech ID but keeps its own descriptor shape.",
+        ),
+        (
+            "A self-powered keyboard",
+            "Keyboards take their power from the port; a microcontroller board's default descriptor often says otherwise.",
+        ),
+        (
+            "A keyboard that can't wake",
+            "Keyboards are expected to wake the PC; some injection cables can't be configured to.",
+        ),
+        (
+            "Endpoint 0 size",
+            "The USB spec fixes endpoint 0's size per speed; other values come from hand-written firmware.",
+        ),
+        (
+            "HID interface",
+            "HID uses interrupt endpoints; bulk endpoints on it carry something else.",
+        ),
+        (
+            "Low-speed interrupt",
+            "Low-speed endpoints may not be polled faster than every 10 ms.",
+        ),
+        (
+            "An interface association",
+            "Interface associations tell Windows how to group and name functions; a wrong class mislabels one.",
+        ),
+        (
+            "Vendor ID",
+            "Every legitimate vendor ID is assigned by the USB-IF; some tools use IDs that never were.",
+        ),
     ];
     MORE.iter()
         .find(|(k, _)| text.starts_with(k))
@@ -1053,6 +1575,12 @@ pub struct Seen {
     pub past_end: bool,
     /// "its USB strings say SanDisk, its disk says Kingston".
     pub brand_mismatch: Option<String>,
+    /// What a typed payload does: "hidden PowerShell", "download and run"...
+    pub payload: Vec<String>,
+    /// The DHCP network of a known implant it handed out.
+    pub implant_net: Option<String>,
+    /// Its disk answers as Linux's file-storage gadget.
+    pub gadget_disk: bool,
 }
 
 /// `base` (from the descriptors) with what was seen laid over it; recomputed as it happens.
@@ -1138,6 +1666,19 @@ pub fn with_seen(base: &Risk, s: &Seen) -> Risk {
     if let Some(b) = &s.brand_mismatch {
         add(15, format!("Brands disagree: {b}"));
     }
+    if !s.payload.is_empty() {
+        add(40, format!("Typed a payload: {}", s.payload.join(", ")));
+    }
+    if let Some(n) = &s.implant_net {
+        add(35, format!("Handed out {n}"));
+    }
+    if s.gadget_disk {
+        add(
+            25,
+            "Its disk answers as Linux's \"File-Stor Gadget\": a computer posing as a flash drive"
+                .into(),
+        );
+    }
     if s.listing_incomplete {
         add(5, "Its file listing is incomplete".into());
     }
@@ -1159,7 +1700,9 @@ pub fn with_seen(base: &Risk, s: &Seen) -> Risk {
     };
     let level = base.level.max(from_score);
     reasons.sort_by(|a, b| b.weight.cmp(&a.weight));
-    let summary = if s.keys > 0 && (s.alt_codes > 0 || !s.launchers.is_empty()) {
+    let summary = if !s.payload.is_empty() {
+        "It typed an attack payload while captured. Keep it unplugged.".into()
+    } else if s.keys > 0 && (s.alt_codes > 0 || !s.launchers.is_empty()) {
         "It typed commands while captured: a keystroke-injection tool. Keep it unplugged.".into()
     } else if s.net_hijack {
         "It tried to take over network traffic. Keep it unplugged.".into()
@@ -1218,6 +1761,37 @@ mod tests {
         assert!(hid_keyboard(&[
             0x06, 0x00, 0xFF, 0x09, 0x01, 0xA1, 0x01, 0x05, 0x07, 0x19, 0xE0, 0xC0
         ]));
+    }
+
+    #[test]
+    fn hid_descriptors_are_scanned_item_by_item() {
+        // The HID spec's boot keyboard (Appendix B.1): a keyboard with LEDs, nothing broken.
+        let boot: [u8; 63] = [
+            0x05, 0x01, 0x09, 0x06, 0xA1, 0x01, 0x05, 0x07, 0x19, 0xE0, 0x29, 0xE7, 0x15, 0x00,
+            0x25, 0x01, 0x75, 0x01, 0x95, 0x08, 0x81, 0x02, 0x95, 0x01, 0x75, 0x08, 0x81, 0x01,
+            0x95, 0x05, 0x75, 0x01, 0x05, 0x08, 0x19, 0x01, 0x29, 0x05, 0x91, 0x02, 0x95, 0x01,
+            0x75, 0x03, 0x91, 0x01, 0x95, 0x06, 0x75, 0x08, 0x15, 0x00, 0x25, 0x65, 0x05, 0x07,
+            0x19, 0x00, 0x29, 0x65, 0x81, 0x00, 0xC0,
+        ];
+        let h = hid_scan(&boot);
+        assert!(
+            h.keyboard && h.led && h.abuse.is_none() && !h.keys_elsewhere,
+            "{h:?}"
+        );
+        // Keys in a vendor collection.
+        let v = hid_scan(&[
+            0x06, 0x00, 0xFF, 0x09, 0x01, 0xA1, 0x01, 0x05, 0x07, 0x19, 0x00, 0x29, 0x65, 0x81,
+            0x00, 0xC0,
+        ]);
+        assert!(v.keys_elsewhere && !v.keyboard);
+        // App launch from a consumer collection.
+        let c = hid_scan(&[
+            0x05, 0x0C, 0x09, 0x01, 0xA1, 0x01, 0x0A, 0x96, 0x01, 0x81, 0x00, 0xC0,
+        ]);
+        assert!(c.app_launch);
+        // Broken: End Collection with nothing open; report ID 0.
+        assert!(hid_scan(&[0xC0]).abuse.is_some());
+        assert!(hid_scan(&[0x85, 0x00]).abuse.is_some());
     }
 
     #[test]
