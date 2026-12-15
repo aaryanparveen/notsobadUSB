@@ -6330,7 +6330,10 @@ pub(crate) mod tests {
         assert!(find(&f, "\\dir").dir);
         assert_eq!(find(&f, "\\dir\\run.ps1").flags, ["script"]);
         // Its valid data length is shorter than its size: flagged.
-        assert_eq!(find(&f, "\\after.lnk").flags, ["shortcut", "past-valid-data"]);
+        assert_eq!(
+            find(&f, "\\after.lnk").flags,
+            ["shortcut", "past-valid-data"]
+        );
         assert_eq!(ents(&f).len(), 4, "{:#?}", ents(&f));
         assert!(incs(&f).is_empty());
         assert!(notes(&f).is_empty(), "{:?}", notes(&f));

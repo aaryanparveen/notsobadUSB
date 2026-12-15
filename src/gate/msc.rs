@@ -1424,11 +1424,13 @@ fn run_read(m: Msc, req: &ReadRequest, out: &Out, stop: &AtomicBool) {
     };
     // The file's on-disk details, kept when the walk reaches it (sent with a preview).
     let matched = std::cell::Cell::new(false);
+    let listed_size = std::cell::Cell::new(u64::MAX);
     let info: std::cell::RefCell<Vec<(&'static str, String)>> = Default::default();
     let mut want = |e: &Entry| {
         let hit = e.volume == vol && e.path == path && e.deleted == del && !e.dir;
         if hit && !matched.get() {
             matched.set(true);
+            listed_size.set(e.size);
             *info.borrow_mut() = e.ondisk.clone();
         }
         hit
@@ -1460,8 +1462,17 @@ fn run_read(m: Msc, req: &ReadRequest, out: &Out, stop: &AtomicBool) {
         }
     }
     if !found && matched.get() {
-        // Listed, with no data to stream: an empty file.
-        return end(0, 0, "ok");
+        // Listed with no data streamed: an empty file only if it is listed as empty and the
+        // walk was neither stopped nor cut; otherwise its data could not be read.
+        return if listed_size.get() == 0 && !cut && !stop.load(Ordering::Acquire) {
+            end(0, 0, "ok")
+        } else {
+            end(
+                listed_size.get().min(u64::MAX - 1),
+                0,
+                "its data could not be read",
+            )
+        };
     }
     if !found {
         return end(0, 0, "not found (deleted, a folder, or not readable)");
