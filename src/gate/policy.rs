@@ -182,6 +182,11 @@ fn stored_parent(instance: &str) -> Option<String> {
     cfg::prop_str(dn, &DEVPKEY_Device_Parent).map(|s| s.to_uppercase())
 }
 
+/// A USB device of its own (USB\VID_...\..., not one of its &MI_ functions).
+fn is_usb_device_root(id_upper: &str) -> bool {
+    id_upper.starts_with("USB\\") && !id_upper.contains("&MI_")
+}
+
 /// The kept instance IDs plus every phantom whose stored parent chain leads to one of them.
 fn with_children(keep: &BTreeSet<String>, phantoms: &[String]) -> BTreeSet<String> {
     let mut out: BTreeSet<String> = keep.iter().map(|k| k.to_uppercase()).collect();
@@ -189,6 +194,11 @@ fn with_children(keep: &BTreeSet<String>, phantoms: &[String]) -> BTreeSet<Strin
     loop {
         let before = out.len();
         for (id, parent) in &links {
+            // Never another USB device (e.g. one that was plugged in behind a kept hub): only
+            // the kept device's own functions (MI_xx, HID, storage nodes).
+            if is_usb_device_root(id) {
+                continue;
+            }
             if parent.as_ref().is_some_and(|p| out.contains(p)) {
                 out.insert(id.clone());
             }
@@ -844,5 +854,9 @@ mod keep_tests {
         assert!(got.contains(&child), "{child} not kept under {parent}");
         let none = super::with_children(&std::collections::BTreeSet::new(), &ids);
         assert!(none.is_empty());
+        // A kept hub never brings the devices behind it along.
+        let hubs: std::collections::BTreeSet<String> = ids.iter().filter(|i| i.to_uppercase().contains("ROOT_HUB")).map(|i| i.to_uppercase()).collect();
+        let behind = super::with_children(&hubs, &ids);
+        assert!(behind.iter().all(|i| hubs.contains(i) || !super::is_usb_device_root(i)), "{behind:?}");
     }
 }
