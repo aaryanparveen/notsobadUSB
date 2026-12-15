@@ -1,6 +1,8 @@
-//! CD/DVD images, read-only: lists the files of an ISO 9660 volume (with Joliet and Rock Ridge
-//! names). BadUSB devices emulate a CD-ROM (SCSI device type 5) to put an autorun launcher in
-//! front of the user; this shows what that disc holds without Windows mounting it.
+//! CD/DVD images, read-only: lists the files of an ISO 9660 volume under the names Windows
+//! shows (Joliet when present, else the primary ISO 9660 names; Rock Ridge names are reported
+//! alongside, never used). BadUSB devices emulate a CD-ROM (SCSI device type 5) to put an
+//! autorun launcher in front of the user; this shows what that disc holds without Windows
+//! mounting it. A UDF tree (what Windows mounts on a bridge disc) is detected, not parsed.
 //!
 //! Pure: every byte comes through `Sectors` (2048-byte sectors) and is treated as hostile.
 //! Reads are bounded (per directory and in total), every index is checked, and the directory
@@ -38,8 +40,11 @@ pub struct IsoEntry {
     /// Recording date as stored, `YYYY-MM-DD HH:MM`.
     pub modified: Option<String>,
     /// "executable", "script", "shortcut", "autorun", "double-extension", "rtl-override",
-    /// "hidden-dir".
+    /// "hidden-dir": always from the name Windows shows (`path`).
     pub flags: Vec<&'static str>,
+    /// The Rock Ridge name (what Linux and macOS show), when it differs from the listed one.
+    /// Information only: Windows ignores Rock Ridge.
+    pub rr_name: Option<String>,
 }
 
 /// What the volume descriptors say.
@@ -58,13 +63,18 @@ pub struct IsoVolume {
     /// Logical block size (512, 1024 or 2048).
     pub block_size: u32,
     pub joliet: bool,
-    /// Rock Ridge names found on the primary tree (only looked for without Joliet).
+    /// Rock Ridge names found on the primary tree (only looked for without Joliet). They are
+    /// reported per entry ([`IsoEntry::rr_name`]), never listed: Windows ignores them.
     pub rock_ridge: bool,
     /// An El Torito boot record is present.
     pub bootable: bool,
-    /// UDF descriptors follow the ISO ones (a UDF bridge disc; only the ISO side is listed).
+    /// UDF descriptors follow the ISO ones (a UDF bridge disc). Windows mounts the UDF side;
+    /// only the ISO side is listed here, so the listing may not be what Windows shows.
     pub udf: bool,
-    /// Which names are listed: "Joliet" (what Windows shows), "Rock Ridge" or "ISO 9660".
+    /// The volume descriptors were not all looked at (a read failed, or there were more than
+    /// this reader looks at), so a UDF tree after them would go unnoticed: why.
+    pub descriptors_incomplete: Option<String>,
+    /// Which names are listed: "Joliet" or "ISO 9660" (what Windows shows either way).
     pub tree: &'static str,
     root: Dir,
     rr_skip: usize,
@@ -93,8 +103,10 @@ impl Default for Limits {
 pub struct Listing {
     /// Entries emitted.
     pub entries: usize,
-    /// A limit stopped the listing early.
+    /// Something was not listed: a limit, an unreadable or oversized folder, an over-long path.
     pub truncated: bool,
+    /// Why, for each thing not listed (at most 32; `truncated` is set whenever one is added).
+    pub incomplete: Vec<String>,
     /// Bytes read from the device.
     pub read_bytes: u64,
     /// Anything odd: loops, unreadable directories, limits hit (at most 32).
@@ -431,13 +443,22 @@ pub fn open(dev: &mut dyn Sectors) -> Result<IsoVolume, String> {
     let mut pvd: Option<Vec<u8>> = None;
     let mut svd: Option<Vec<u8>> = None;
     let mut ended = false;
+    // Whether the descriptor sequence was seen to its end (a terminator, or a sector that is
+    // not a descriptor): otherwise a UDF tree after the last one looked at would go unseen.
+    let mut seen_end = false;
     for lba in 16..16 + MAX_DESCRIPTORS {
         let s = match rd.sectors(lba, 1) {
             Ok(s) => s,
             Err(e) if pvd.is_none() && svd.is_none() => {
                 return Err(format!("no volume descriptor ({e})"));
             }
-            Err(_) => break,
+            Err(e) => {
+                v.descriptors_incomplete = Some(format!(
+                    "volume descriptor at sector {lba} not read ({e}): a UDF tree would go unseen"
+                ));
+                seen_end = true;
+                break;
+            }
         };
         let id = &s[1..6];
         if id != b"CD001" {
@@ -448,7 +469,10 @@ pub fn open(dev: &mut dyn Sectors) -> Result<IsoVolume, String> {
                     v.udf = true;
                     continue;
                 }
-                b"TEA01" => break,
+                b"TEA01" => {
+                    seen_end = true;
+                    break;
+                }
                 _ if pvd.is_none() && svd.is_none() => {
                     return Err(if v.udf {
                         "UDF only (no ISO 9660 side): not listed".into()
@@ -456,7 +480,10 @@ pub fn open(dev: &mut dyn Sectors) -> Result<IsoVolume, String> {
                         "not an ISO 9660 volume".into()
                     });
                 }
-                _ => break,
+                _ => {
+                    seen_end = true;
+                    break;
+                }
             }
         }
         if ended {
@@ -475,6 +502,11 @@ pub fn open(dev: &mut dyn Sectors) -> Result<IsoVolume, String> {
             255 => ended = true,
             _ => {}
         }
+    }
+    if !seen_end {
+        v.descriptors_incomplete = Some(format!(
+            "more than {MAX_DESCRIPTORS} volume descriptors: later ones (a UDF tree, say) not looked at"
+        ));
     }
     let joliet = svd.is_some();
     let d = match (&svd, &pvd) {
@@ -501,8 +533,9 @@ pub fn open(dev: &mut dyn Sectors) -> Result<IsoVolume, String> {
         len: root.size,
     };
     v.tree = if joliet { "Joliet" } else { "ISO 9660" };
-    // Rock Ridge only matters without Joliet (Windows shows Joliet names when both exist):
-    // look for SUSP "SP" in the root's "." record.
+    // Rock Ridge names sit on the primary tree; they are only compared with the primary names
+    // (Windows lists Joliet when present, the primary names otherwise, never Rock Ridge).
+    // Look for SUSP "SP" in the root's "." record.
     if !joliet {
         rd.end = space;
         let first = v.root.len.clamp(34, 2048);
@@ -513,7 +546,6 @@ pub fn open(dev: &mut dyn Sectors) -> Result<IsoVolume, String> {
                     if s.rock_ridge {
                         v.rock_ridge = true;
                         v.rr_skip = skip;
-                        v.tree = "Rock Ridge";
                     }
                 }
             }
@@ -525,6 +557,15 @@ pub fn open(dev: &mut dyn Sectors) -> Result<IsoVolume, String> {
 fn add_note(out: &mut Listing, s: String) {
     if out.notes.len() < MAX_NOTES {
         out.notes.push(s);
+    }
+}
+
+/// Something was not listed: always marks the listing truncated, and keeps the reason (the
+/// first [`MAX_NOTES`]).
+fn cut(out: &mut Listing, s: String) {
+    out.truncated = true;
+    if out.incomplete.len() < MAX_NOTES {
+        out.incomplete.push(s);
     }
 }
 
@@ -551,11 +592,15 @@ pub fn list(
     'walk: while let Some((d, path, depth)) = stack.pop() {
         dirs_read += 1;
         if dirs_read > limits.max_entries.saturating_add(1) {
+            cut(
+                &mut out,
+                format!("more than {} folders: the rest not read", limits.max_entries),
+            );
             break;
         }
         let shown = if path.is_empty() { "\\" } else { path.as_str() };
         let len = if d.len > MAX_DIR_BYTES {
-            add_note(
+            cut(
                 &mut out,
                 format!(
                     "folder {shown}: claims {} bytes, only the first {} read",
@@ -569,9 +614,8 @@ pub fn list(
         let data = match rd.bytes(d.off, len) {
             Ok(b) => b,
             Err(e) => {
-                add_note(&mut out, format!("folder {shown}: not read ({e})"));
+                cut(&mut out, format!("folder {shown}: not read ({e})"));
                 if e.contains("budget") {
-                    out.truncated = true;
                     break;
                 }
                 continue;
@@ -581,7 +625,14 @@ pub fn list(
         let mut kids: Vec<(IsoEntry, Option<Dir>, bool)> = Vec::new();
         let mut p = 0usize;
         let mut steps = 0usize;
-        while p < data.len() && steps < 65_536 {
+        while p < data.len() {
+            if steps >= 65_536 {
+                cut(
+                    &mut out,
+                    format!("folder {shown}: more than 65536 records, the rest not read"),
+                );
+                break;
+            }
             steps += 1;
             let l = data[p] as usize;
             let in_sector = p % SECTOR as usize;
@@ -598,13 +649,18 @@ pub fn list(
             if r.ident == [0] || r.ident == [1] {
                 continue; // "." and ".."
             }
-            let mut name = None;
-            if vol.rock_ridge {
-                let su = r.su.get(vol.rr_skip..).unwrap_or(&[]);
-                name = susp(su, &mut rd, bs).name;
-            }
-            let name = clean(&name.unwrap_or_else(|| ident_name(r.ident, vol.joliet)));
+            // The name Windows shows: Joliet's, else the primary one. Never Rock Ridge's.
+            let name = clean(&ident_name(r.ident, vol.joliet));
             let name = if name.is_empty() { "?".into() } else { name };
+            let rr_name = if vol.rock_ridge {
+                let su = r.su.get(vol.rr_skip..).unwrap_or(&[]);
+                susp(su, &mut rd, bs)
+                    .name
+                    .map(|n| clean(&n))
+                    .filter(|n| !n.is_empty() && *n != name)
+            } else {
+                None
+            };
             let dir = r.flags & 0x02 != 0;
             let hidden = r.flags & 0x01 != 0;
             let more = r.flags & 0x80 != 0;
@@ -624,6 +680,7 @@ pub fn list(
                 size: if dir { 0 } else { r.size as u64 },
                 hidden,
                 modified: rec_date(r.date),
+                rr_name,
             };
             let sub = dir.then(|| Dir {
                 off: (r.extent as u64)
@@ -636,8 +693,7 @@ pub fn list(
         let mut subdirs = Vec::new();
         for (e, sub, _) in kids {
             if out.entries >= limits.max_entries {
-                out.truncated = true;
-                add_note(
+                cut(
                     &mut out,
                     format!("stopped at {} entries", limits.max_entries),
                 );
@@ -658,7 +714,7 @@ pub fn list(
             }
             if depth + 1 >= limits.max_depth {
                 if !depth_noted {
-                    add_note(
+                    cut(
                         &mut out,
                         format!("folders deeper than {} levels not listed", limits.max_depth),
                     );
@@ -668,9 +724,9 @@ pub fn list(
                 continue;
             }
             if p.len() > MAX_PATH {
-                add_note(
+                cut(
                     &mut out,
-                    "a path longer than 1024 characters was not followed".into(),
+                    format!("folder {p}: path longer than {MAX_PATH} bytes, its contents not listed"),
                 );
                 continue;
             }
@@ -901,7 +957,7 @@ mod tests {
     }
 
     #[test]
-    fn rock_ridge_names_are_used_without_joliet() {
+    fn rock_ridge_names_are_reported_not_listed() {
         let mut img = image(false);
         let mut sp = vec![b'S', b'P', 7, 1, 0xBE, 0xEF, 0];
         let id = b"RRIP_1991A";
@@ -927,10 +983,153 @@ mod tests {
         let (v, got, _) = scan(img, &Limits::default());
         let v = v.unwrap();
         assert!(v.rock_ridge);
-        assert_eq!(v.tree, "Rock Ridge");
-        assert_eq!(got[0].path, "\\Long Name Here.ps1");
+        // Windows ignores Rock Ridge: the primary name is listed, flags come from it.
+        assert_eq!(v.tree, "ISO 9660");
+        assert_eq!(got[0].path, "\\LONGNAME.PS1");
         assert_eq!(got[0].flags, vec!["script"]);
+        assert_eq!(got[0].rr_name.as_deref(), Some("Long Name Here.ps1"));
         assert_eq!(got[1].path, "\\PLAIN.TXT");
+        assert_eq!(got[1].rr_name, None);
+    }
+
+    /// A Rock Ridge name can say one thing and the name Windows shows another: the listing and
+    /// its flags follow Windows.
+    #[test]
+    fn a_rock_ridge_name_cannot_hide_what_windows_shows() {
+        let mut img = image(false);
+        let mut sp = vec![b'S', b'P', 7, 1, 0xBE, 0xEF, 0];
+        sp.extend_from_slice(&[b'R', b'R', 5, 1, 0x81]);
+        let nm = |s: &str| {
+            let mut e = vec![b'N', b'M', (5 + s.len()) as u8, 1, 0];
+            e.extend_from_slice(s.as_bytes());
+            e
+        };
+        put(
+            &mut img,
+            20,
+            &[
+                rec(&[0], 20, 2048, 2, &sp),
+                rec(&[1], 20, 2048, 2, &[]),
+                // Linux sees a harmless text file; Windows runs SETUP.EXE.
+                rec(b"SETUP.EXE;1", 24, 10, 0, &nm("readme.txt")),
+                // And the other way round.
+                rec(b"README.TXT;1", 24, 10, 0, &nm("payload.exe")),
+            ],
+        );
+        let (v, got, _) = scan(img, &Limits::default());
+        assert!(v.unwrap().rock_ridge);
+        let setup = find(&got, "\\SETUP.EXE");
+        assert_eq!(setup.flags, vec!["executable"]);
+        assert_eq!(setup.rr_name.as_deref(), Some("readme.txt"));
+        let readme = find(&got, "\\README.TXT");
+        assert!(readme.flags.is_empty());
+        assert_eq!(readme.rr_name.as_deref(), Some("payload.exe"));
+    }
+
+    #[test]
+    fn a_udf_bridge_is_detected() {
+        let mut img = image(true);
+        // After the ISO terminator (18): BEA01, NSR02, TEA01.
+        for (lba, id) in [(19usize, b"BEA01"), (20, b"NSR02"), (21, b"TEA01")] {
+            img[lba * 2048..(lba + 1) * 2048].fill(0);
+            img[lba * 2048 + 1..lba * 2048 + 6].copy_from_slice(id);
+        }
+        // (Only the descriptors are read here; the primary tree's sectors are overwritten.)
+        let mut m = Mem(img);
+        let v = open(&mut m).unwrap();
+        assert!(v.udf);
+        assert_eq!(v.descriptors_incomplete, None);
+        // Without the bridge: no UDF.
+        let v = open(&mut Mem(image(true))).unwrap();
+        assert!(!v.udf);
+        assert_eq!(v.descriptors_incomplete, None);
+    }
+
+    #[test]
+    fn unseen_descriptors_are_reported() {
+        // The image ends right after the PVD: what follows can't be read.
+        let mut img = image(false);
+        img.truncate(17 * 2048);
+        let v = open(&mut Mem(img)).unwrap();
+        assert!(v.descriptors_incomplete.is_some());
+        // 64 primary descriptors in a row and no terminator.
+        let mut img = image(false);
+        img.resize(100 * 2048, 0);
+        let pvd = img[16 * 2048..17 * 2048].to_vec();
+        for lba in 17..90 {
+            img[lba * 2048..(lba + 1) * 2048].copy_from_slice(&pvd);
+        }
+        let v = open(&mut Mem(img)).unwrap();
+        assert!(
+            v.descriptors_incomplete
+                .as_deref()
+                .is_some_and(|w| w.contains("more than")),
+            "{:?}",
+            v.descriptors_incomplete
+        );
+    }
+
+    #[test]
+    fn unread_and_oversized_folders_make_it_incomplete() {
+        // \DOCS points past the end of the volume: not read.
+        let mut img = image(false);
+        let [a, b] = dots(20, 20);
+        put(
+            &mut img,
+            20,
+            &[a, b, rec(b"DOCS", 29, 4096, 2, &[]), rec(b"X.TXT;1", 24, 1, 0, &[])],
+        );
+        let (_, got, l) = scan(img, &Limits::default());
+        assert!(got.iter().any(|e| e.path == "\\DOCS"));
+        assert!(l.truncated);
+        assert!(
+            l.incomplete.iter().any(|w| w.contains("DOCS")),
+            "{:?}",
+            l.incomplete
+        );
+        // A folder claiming more than MAX_DIR_BYTES.
+        let mut img = image(false);
+        let [a, b] = dots(20, 20);
+        put(&mut img, 20, &[a, b, rec(b"BIG", 21, MAX_DIR_BYTES + 1, 2, &[])]);
+        img[16 * 2048 + 80..16 * 2048 + 88].copy_from_slice(&both32(4000));
+        let (_, _, l) = scan(img, &Limits::default());
+        assert!(l.truncated);
+        assert!(
+            l.incomplete.iter().any(|w| w.contains("BIG")),
+            "{:?}",
+            l.incomplete
+        );
+        // A clean disc is not incomplete.
+        let (_, _, l) = scan(image(true), &Limits::default());
+        assert!(!l.truncated && l.incomplete.is_empty(), "{:?}", l.incomplete);
+    }
+
+    #[test]
+    fn over_long_paths_make_it_incomplete() {
+        // Nested folders with 100-character Joliet names of 3-byte characters: the path passes
+        // 1024 bytes at the fourth level.
+        let mut img = image(true);
+        let long: String = "\u{20AC}".repeat(100);
+        for k in 0..8u32 {
+            let lba = 22 + k;
+            let [a, b] = dots(lba, lba.saturating_sub(1).max(22));
+            put(
+                &mut img,
+                lba as usize,
+                &[a, b, rec(&ucs(&long), lba + 1, 2048, 2, &[])],
+            );
+        }
+        img.resize(40 * 2048, 0);
+        for at in [16usize, 17] {
+            img[at * 2048 + 80..at * 2048 + 88].copy_from_slice(&both32(40));
+        }
+        let (_, _, l) = scan(img, &Limits::default());
+        assert!(l.truncated);
+        assert!(
+            l.incomplete.iter().any(|w| w.contains("longer than")),
+            "{:?}",
+            l.incomplete
+        );
     }
 
     #[test]
@@ -1028,7 +1227,13 @@ mod tests {
         let (_, got, l) = scan(img.clone(), &Limits::default());
         assert!(got.iter().any(|e| e.path == "\\HUGE"));
         assert_eq!(find(&got, "\\BIGFILE.BIN").size, 0xFFFF_FFFF);
-        assert!(l.notes.iter().any(|n| n.contains("HUGE")), "{:?}", l.notes);
+        // Folders that could not be read (or only in part) leave the listing incomplete.
+        assert!(l.truncated);
+        assert!(
+            l.incomplete.iter().any(|n| n.contains("HUGE")),
+            "{:?}",
+            l.incomplete
+        );
         assert!(l.read_bytes < 1 << 20);
         // A root directory claiming 4 GiB, and a block size of 0.
         img[16 * 2048 + 156 + 10..16 * 2048 + 156 + 14].copy_from_slice(&u32::MAX.to_le_bytes());

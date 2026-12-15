@@ -5,12 +5,25 @@
 //! coming from the internet (Zone.Identifier, ZoneId=3). Defender scans the folder with
 //! remediation off, so it only reports; a file real-time protection removes as it is written
 //! counts as a detection too. The folder is deleted afterwards, whatever happened.
+//!
+//! Nothing here may read as "clean" unless Defender really scanned: AVDONE says whether the
+//! scan ran (MpCmdRun finished with a result it could only give after scanning, and every
+//! detection was tied to a file) and how many of the unit's files were copied whole; AVOK names
+//! each file scanned whole with nothing found, and only after a scan that ran. MpCmdRun runs
+//! with a time limit and is killed when the capture stops.
 
 use super::capture::Out;
 use super::diskfs::{self, Blocks, Entry, ExtractLimits, Found, Limits};
-use std::io::Write;
+use super::msc::unit_name;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
+
+/// Longest a Defender scan may take before it is killed and counted as not run.
+pub const SCAN_TIMEOUT: Duration = Duration::from_secs(10 * 60);
+/// Most of MpCmdRun's report kept (the rest is read and dropped).
+const MAX_REPORT_BYTES: u64 = 4 << 20;
 
 /// One detection: the file as the stick names it, and what Defender called it.
 #[derive(Debug, PartialEq, Eq)]
@@ -45,6 +58,105 @@ pub fn parse_report(text: &str) -> Vec<Hit> {
     hits
 }
 
+/// Whether MpCmdRun's result means it really scanned: `Ok(())`, or why not. Only two results
+/// can: exit code 0 with "Scan finished" and no detection listed, or exit code 2 with "Scan
+/// finished" and detections listed. Anything else (an error code, "Failed with hr", Defender
+/// switched off or passive because another antivirus is active, a report this can't read) is
+/// not a scan.
+pub fn scan_verdict(code: Option<i32>, text: &str, hits: usize) -> Result<(), String> {
+    let lower = text.to_ascii_lowercase();
+    if let Some(l) = text
+        .lines()
+        .find(|l| l.to_ascii_lowercase().contains("failed with hr"))
+    {
+        return Err(format!("MpCmdRun failed: {}", l.trim()));
+    }
+    if !lower.contains("scan finished") {
+        return Err(match code {
+            Some(c) => format!("MpCmdRun ended (exit code {c}) without reporting a finished scan"),
+            None => "MpCmdRun ended without an exit code".into(),
+        });
+    }
+    match (code, hits) {
+        (Some(0), 0) => Ok(()),
+        (Some(2), n) if n > 0 => Ok(()),
+        (Some(c), n) => Err(format!(
+            "unexpected MpCmdRun result (exit code {c}, {n} detection(s) listed)"
+        )),
+        (None, _) => Err("MpCmdRun ended without an exit code".into()),
+    }
+}
+
+/// How a bounded run of a program ended.
+#[derive(Debug)]
+pub enum Run {
+    /// It exited by itself: its exit code and (at most [`MAX_REPORT_BYTES`] of) its output.
+    Exited(Option<i32>, Vec<u8>),
+    /// It ran past the time limit and was killed.
+    TimedOut,
+    /// The stop flag was set (before it started, or while it ran; it was killed).
+    Stopped,
+    /// It could not be started.
+    NotStarted(String),
+}
+
+/// Runs `cmd` (stdout captured, stdin and stderr closed) for at most `timeout`, polling `stop`;
+/// it is killed when either ends it. Not started at all when `stop` is already set.
+pub fn run_bounded(mut cmd: std::process::Command, timeout: Duration, stop: &AtomicBool) -> Run {
+    use std::process::Stdio;
+    if stop.load(Ordering::Acquire) {
+        return Run::Stopped;
+    }
+    let mut child = match cmd
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+    {
+        Ok(c) => c,
+        Err(e) => return Run::NotStarted(e.to_string()),
+    };
+    // The output is read on its own thread (a full pipe would stall the program), capped.
+    let (tx, rx) = std::sync::mpsc::channel::<Vec<u8>>();
+    if let Some(mut so) = child.stdout.take() {
+        std::thread::spawn(move || {
+            let mut buf = Vec::new();
+            let _ = so.by_ref().take(MAX_REPORT_BYTES).read_to_end(&mut buf);
+            let _ = std::io::copy(&mut so, &mut std::io::sink());
+            let _ = tx.send(buf);
+        });
+    }
+    let t0 = Instant::now();
+    let kill = |child: &mut std::process::Child| {
+        let _ = child.kill();
+        let _ = child.wait();
+    };
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                // Whatever is still in the pipe arrives promptly; a handle inherited by a
+                // grandchild must not hold this up forever.
+                let out = rx.recv_timeout(Duration::from_secs(5)).unwrap_or_default();
+                return Run::Exited(status.code(), out);
+            }
+            Ok(None) => {}
+            Err(e) => {
+                kill(&mut child);
+                return Run::NotStarted(format!("lost track of it: {e}"));
+            }
+        }
+        if stop.load(Ordering::Acquire) {
+            kill(&mut child);
+            return Run::Stopped;
+        }
+        if t0.elapsed() >= timeout {
+            kill(&mut child);
+            return Run::TimedOut;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
 fn random_hex() -> String {
     use windows_sys::Win32::Security::Cryptography::{
         BCRYPT_USE_SYSTEM_PREFERRED_RNG, BCryptGenRandom,
@@ -59,15 +171,6 @@ fn random_hex() -> String {
         )
     };
     b.iter().map(|x| format!("{x:02x}")).collect()
-}
-
-fn hidden(cmd: &str, args: &[&str]) -> Option<std::process::Output> {
-    // Clean environment: nothing of the desktop user's reaches an elevated child.
-    crate::win::privileged_command(Path::new(cmd))
-        .args(args)
-        .stdin(std::process::Stdio::null())
-        .output()
-        .ok()
 }
 
 /// A neutral file name that keeps the extension (Defender looks at it for scripts).
@@ -88,18 +191,64 @@ fn neutral_name(n: usize, original: &str) -> String {
     }
 }
 
+/// What AVDONE says about one unit's scan.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Done {
+    /// Files whose copy was started (as before: field 1).
+    pub copied: usize,
+    pub hits: usize,
+    /// Every listed file was copied whole and the extraction walk was not cut short.
+    pub complete: bool,
+    /// Defender really scanned and every detection was tied to a file.
+    pub ran: bool,
+    /// Live (not deleted) files the extraction walk listed.
+    pub listed: usize,
+    /// Files copied whole (the only ones AVOK can name).
+    pub whole: usize,
+    /// Listed files whose copy never started (a limit, a stop, an unreadable chain).
+    pub not_copied: usize,
+    /// Why the scan did not run, or "" when it did.
+    pub why: String,
+}
+
+impl Done {
+    /// `AVDONE  unit  copied  hits  complete|partial  ran  listed  whole  not_copied  why`. The
+    /// first four fields are what they always were.
+    pub fn fields(&self, unit: u16) -> Vec<String> {
+        vec![
+            unit.to_string(),
+            self.copied.to_string(),
+            self.hits.to_string(),
+            if self.complete { "complete" } else { "partial" }.into(),
+            self.ran.to_string(),
+            self.listed.to_string(),
+            self.whole.to_string(),
+            self.not_copied.to_string(),
+            self.why.clone(),
+        ]
+    }
+}
+
 /// Extracts the unit's files and has Defender scan them. Lines: AV (one per detection, with
-/// the stick's path), AVDONE (files scanned, detections, summary), NOTE.
-pub fn scan_unit(d: &mut dyn Blocks, lun: u8, out: &Out, stop: &AtomicBool) {
+/// the stick's path), AVOK (each file scanned whole with nothing found, only when the scan ran),
+/// AVDONE (see [`Done::fields`]), NOTE; AVSKIP (unit, why) instead when nothing was attempted.
+pub fn scan_unit(d: &mut dyn Blocks, unit: u16, out: &Out, stop: &AtomicBool) {
+    let name = unit_name(unit);
+    let skip = |why: &str| out.fields("AVSKIP", &[unit.to_string(), why.to_string()]);
+    if stop.load(Ordering::Acquire) {
+        skip("stopped before the scan");
+        return;
+    }
     // From the known-folder API, never an environment variable (this runs elevated).
     let mpcmd = crate::win::program_files().join(r"Windows Defender\MpCmdRun.exe");
     if !mpcmd.is_file() {
         out.fields(
             "NOTE",
             &[format!(
-                "unit {lun}: Defender scan skipped: MpCmdRun.exe not found"
+                "{name}: Defender scan skipped: MpCmdRun.exe not found"
             )],
         );
+        skip("MpCmdRun.exe not found");
         return;
     }
     // A new folder under the admin-owned sandbox folder, created with SYSTEM and Administrators
@@ -113,14 +262,15 @@ pub fn scan_unit(d: &mut dyn Blocks, lun: u8, out: &Out, stop: &AtomicBool) {
     }) {
         Ok(d) => d,
         Err(e) => {
-            out.fields("NOTE", &[format!("unit {lun}: Defender scan skipped: {e}")]);
+            out.fields("NOTE", &[format!("{name}: Defender scan skipped: {e}")]);
+            skip(&format!("no folder to copy its files into ({e})"));
             return;
         }
     };
     let ds = dir.to_string_lossy().to_string();
     out.line(
         "STATUS",
-        &format!("unit {lun}: copying its files out for Microsoft Defender (read-only)"),
+        &format!("{name}: copying its files out for Microsoft Defender (read-only)"),
     );
 
     // (copy, path on the stick, volume, whole file copied)
@@ -129,13 +279,25 @@ pub fn scan_unit(d: &mut dyn Blocks, lun: u8, out: &Out, stop: &AtomicBool) {
     // (path on the stick, volume, its declared size, file, copy, bytes so far)
     let mut open: Option<(String, usize, u64, std::fs::File, PathBuf, u64)> = None;
     let mut notes: Vec<String> = Vec::new();
+    let mut listed = 0usize;
+    // A file skipped because the capture was stopping: the walk goes on, but not the copies.
+    let stop_seen = std::cell::Cell::new(false);
     {
         let limits = Limits::default();
         let x = ExtractLimits {
             max_total_bytes: 256 << 20,
             ..ExtractLimits::default()
         };
-        let mut want = |e: &Entry| !e.dir && !stop.load(Ordering::Acquire);
+        let mut want = |e: &Entry| {
+            if e.dir {
+                return false;
+            }
+            if stop.load(Ordering::Acquire) {
+                stop_seen.set(true);
+                return false;
+            }
+            true
+        };
         let mut sink = |e: &Entry, chunk: &[u8], last: bool| {
             if open
                 .as_ref()
@@ -176,10 +338,10 @@ pub fn scan_unit(d: &mut dyn Blocks, lun: u8, out: &Out, stop: &AtomicBool) {
                 }
             }
         };
-        let mut emit = |f: Found| {
-            if let Found::Incomplete(r) = f {
-                notes.push(r);
-            }
+        let mut emit = |f: Found| match f {
+            Found::Incomplete(r) => notes.push(r),
+            Found::Entry(e) if !e.dir && !e.deleted => listed += 1,
+            _ => {}
         };
         let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             diskfs::extract(d, &limits, &x, &mut want, &mut sink, &mut emit)
@@ -188,6 +350,11 @@ pub fn scan_unit(d: &mut dyn Blocks, lun: u8, out: &Out, stop: &AtomicBool) {
             notes.push("the parser stopped on malformed data".into());
         }
     }
+    let stopped = stop_seen.get() || stop.load(Ordering::Acquire);
+    if stopped {
+        notes.push("stopped before every file was copied".into());
+    }
+    let started = written.len() + blocked.len();
 
     // Removed by real-time protection between writing and scanning: a detection as well.
     let mut hits: Vec<(usize, String, String)> = Vec::new();
@@ -202,31 +369,42 @@ pub fn scan_unit(d: &mut dyn Blocks, lun: u8, out: &Out, stop: &AtomicBool) {
             false
         }
     });
-    let mut summary = String::new();
-    // Only a scan that really ran (exit 0: nothing found, 2: threats found) clears a file.
+    // Whether Defender really scanned, and why not.
+    let mut why = String::new();
     let mut scan_ran = false;
     // A detection we can't tie to a copied file means we don't know what is clean.
     let mut unmatched = false;
-    if !written.is_empty() {
+    if written.is_empty() {
+        why = if listed == 0 && started == 0 {
+            "no files to scan".into()
+        } else {
+            "no file could be copied out to scan".into()
+        };
+    } else if stopped {
+        why = "stopped before the scan".into();
+    } else {
         out.line(
             "STATUS",
-            &format!("unit {lun}: Defender is scanning {} file(s)", written.len()),
+            &format!("{name}: Defender is scanning {} file(s)", written.len()),
         );
-        match hidden(
-            &mpcmd.to_string_lossy(),
-            &[
-                "-Scan",
-                "-ScanType",
-                "3",
-                "-File",
-                &ds,
-                "-DisableRemediation",
-            ],
-        ) {
-            Some(o) => {
-                scan_ran = matches!(o.status.code(), Some(0) | Some(2));
-                let text = String::from_utf8_lossy(&o.stdout);
-                for h in parse_report(&text) {
+        let mut cmd = crate::win::privileged_command(&mpcmd);
+        cmd.args([
+            "-Scan",
+            "-ScanType",
+            "3",
+            "-File",
+            &ds,
+            "-DisableRemediation",
+        ]);
+        match run_bounded(cmd, SCAN_TIMEOUT, stop) {
+            Run::Exited(code, stdout) => {
+                let text = String::from_utf8_lossy(&stdout);
+                let found = parse_report(&text);
+                match scan_verdict(code, &text, found.len()) {
+                    Ok(()) => scan_ran = true,
+                    Err(e) => why = e,
+                }
+                for h in found {
                     // Inside an archive Defender reports "copy->member": the copy is what matched.
                     let reported = h.file.to_string_lossy().to_string();
                     let (base, member) = match reported.split_once("->") {
@@ -250,20 +428,26 @@ pub fn scan_unit(d: &mut dyn Blocks, lun: u8, out: &Out, stop: &AtomicBool) {
                         }
                     }
                 }
-                summary = text
-                    .lines()
-                    .find(|l| l.contains("found") && l.contains("threat"))
-                    .map(|l| l.trim().to_string())
-                    .unwrap_or_default();
+                if scan_ran && unmatched {
+                    why = "a detection could not be tied to a file".into();
+                }
             }
-            None => summary = "MpCmdRun did not run".into(),
+            Run::TimedOut => {
+                why = format!(
+                    "MpCmdRun did not finish within {} minutes and was stopped",
+                    SCAN_TIMEOUT.as_secs() / 60
+                )
+            }
+            Run::Stopped => why = "stopped during the scan".into(),
+            Run::NotStarted(e) => why = format!("MpCmdRun did not start: {e}"),
         }
     }
+    let ran = scan_ran && !unmatched;
     for (vol, orig, threat) in &hits {
         out.fields(
             "AV",
             &[
-                lun.to_string(),
+                unit.to_string(),
                 vol.to_string(),
                 orig.clone(),
                 threat.clone(),
@@ -271,10 +455,10 @@ pub fn scan_unit(d: &mut dyn Blocks, lun: u8, out: &Out, stop: &AtomicBool) {
         );
     }
     // Scanned whole and clean: the only files the app may call clean.
-    if scan_ran && !unmatched {
+    if ran {
         for (_, orig, vol, whole) in &written {
             if *whole && !hits.iter().any(|(v, o, _)| v == vol && o == orig) {
-                out.fields("AVOK", &[lun.to_string(), vol.to_string(), orig.clone()]);
+                out.fields("AVOK", &[unit.to_string(), vol.to_string(), orig.clone()]);
             }
         }
     }
@@ -282,31 +466,38 @@ pub fn scan_unit(d: &mut dyn Blocks, lun: u8, out: &Out, stop: &AtomicBool) {
         out.fields(
             "NOTE",
             &[format!(
-                "unit {lun}: Defender scan: not every file was scanned: {n}"
+                "{name}: Defender scan: not every file was scanned: {n}"
             )],
         );
     }
-    out.fields(
-        "AVDONE",
-        &[
-            lun.to_string(),
-            (written.len() + blocked.len()).to_string(),
-            hits.len().to_string(),
-            if notes.is_empty() {
-                "complete".into()
-            } else {
-                "partial".into()
-            },
-        ],
-    );
+    if !why.is_empty() {
+        out.fields(
+            "NOTE",
+            &[format!("{name}: Defender did not scan this unit: {why}")],
+        );
+    }
+    let whole = written.iter().filter(|w| w.3).count();
+    // Copied, but only up to the size limit (or short).
+    let cut = written.len() - whole;
+    let not_copied = listed.saturating_sub(started);
+    let done = Done {
+        copied: started,
+        hits: hits.len(),
+        complete: notes.is_empty() && not_copied == 0 && cut == 0,
+        ran,
+        listed,
+        whole,
+        not_copied,
+        why,
+    };
+    out.fields("AVDONE", &done.fields(unit));
     // Whatever happened, the copies go. Defender may still hold a file for a moment.
     for _ in 0..10 {
         if std::fs::remove_dir_all(&dir).is_ok() || !dir.exists() {
             break;
         }
-        std::thread::sleep(std::time::Duration::from_millis(300));
+        std::thread::sleep(Duration::from_millis(300));
     }
-    let _ = summary;
 }
 
 trait PathEq {
@@ -348,6 +539,25 @@ Resources               : 2 total\r\n\
             parse_report(z)[0].file,
             PathBuf::from(r"C:\scan-ab\f00003.zip->bad.exe")
         );
+        assert_eq!(scan_verdict(Some(2), text, h.len()), Ok(()));
+    }
+
+    #[test]
+    fn only_a_finished_scan_counts() {
+        let clean = "Scan starting...\r\nScan finished.\r\nScanning C:\\x found no threats.\r\n";
+        assert_eq!(scan_verdict(Some(0), clean, 0), Ok(()));
+        // Defender off because another antivirus is active, or its service is not running.
+        let off = "CmdTool: Failed with hr = 0x800106BA. Check C:\\Windows\\Temp\\MpCmdRun.log for more information\r\n";
+        for code in [Some(0), Some(2), Some(-2147024894), None] {
+            assert!(scan_verdict(code, off, 0).is_err(), "{code:?}");
+        }
+        // A finished scan with an error code, or detections without the code for them.
+        assert!(scan_verdict(Some(1), clean, 0).is_err());
+        assert!(scan_verdict(Some(2), clean, 0).is_err());
+        assert!(scan_verdict(Some(0), clean, 1).is_err());
+        // Nothing printed (killed, or a report in a form this can't read).
+        assert!(scan_verdict(Some(0), "", 0).is_err());
+        assert!(scan_verdict(None, clean, 0).is_err());
     }
 
     #[test]
@@ -356,5 +566,74 @@ Resources               : 2 total\r\n\
         assert_eq!(neutral_name(2, r"\noext"), "f00002");
         assert_eq!(neutral_name(3, "\\x.\u{202E}gpj.scr"), "f00003.scr");
         assert_eq!(neutral_name(4, r"\..\..\evil.VBS"), "f00004.vbs");
+    }
+
+    #[test]
+    fn avdone_keeps_its_first_fields_and_says_whether_it_ran() {
+        let d = Done {
+            copied: 3,
+            hits: 1,
+            complete: false,
+            ran: false,
+            listed: 5,
+            whole: 2,
+            not_copied: 2,
+            why: "MpCmdRun.exe not found".into(),
+        };
+        assert_eq!(
+            d.fields(0x0102).join("\t"),
+            "258\t3\t1\tpartial\tfalse\t5\t2\t2\tMpCmdRun.exe not found"
+        );
+    }
+
+    fn cmd(args: &[&str]) -> std::process::Command {
+        let mut c = crate::win::privileged_command(&crate::win::system32().join("cmd.exe"));
+        c.args(args);
+        c
+    }
+
+    #[test]
+    fn a_run_past_its_time_is_killed() {
+        let stop = AtomicBool::new(false);
+        let t0 = Instant::now();
+        // About 20 s of pings; allowed 1 s.
+        let r = run_bounded(
+            cmd(&["/c", "ping", "-n", "20", "127.0.0.1"]),
+            Duration::from_secs(1),
+            &stop,
+        );
+        assert!(matches!(r, Run::TimedOut), "{r:?}");
+        assert!(t0.elapsed() < Duration::from_secs(10));
+        // A quick one finishes with its output.
+        match run_bounded(cmd(&["/c", "echo", "Scan finished."]), Duration::from_secs(30), &stop) {
+            Run::Exited(Some(0), out) => {
+                assert!(String::from_utf8_lossy(&out).contains("Scan finished."))
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_stop_kills_the_run_or_keeps_it_from_starting() {
+        let stop = AtomicBool::new(true);
+        assert!(matches!(
+            run_bounded(cmd(&["/c", "echo", "x"]), Duration::from_secs(30), &stop),
+            Run::Stopped
+        ));
+        let stop = std::sync::Arc::new(AtomicBool::new(false));
+        let s2 = stop.clone();
+        let t = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(500));
+            s2.store(true, Ordering::Release);
+        });
+        let t0 = Instant::now();
+        let r = run_bounded(
+            cmd(&["/c", "ping", "-n", "20", "127.0.0.1"]),
+            Duration::from_secs(60),
+            &stop,
+        );
+        t.join().unwrap();
+        assert!(matches!(r, Run::Stopped), "{r:?}");
+        assert!(t0.elapsed() < Duration::from_secs(10));
     }
 }

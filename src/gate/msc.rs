@@ -211,6 +211,28 @@ fn last() -> u32 {
     unsafe { windows_sys::Win32::Foundation::GetLastError() }
 }
 
+/// The id a logical unit goes by in every line the reader sends (DISK, VOL, VMETA, GAP, FILE,
+/// AV, AVOK, AVDONE, AVSKIP): `(interface number << 8) | LUN`. Two mass-storage interfaces on
+/// one device each have a LUN 0; the id keeps them apart.
+pub fn unit_id(iface: u8, lun: u8) -> u16 {
+    (u16::from(iface) << 8) | u16::from(lun)
+}
+
+/// A unit id as people read it: "unit 2" on interface 0, "unit 1:0" (interface 1, LUN 0)
+/// elsewhere. The app formats it the same way.
+pub fn unit_name(id: u16) -> String {
+    match id >> 8 {
+        0 => format!("unit {}", id & 0xFF),
+        i => format!("unit {i}:{}", id & 0xFF),
+    }
+}
+
+/// SCSI peripheral device types read as disks: direct access (0x00), optical memory (0x07)
+/// and simplified direct access / RBC (0x0E). Windows mounts all three as disks.
+pub fn is_disk_type(t: u8) -> bool {
+    matches!(t, 0x00 | 0x07 | 0x0E)
+}
+
 /// What INQUIRY and READ CAPACITY said about one logical unit.
 #[derive(Clone, Debug, Default)]
 pub struct Unit {
@@ -1028,51 +1050,146 @@ mod tests {
     }
 }
 
-/// Lists an emulated CD (2048-byte blocks, or an ISO image on 512-byte media).
-fn scan_cd(d: &mut Disk, lun: u8, out: &Out) {
+/// Most notes naming files whose Rock Ridge name differs from the name Windows shows.
+const MAX_ALT_NAME_NOTES: usize = 20;
+/// Most INCOMPLETE lines per unit (the first reasons; the rest are counted).
+const MAX_INCOMPLETE_LINES: usize = 8;
+
+/// Lists an emulated CD (2048-byte blocks, or an ISO image on 512-byte media) under the names
+/// Windows shows: Joliet when the disc has it, else the primary ISO 9660 names (Windows ignores
+/// Rock Ridge). Lines: VOL, FILE, NOTE, INCOMPLETE, STATUS. Whatever keeps the listing from
+/// matching what Windows would show is an INCOMPLETE line, not only a note: a UDF tree (Windows
+/// mounts that side of a bridge disc and it is not parsed here), a folder that could not be read
+/// or was cut, an over-long path, a read error, a parser panic, a stop.
+fn scan_cd(d: &mut Disk, unit: u16, out: &Out) {
+    let name = unit_name(unit);
+    let stop = d.stop;
+    // Hostile data parsed in an elevated process: safe Rust, and a panic only ends this listing.
+    let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| list_cd(d, unit, out)));
+    let mut why = match r {
+        Ok(w) => w,
+        Err(_) => {
+            out.fields("NOTE", &[format!("{name}: the CD could not be parsed")]);
+            vec!["the parser stopped on malformed data".to_string()]
+        }
+    };
+    if d.read_errors > 0 {
+        why.push(format!("{} read(s) failed", d.read_errors));
+    }
+    if stop.load(Ordering::Acquire) {
+        why.push("stopped before the listing finished".into());
+    }
+    incomplete_lines(out, &name, "CD listing cut short", &why);
+    out.line(
+        "STATUS",
+        &format!("{name}: listing done, {} KiB read", d.read_bytes / 1024),
+    );
+}
+
+/// One INCOMPLETE line per reason (at most [`MAX_INCOMPLETE_LINES`], then a count).
+fn incomplete_lines(out: &Out, name: &str, what: &str, why: &[String]) {
+    for w in why.iter().take(MAX_INCOMPLETE_LINES) {
+        out.fields("INCOMPLETE", &[format!("{name}: {what}: {w}")]);
+    }
+    if why.len() > MAX_INCOMPLETE_LINES {
+        out.fields(
+            "INCOMPLETE",
+            &[format!(
+                "{name}: {what}: {} more reason(s)",
+                why.len() - MAX_INCOMPLETE_LINES
+            )],
+        );
+    }
+}
+
+/// The CD listing itself. Returns why it does not show everything Windows would (empty when
+/// it does).
+fn list_cd(d: &mut Disk, unit: u16, out: &Out) -> Vec<String> {
     use super::diskfs::Blocks;
     use super::iso9660;
+    let name = unit_name(unit);
+    let mut why = Vec::new();
     let bs = d.unit.block_size;
     let mut sec = |lba: u64, n: u32| -> Result<Vec<u8>, String> {
         match bs {
             2048 => Blocks::read(&mut *d, lba, n),
-            512 => Blocks::read(&mut *d, lba * 4, n * 4),
+            512 => Blocks::read(
+                &mut *d,
+                lba.checked_mul(4).ok_or("sector out of range")?,
+                n.checked_mul(4).ok_or("read too large")?,
+            ),
             other => Err(format!("block size {other}")),
         }
     };
     let vol = match iso9660::open(&mut sec) {
         Ok(v) => v,
         Err(e) => {
-            out.fields("NOTE", &[format!("unit {lun}: no ISO 9660 volume: {e}")]);
-            out.fields(
-                "INCOMPLETE",
-                &[format!("unit {lun}: the CD could not be listed")],
-            );
-            return;
+            out.fields("NOTE", &[format!("{name}: no ISO 9660 volume: {e}")]);
+            why.push(format!("the CD could not be listed ({e})"));
+            return why;
         }
     };
     out.fields(
         "VOL",
         &[
-            lun.to_string(),
+            unit.to_string(),
             "0".into(),
             "ISO".into(),
             format!(
-                "{}{}",
+                "{}{}{}",
                 vol.tree,
+                if vol.udf { " · UDF bridge" } else { "" },
                 if vol.bootable { " · bootable" } else { "" }
             ),
             "ISO9660".into(),
-            "16".into(),
-            (vol.sectors * 4).to_string(),
+            "0".into(),
+            // In device blocks, like every other VOL line.
+            (vol.sectors.saturating_mul(iso9660::SECTOR) / u64::from(bs.max(512))).to_string(),
             vol.volume_id.clone(),
         ],
     );
+    if vol.udf {
+        out.fields(
+            "NOTE",
+            &[format!(
+                "{name}: the disc also carries a UDF file system. Windows shows that side of it, \
+                 which is not read here: files only the UDF tree holds are not listed"
+            )],
+        );
+        why.push("UDF tree not listed".into());
+    }
+    if let Some(w) = &vol.descriptors_incomplete {
+        why.push(w.clone());
+    }
+    if vol.rock_ridge {
+        out.fields(
+            "NOTE",
+            &[format!(
+                "{name}: Rock Ridge names present; files are listed under the ISO 9660 names \
+                 Windows shows"
+            )],
+        );
+    }
+    let mut alt = 0usize;
     let listing = iso9660::list(&mut sec, &vol, &iso9660::Limits::default(), &mut |e| {
+        let mut flags = e.flags.clone();
+        if let Some(rr) = &e.rr_name {
+            flags.push("alt-name");
+            alt += 1;
+            if alt <= MAX_ALT_NAME_NOTES {
+                out.fields(
+                    "NOTE",
+                    &[format!(
+                        "{name}: {}: Linux and macOS show it as \"{rr}\" (its Rock Ridge name)",
+                        e.path
+                    )],
+                );
+            }
+        }
         out.fields(
             "FILE",
             &[
-                lun.to_string(),
+                unit.to_string(),
                 "0".into(),
                 e.path,
                 e.dir.to_string(),
@@ -1080,30 +1197,41 @@ fn scan_cd(d: &mut Disk, lun: u8, out: &Out) {
                 e.hidden.to_string(),
                 "false".into(),
                 e.modified.unwrap_or_default(),
-                e.flags.join(","),
+                flags.join(","),
             ],
         )
     });
-    for n in &listing.notes {
-        out.fields("NOTE", &[format!("unit {lun}: {n}")]);
-    }
-    if listing.truncated {
+    if alt > MAX_ALT_NAME_NOTES {
         out.fields(
-            "INCOMPLETE",
-            &[format!("unit {lun}: the CD listing was cut short")],
+            "NOTE",
+            &[format!(
+                "{name}: {} more file(s) have a different Rock Ridge name",
+                alt - MAX_ALT_NAME_NOTES
+            )],
         );
     }
+    for n in &listing.notes {
+        out.fields("NOTE", &[format!("{name}: {n}")]);
+    }
+    why.extend(listing.incomplete.iter().cloned());
+    if listing.truncated && listing.incomplete.is_empty() {
+        why.push("the CD listing was cut short".into());
+    }
+    why
 }
 
 /// Reads one mass-storage interface: every logical unit's identity and size, then its
-/// partitions and file list (diskfs, bounded). Lines: DISK, VOL, FILE, NOTE.
+/// partitions and file list (diskfs, bounded). Lines: DISK, VOL, VMETA, GAP, FILE, NOTE,
+/// INCOMPLETE, STATUS; with `defender`, for every unit either the scan's lines (AV, AVOK,
+/// AVDONE) or AVSKIP saying why it was not scanned. Every line names its unit by [`unit_id`],
+/// and every unit that could not be read in full gets an INCOMPLETE line.
 pub fn scan(m: Msc, out: &Out, stop: &AtomicBool, defender: bool) {
     use super::diskfs::{Found, Limits};
-    // GET MAX LUN (class request, control IN); a stall means one unit.
-    let max_lun = control(out, m.h(), 0x08, 0xA1, 0xFE, 0, m.iface as u16, 1)
+    // GET MAX LUN (class request, control IN); a stall means one unit. A CBW addresses 16.
+    let reported = control(out, m.h(), 0x08, 0xA1, 0xFE, 0, m.iface as u16, 1)
         .and_then(|b| b.first().copied())
-        .unwrap_or(0)
-        .min(7);
+        .unwrap_or(0);
+    let max_lun = reported.min(15);
     out.line(
         "STATUS",
         &format!(
@@ -1112,8 +1240,39 @@ pub fn scan(m: Msc, out: &Out, stop: &AtomicBool, defender: bool) {
             max_lun + 1
         ),
     );
+    if reported > 15 {
+        out.fields(
+            "NOTE",
+            &[format!(
+                "storage interface {}: claims {} units; a command can address only 16",
+                m.iface,
+                u16::from(reported) + 1
+            )],
+        );
+    }
+    let skip_av = |unit: u16, why: &str| {
+        if defender {
+            out.fields("AVSKIP", &[unit.to_string(), why.to_string()]);
+        }
+    };
     for lun in 0..=max_lun {
+        let unit = unit_id(m.iface, lun);
+        let name = unit_name(unit);
         if stop.load(Ordering::Acquire) {
+            out.fields(
+                "INCOMPLETE",
+                &[format!(
+                    "{name}{}: not read: stopped first",
+                    if lun < max_lun {
+                        " and the units after it"
+                    } else {
+                        ""
+                    }
+                )],
+            );
+            for l in lun..=max_lun {
+                skip_av(unit_id(m.iface, l), "stopped before it was read");
+            }
             return;
         }
         let mut d = Disk::new(m, lun, out, stop);
@@ -1122,7 +1281,7 @@ pub fn scan(m: Msc, out: &Out, stop: &AtomicBool, defender: bool) {
         out.fields(
             "DISK",
             &[
-                lun.to_string(),
+                unit.to_string(),
                 u.vendor.clone(),
                 u.product.clone(),
                 u.revision.clone(),
@@ -1133,23 +1292,34 @@ pub fn scan(m: Msc, out: &Out, stop: &AtomicBool, defender: bool) {
                 opened.as_ref().err().cloned().unwrap_or_default(),
             ],
         );
-        if opened.is_err() {
+        if let Err(e) = &opened {
+            out.fields("INCOMPLETE", &[format!("{name}: not read: {e}")]);
+            skip_av(unit, "the unit could not be read");
             continue;
         }
         if u.device_type == 0x05 {
             // An emulated CD-ROM: the classic way to put an autorun launcher in front of the
             // user. Listed with the ISO 9660 / Joliet reader, same read-only READ commands.
-            scan_cd(&mut d, lun, out);
+            scan_cd(&mut d, unit, out);
+            skip_av(unit, "CD contents are not copied out for scanning");
             continue;
         }
-        if u.device_type != 0 {
+        if !is_disk_type(u.device_type) {
             out.fields(
                 "NOTE",
                 &[format!(
-                    "unit {lun} is not a disk (SCSI type {:#04x}); its contents are not read",
+                    "{name} is not a disk (SCSI type {:#04x}); its contents are not read",
                     u.device_type
                 )],
             );
+            out.fields(
+                "INCOMPLETE",
+                &[format!(
+                    "{name}: not read: SCSI type {:#04x} is not one this reader lists",
+                    u.device_type
+                )],
+            );
+            skip_av(unit, "not a disk; its contents were not read");
             continue;
         }
         let limits = Limits {
@@ -1171,7 +1341,7 @@ pub fn scan(m: Msc, out: &Out, stop: &AtomicBool, defender: bool) {
                 out.fields(
                     "VOL",
                     &[
-                        lun.to_string(),
+                        unit.to_string(),
                         v.index.to_string(),
                         v.scheme.to_string(),
                         v.part_type.clone(),
@@ -1188,7 +1358,7 @@ pub fn scan(m: Msc, out: &Out, stop: &AtomicBool, defender: bool) {
                     out.fields(
                         "VMETA",
                         &[
-                            lun.to_string(),
+                            unit.to_string(),
                             v.index.to_string(),
                             k.to_string(),
                             val.clone(),
@@ -1199,7 +1369,7 @@ pub fn scan(m: Msc, out: &Out, stop: &AtomicBool, defender: bool) {
             Found::Gap(g) => out.fields(
                 "GAP",
                 &[
-                    lun.to_string(),
+                    unit.to_string(),
                     g.start_lba.to_string(),
                     g.sectors.to_string(),
                     g.kind.to_string(),
@@ -1215,7 +1385,7 @@ pub fn scan(m: Msc, out: &Out, stop: &AtomicBool, defender: bool) {
                 out.fields(
                     "FILE",
                     &[
-                        lun.to_string(),
+                        unit.to_string(),
                         e.volume.to_string(),
                         e.path.clone(),
                         e.dir.to_string(),
@@ -1237,7 +1407,7 @@ pub fn scan(m: Msc, out: &Out, stop: &AtomicBool, defender: bool) {
                     cut_short = Some(reason);
                 }
             }
-            Found::Note(n) => out.fields("NOTE", &[format!("unit {lun}: {n}")]),
+            Found::Note(n) => out.fields("NOTE", &[format!("{name}: {n}")]),
         };
         // Hostile data parsed in an elevated process: safe Rust, and a panic only ends this scan.
         let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -1248,7 +1418,7 @@ pub fn scan(m: Msc, out: &Out, stop: &AtomicBool, defender: bool) {
         if r.is_err() {
             out.fields(
                 "NOTE",
-                &[format!("unit {lun}: the file system could not be parsed")],
+                &[format!("{name}: the file system could not be parsed")],
             );
             why.get_or_insert_with(|| "the parser stopped on malformed data".into());
         }
@@ -1267,15 +1437,46 @@ pub fn scan(m: Msc, out: &Out, stop: &AtomicBool, defender: bool) {
         if let Some(why) = why {
             out.fields(
                 "INCOMPLETE",
-                &[format!("unit {lun}: listing cut short: {why}")],
+                &[format!("{name}: listing cut short: {why}")],
             );
         }
         out.line(
             "STATUS",
-            &format!("unit {lun}: listing done, {} KiB read", d.read_bytes / 1024),
+            &format!("{name}: listing done, {} KiB read", d.read_bytes / 1024),
         );
-        if defender && !stop.load(Ordering::Acquire) {
-            super::defender::scan_unit(&mut d, lun, out, stop);
+        if defender {
+            if stop.load(Ordering::Acquire) {
+                skip_av(unit, "stopped before the scan");
+            } else {
+                super::defender::scan_unit(&mut d, unit, out, stop);
+            }
         }
+    }
+}
+
+#[cfg(test)]
+mod unit_tests {
+    use super::*;
+
+    #[test]
+    fn unit_ids_keep_interfaces_apart() {
+        assert_eq!(unit_id(0, 0), 0);
+        assert_eq!(unit_id(0, 3), 3);
+        assert_eq!(unit_id(1, 0), 256);
+        assert_eq!(unit_id(2, 15), 0x020F);
+        assert_ne!(unit_id(0, 0), unit_id(1, 0));
+        assert_eq!(unit_name(3), "unit 3");
+        assert_eq!(unit_name(unit_id(1, 0)), "unit 1:0");
+        assert_eq!(unit_name(unit_id(255, 15)), "unit 255:15");
+    }
+
+    #[test]
+    fn rbc_and_optical_memory_are_read_as_disks() {
+        assert!(is_disk_type(0x00));
+        assert!(is_disk_type(0x07));
+        assert!(is_disk_type(0x0E));
+        assert!(!is_disk_type(0x05), "CDs have their own reader");
+        assert!(!is_disk_type(0x01));
+        assert!(!is_disk_type(0x1F));
     }
 }
