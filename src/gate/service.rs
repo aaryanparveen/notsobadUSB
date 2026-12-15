@@ -467,6 +467,7 @@ unsafe extern "system" fn service_main(_argc: u32, _argv: *mut windows_sys::core
     let mut revoke_waiting_since: Option<u64> = None;
     let mut revoke_wait_logged = false;
     let mut last_integrity = 0u64;
+    let mut last_sweep = 0u64;
     while !STOP.load(Ordering::Acquire) {
         // Poll cheaply: one CfgMgr lookup per one-time approval every 3 s.
         let gone = policy::unplugged_once();
@@ -504,6 +505,19 @@ unsafe extern "system" fn service_main(_argc: u32, _argv: *mut windows_sys::core
                 }
             }
         }
+        // A capture or sandbox helper that died leaves its record (and its allow entry, VM,
+        // binding...): repair it within a minute instead of at the next gate operation. Cheap
+        // when nothing is recorded (two registry reads); recover() skips live helpers.
+        if now - last_sweep > 60_000 {
+            last_sweep = now;
+            if records_exist() {
+                let l = super::lock(500);
+                if !l.busy() {
+                    super::capture::recover(&mut log);
+                    super::sandbox::recover(&mut log);
+                }
+            }
+        }
         // Tamper evidence: log when the policy stops (or starts again) matching what we wrote.
         if now - last_integrity > 60_000 && policy::phase() == Phase::On {
             last_integrity = now;
@@ -524,6 +538,13 @@ unsafe extern "system" fn service_main(_argc: u32, _argv: *mut windows_sys::core
         }
     }
     report(SERVICE_STOPPED);
+}
+
+/// Some capture or sandbox run left a record (running or dead; recover() tells them apart).
+fn records_exist() -> bool {
+    let capture = super::reg::open(super::reg::PRIVATE_ROOTS[0], false)
+        .is_some_and(|k| !k.subkeys().is_empty() || k.sz("Instance").is_some());
+    capture || super::sandbox::has_records()
 }
 
 fn delete_self() {
