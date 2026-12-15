@@ -351,7 +351,17 @@ fn stick_capture(mut m: Model) -> (Model, Shield) {
         ],
     );
     let f = |path: &str, dir: bool, size: u64, hidden: bool, date: &str, flags: &str| {
-        format!("0\t0\t{path}\t{dir}\t{size}\t{hidden}\t{hidden}\t{date}\t{flags}")
+        let attrs = match (dir, hidden) {
+            (true, true) => "HSD",
+            (true, false) => "D",
+            (false, true) => "HSA",
+            (false, false) => "A",
+        };
+        let deleted = flags.contains("deleted");
+        format!(
+            "0\t0\t{path}\t{dir}\t{size}\t{hidden}\t{hidden}\t{date}\t{flags}\t{date}\t{}\t{attrs}\t{deleted}",
+            &date[..10]
+        )
     };
     let lines: Vec<(&str, String)> = vec![
         (
@@ -372,7 +382,28 @@ fn stick_capture(mut m: Model) -> (Model, Shield) {
         ),
         (
             "VOL",
-            "0\t0\tMBR\t0x0C FAT32 (LBA)\tFAT32\t2048\t15136768\tDEMO".into(),
+            "0\t0\tMBR\t0x0C FAT32 (LBA)\tFAT32\t2048\t14000000\tDEMO\tfalse\t".into(),
+        ),
+        ("VMETA", "0\t0\tDisk signature\t5E1A2C7B".into()),
+        ("VMETA", "0\t0\tOEM name\t\"MSWIN4.1\"".into()),
+        ("VMETA", "0\t0\tVolume serial\t3C1A-77E2".into()),
+        ("VMETA", "0\t0\tCluster size\t8 KiB".into()),
+        ("VMETA", "0\t0\tSize vs partition\tmatches".into()),
+        (
+            "VOL",
+            "0\t1\tMBR\t0x1C hidden FAT32 (LBA)\tFAT32\t14002176\t1136640\tSTASH\ttrue\t".into(),
+        ),
+        (
+            "VMETA",
+            "0\t1\tHidden because\tMBR type 0x1C (hidden FAT32)".into(),
+        ),
+        (
+            "GAP",
+            "0\t1\t2047\tbefore-first-partition\tfalse\t131072".into(),
+        ),
+        (
+            "GAP",
+            "0\t13999872\t2176\tvolume-slack\ttrue\t131072".into(),
         ),
         (
             "FILE",
@@ -468,6 +499,28 @@ fn stick_capture(mut m: Model) -> (Model, Shield) {
                 false,
                 "2026-11-20 16:40",
                 "",
+            ),
+        ),
+        (
+            "FILE",
+            f(
+                "\\invoice_2026.pdf.exe:payload.ps1",
+                false,
+                6_144,
+                false,
+                "2026-12-14 22:30",
+                "ads,script",
+            ),
+        ),
+        (
+            "FILE",
+            f(
+                "\\setup_helper.exe",
+                false,
+                91_136,
+                false,
+                "2026-12-14 22:29",
+                "executable,deleted",
             ),
         ),
         ("STATUS", "unit 0: listing done, 412 KiB read".into()),

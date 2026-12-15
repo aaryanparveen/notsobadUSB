@@ -217,6 +217,15 @@ pub fn show(app: &mut App, ctx: &Context, ui: &mut Ui, r: Rect) {
         .as_ref()
         .map(|r| !r.disks.is_empty())
         .unwrap_or(false);
+    // Files read from it (capture or sandbox): the Files tab's count.
+    let nfiles = app
+        .model
+        .selected
+        .as_deref()
+        .and_then(|id| app.model.device(id))
+        .and_then(|d| d.capture.as_ref())
+        .filter(|c| !c.files.is_empty())
+        .map(|c| c.files.iter().filter(|f| !f.dir).count());
     let tabs: Vec<(Tab, &str, Option<String>)> = vec![
         (Tab::Overview, "Overview", None),
         (
@@ -240,13 +249,18 @@ pub fn show(app: &mut App, ctx: &Context, ui: &mut Ui, r: Rect) {
                     .unwrap_or_default()
             }),
         ),
+        (Tab::Files, "Files", nfiles.map(|n| n.to_string())),
         (Tab::Properties, "Properties", Some(nprops.to_string())),
         (Tab::Dump, "Dump", None),
     ];
-    // Ctrl+F: search everything about this device.
+    // Ctrl+F: find a file in the Files tab, else search everything about this device.
     if ctx.input(|i| i.modifiers.command && i.key_pressed(egui::Key::F)) {
-        app.tab = Tab::Dump;
-        app.dump_focus = true;
+        if app.tab == Tab::Files {
+            app.files_view.focus = true;
+        } else {
+            app.tab = Tab::Dump;
+            app.dump_focus = true;
+        }
     }
     let mut x = r.min.x + 10.0;
     for (t, l, c) in tabs {
@@ -925,6 +939,15 @@ pub fn show(app: &mut App, ctx: &Context, ui: &mut Ui, r: Rect) {
                 Tab::Interfaces => interfaces(&mut cx, ui, &p, area, &rep),
                 Tab::Driver => driver(&mut cx, ui, &p, area, &rep),
                 Tab::Storage => storage_tab(&mut cx, ui, &p, area, &rep, cap),
+                Tab::Files => super::files::tab(
+                    &mut cx,
+                    ui,
+                    &p,
+                    area,
+                    &rep.instance,
+                    cap,
+                    &mut app.files_view,
+                ),
                 Tab::Properties => properties(&mut cx, ui, &p, area, &rep),
                 Tab::Dump => dump(
                     &mut cx,
@@ -2423,7 +2446,7 @@ const INFO_FLAGS: [&str; 3] = ["zone-id", "deleted", "hidden-partition"];
 
 /// A path as stored, with names that would be invisible shown as such (worms name the folder
 /// they hide your files in with a space or a no-break space).
-fn shown_path(path: &str) -> String {
+pub(super) fn shown_path(path: &str) -> String {
     path.split('\\')
         .enumerate()
         .map(|(i, part)| {

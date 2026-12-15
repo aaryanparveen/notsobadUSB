@@ -5,6 +5,7 @@ pub mod art;
 pub mod demo;
 pub mod dock;
 pub mod export;
+pub mod files;
 pub mod gfx;
 pub mod inspector;
 pub mod packets;
@@ -39,6 +40,7 @@ pub enum Tab {
     Interfaces,
     Driver,
     Storage,
+    Files,
     Properties,
     Dump,
 }
@@ -112,6 +114,8 @@ pub struct App {
     /// Ctrl+F text for the Dump tab, and whether its box should take focus this frame.
     pub dump_query: String,
     pub dump_focus: bool,
+    /// The Files tab's folder, selection, search and switches.
+    pub files_view: files::FilesView,
     pub new_only: bool,
     pub show_settings: bool,
     quitting: bool,
@@ -185,6 +189,7 @@ impl App {
             tab: Tab::Overview,
             dump_query: String::new(),
             dump_focus: false,
+            files_view: Default::default(),
             new_only: false,
             show_settings: false,
             quitting: false,
@@ -239,6 +244,7 @@ impl App {
             tab: dev.tab,
             dump_query: dev.find.clone(),
             dump_focus: false,
+            files_view: Default::default(),
             new_only: false,
             show_settings: dev.view == shot::View::Settings,
             show_packets: dev.view == shot::View::Packets,

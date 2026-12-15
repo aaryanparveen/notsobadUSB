@@ -108,6 +108,7 @@ pub fn parse(args: &[String]) -> Option<Result<Dev, String>> {
                         "interfaces" => Some(d.tab = Tab::Interfaces),
                         "driver" => Some(d.tab = Tab::Driver),
                         "storage" => Some(d.tab = Tab::Storage),
+                        "files" => Some(d.tab = Tab::Files),
                         "properties" => Some(d.tab = Tab::Properties),
                         "dump" => Some(d.tab = Tab::Dump),
                         _ => None,
