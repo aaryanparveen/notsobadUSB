@@ -37,6 +37,58 @@ pub struct Snapshot {
     /// sysfs name -> one-line description.
     pub entries: BTreeMap<String, String>,
     pub classes: ClassMap,
+    /// Every interface on the vhci buses, with its bound driver.
+    pub ifaces: Vec<Iface>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Iface {
+    /// sysfs name (`3-1:1.0`).
+    pub name: String,
+    pub number: u8,
+    pub class: u8,
+    pub subclass: u8,
+    pub protocol: u8,
+    pub driver: Option<String>,
+}
+
+impl Iface {
+    /// Identity across polls: the same name with the same class triple (a device that comes
+    /// back as something else is a new interface). The driver is not part of it.
+    pub fn key(&self) -> String {
+        format!(
+            "{}/{:02x}{:02x}{:02x}",
+            self.name, self.class, self.subclass, self.protocol
+        )
+    }
+}
+
+/// Drivers whose output an agent reader takes in: block devices (storage), input devices,
+/// network interfaces, serial ports; a hub's children are checked on their own. An interface
+/// with any other driver, or none, shows only as raw USB packets.
+pub fn covered(driver: Option<&str>) -> bool {
+    matches!(
+        driver,
+        Some(
+            "usb-storage"
+                | "uas"
+                | "usbhid"
+                | "hub"
+                | "cdc_acm"
+                | "cdc_ether"
+                | "cdc_ncm"
+                | "cdc_eem"
+                | "cdc_subset"
+                | "rndis_host"
+                | "ch341"
+                | "ch341-uart"
+                | "cp210x"
+                | "ftdi_sio"
+                | "pl2303"
+                | "usbserial"
+                | "usbserial_generic"
+        )
+    )
 }
 
 /// Read access to a /sys/bus/usb/devices-like tree (paths relative to its root).
@@ -129,6 +181,14 @@ pub fn snapshot_of(t: &dyn Tree, buses: &[u16]) -> Snapshot {
         let d = name.as_str();
         let ifnum = hex8(t, d, "bInterfaceNumber");
         let class = hex8(t, d, "bInterfaceClass");
+        s.ifaces.push(Iface {
+            name: name.clone(),
+            number: ifnum,
+            class,
+            subclass: hex8(t, d, "bInterfaceSubClass"),
+            protocol: hex8(t, d, "bInterfaceProtocol"),
+            driver: t.driver(d).map(|v| tidy(&v, 32)),
+        });
         let eps: Vec<u8> = t
             .list(d)
             .iter()
@@ -258,6 +318,9 @@ mod tests {
             s1.entries["3-1:1.0"],
             "0483:5740 iface 0 class 03/01/01 driver none eps 81"
         );
+        assert_eq!(s1.ifaces.len(), 1);
+        assert_eq!(s1.ifaces[0].key(), "3-1:1.0/030101");
+        assert!(!covered(s1.ifaces[0].driver.as_deref()), "no driver yet");
         assert_eq!(s1.classes.class_for(3, 2, 0x81, None), 3);
         assert_eq!(s1.classes.class_for(3, 2, 0x02, None), 0);
         let set_idle = [0x21, 0x0A, 0, 0, 0, 0, 0, 0];
@@ -272,6 +335,9 @@ mod tests {
         // The driver binds: a change line.
         t.1.insert("3-1:1.0".into(), "usbhid".into());
         let s2 = snapshot_of(&t, &[3]);
+        assert!(covered(s2.ifaces[0].driver.as_deref()));
+        assert_eq!(s2.ifaces[0].key(), s1.ifaces[0].key());
+        assert!(!covered(Some("snd-usb-audio")) && !covered(Some("uvcvideo")) && !covered(None));
         assert_eq!(
             diff(&s1.entries, &s2.entries),
             vec!["usb change 3-1:1.0 0483:5740 iface 0 class 03/01/01 driver usbhid eps 81"]

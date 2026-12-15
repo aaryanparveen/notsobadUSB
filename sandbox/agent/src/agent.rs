@@ -1,6 +1,6 @@
 //! Start-up, shared state, the host command loop and the STOP sequence.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom};
 use std::net::SocketAddr;
@@ -8,10 +8,10 @@ use std::os::fd::AsRawFd;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{LazyLock, OnceLock, RwLock};
+use std::sync::{LazyLock, Mutex, OnceLock, RwLock};
 use std::time::{Duration, Instant};
 
-use crate::proto::{Command, LineSplitter, Out};
+use crate::proto::{Command, LineSplitter, Out, Target};
 use crate::{attach, capture, hotplug, kmsg, storage, sys, sysfs, tty, usbdev};
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -42,7 +42,8 @@ pub const MODULES: [&str; 19] = [
 #[derive(Clone, Debug)]
 pub struct Config {
     pub server: SocketAddr,
-    pub auto_attach: bool,
+    /// `--attach BUSID VID:PID` (manual runs): attach this device without waiting for ATTACH.
+    pub attach: Option<Target>,
     pub pcap_max: u64,
     pub snaplen: usize,
     pub force_stdout: bool,
@@ -52,7 +53,7 @@ impl Default for Config {
     fn default() -> Self {
         Config {
             server: SocketAddr::from(([192, 168, 250, 1], 3240)),
-            auto_attach: false,
+            attach: None,
             pcap_max: 16 << 20,
             snaplen: 4096,
             force_stdout: false,
@@ -79,6 +80,20 @@ pub fn stopping() -> bool {
     STOPPING.load(Ordering::Acquire)
 }
 
+/// INCOMPLETE `text`, once per `key`: something the record can't show (dropped lines, a
+/// device that could not be read or held, an interface nothing reads).
+pub fn incomplete_once(key: &str, text: &str) {
+    static SAID: Mutex<Option<HashSet<String>>> = Mutex::new(None);
+    let first = SAID
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .get_or_insert_with(HashSet::new)
+        .insert(key.to_string());
+    if first {
+        out().emit("INCOMPLETE", &[text]);
+    }
+}
+
 pub fn is_vhci_bus(bus: u16) -> bool {
     VHCI_BUSES.read().map(|v| v.contains(&bus)).unwrap_or(false)
 }
@@ -103,14 +118,16 @@ pub fn refresh_vhci_buses() {
 
 fn parse_args(args: &[String]) -> Result<Config, String> {
     let mut c = Config::default();
-    if std::env::var("NSBU_AUTO_ATTACH").is_ok_and(|v| v == "1" || v == "yes") {
-        c.auto_attach = true;
-    }
     let mut it = args.iter().skip(1);
     while let Some(a) = it.next() {
         let mut val = |name: &str| it.next().cloned().ok_or(format!("{name} needs a value"));
         match a.as_str() {
-            "--auto-attach" => c.auto_attach = true,
+            "--attach" => {
+                let busid = val("--attach")?;
+                let vid_pid = val("--attach")?;
+                c.attach =
+                    Some(Target::parse(&busid, &vid_pid).map_err(|e| format!("--attach: {e}"))?);
+            }
             "--stdout" => c.force_stdout = true,
             "--server" => {
                 c.server = val("--server")?
@@ -231,6 +248,10 @@ fn kmsg_thread() {
                                 "({dropped} more kernel messages in that second not shown)"
                             )],
                         );
+                        incomplete_once(
+                            "kmsg-rate",
+                            "kmsg: the kernel logged faster than 50 messages a second; some messages are not shown",
+                        );
                     }
                     (window, count, dropped) = (Instant::now(), 0, 0);
                 }
@@ -242,7 +263,10 @@ fn kmsg_thread() {
                 }
             }
             // EPIPE: messages were overwritten before we read them; carry on.
-            Err(e) if e.raw_os_error() == Some(32) => {}
+            Err(e) if e.raw_os_error() == Some(32) => incomplete_once(
+                "kmsg-lost",
+                "kmsg: kernel messages were overwritten before the agent read them",
+            ),
             Err(_) => std::thread::sleep(Duration::from_secs(1)),
         }
     }
@@ -250,12 +274,37 @@ fn kmsg_thread() {
 
 fn usb_poller() {
     let mut prev = BTreeMap::new();
+    // Interfaces by sysfs name and description: when first seen.
+    let mut since: HashMap<String, Instant> = HashMap::new();
     loop {
         refresh_vhci_buses();
         let buses = VHCI_BUSES.read().map(|v| v.clone()).unwrap_or_default();
         let snap = usbdev::snapshot(Path::new(usbdev::ROOT), &buses);
         for l in usbdev::diff(&prev, &snap.entries) {
             out().status(&l);
+        }
+        // An interface no reader covers (no driver, or one whose output the agent doesn't
+        // read), once its driver had a few seconds to bind: only its raw packets are recorded.
+        since.retain(|k, _| snap.ifaces.iter().any(|i| i.key() == *k));
+        for i in &snap.ifaces {
+            let t = *since.entry(i.key()).or_insert_with(Instant::now);
+            if t.elapsed() >= Duration::from_secs(5) && !usbdev::covered(i.driver.as_deref()) {
+                incomplete_once(
+                    &format!("iface-{}", i.key()),
+                    &format!(
+                        "usb {}: interface {} class {:02x}/{:02x}/{:02x} ({}) is not read by the agent; only its raw USB packets are recorded",
+                        i.name,
+                        i.number,
+                        i.class,
+                        i.subclass,
+                        i.protocol,
+                        i.driver
+                            .as_deref()
+                            .map(|d| format!("driver {d}"))
+                            .unwrap_or_else(|| "no driver".into())
+                    ),
+                );
+            }
         }
         if let Ok(mut c) = CLASSES.write() {
             *c = snap.classes;
@@ -268,7 +317,7 @@ fn usb_poller() {
 fn command_loop(
     mut input: Box<dyn Read + Send>,
     from_serial: bool,
-    attach_tx: std::sync::mpsc::Sender<()>,
+    attach_tx: std::sync::mpsc::Sender<Target>,
 ) {
     let mut sp = LineSplitter::default();
     let mut buf = [0u8; 256];
@@ -294,9 +343,10 @@ fn command_loop(
         for line in sp.feed(&buf[..n], 128) {
             match crate::proto::parse_command(&line) {
                 None => {}
-                Some(Command::Attach) => {
-                    let _ = attach_tx.send(());
+                Some(Command::Attach(t)) => {
+                    let _ = attach_tx.send(t);
                 }
+                Some(Command::Bad(why)) => out().error(&why),
                 Some(Command::Nudge) => {
                     std::thread::spawn(hotplug::nudge);
                 }
@@ -310,16 +360,35 @@ fn command_loop(
     }
 }
 
+/// STOP: detach, end every walk still running (each says INCOMPLETE now, while the host
+/// still listens), DETACHED, then FINAL with the line count (the host stops reading there).
+/// The guest's own pcap follows for manual runs on stdout.
 fn stop() -> ! {
     STOPPING.store(true, Ordering::Release);
     out().status("stopping");
     attach::detach_all();
     // Let usbmon and the watchers see the disconnect before the capture is closed.
     std::thread::sleep(Duration::from_millis(700));
+    for unit in storage::kill_children() {
+        out().emit(
+            "INCOMPLETE",
+            &[&format!(
+                "unit {unit}: listing cut short: the run stopped before the walk finished"
+            )],
+        );
+    }
     out().emit("DETACHED", &[]);
-    storage::kill_children();
+    out().final_line();
     capture::stream_pcap();
     std::process::exit(0)
+}
+
+/// HEARTBEAT every 2 s, from start to exit: a silence the host notices means lost lines.
+fn heartbeat_thread() {
+    loop {
+        out().heartbeat();
+        std::thread::sleep(Duration::from_secs(2));
+    }
 }
 
 pub fn run(args: Vec<String>) -> i32 {
@@ -331,7 +400,7 @@ pub fn run(args: Vec<String>) -> i32 {
         Err(e) => {
             eprintln!("nsbu-agent: {e}");
             eprintln!(
-                "usage: nsbu-agent [--auto-attach] [--server IP:PORT] [--pcap-max-mb N] [--pcap-snaplen N] [--stdout]"
+                "usage: nsbu-agent [--attach BUSID VID:PID] [--server IP:PORT] [--pcap-max-mb N] [--pcap-snaplen N] [--stdout]"
             );
             return 2;
         }
@@ -353,6 +422,7 @@ pub fn run(args: Vec<String>) -> i32 {
             (Box::new(std::io::stdin()), false)
         }
     };
+    std::thread::spawn(heartbeat_thread);
     out().status(&format!(
         "agent {VERSION} starting (pid {})",
         std::process::id()
@@ -379,9 +449,9 @@ pub fn run(args: Vec<String>) -> i32 {
     std::thread::spawn(usb_poller);
     hotplug::start();
     let attach_tx = attach::start();
-    out().status("ready");
-    if config().auto_attach {
-        let _ = attach_tx.send(());
+    out().ready();
+    if let Some(t) = config().attach.clone() {
+        let _ = attach_tx.send(t);
     }
     command_loop(input, from_serial, attach_tx);
     stop()

@@ -1,6 +1,7 @@
 //! Disks the device brings up (sd*, sr* below vhci_hcd): read through the block device,
 //! read-only and never mounted, and listed with the app's own diskfs walker. Lines are exactly
-//! those of the app's gate/msc.rs scan(): DISK, VOL, FILE, NOTE, INCOMPLETE, STATUS.
+//! those of the app's gate/msc.rs scan(): DISK, VOL, FILE, NOTE, INCOMPLETE, STATUS. Their
+//! unit field is the app's unit id, `(USB interface number << 8) | LUN`, in decimal.
 //!
 //! The walk runs in a child process (this binary with `--scan-disk`): the release build
 //! aborts on panic, and a parser bug on hostile data must end one listing, not the agent.
@@ -33,11 +34,39 @@ pub fn lun_of(hctl: &str) -> Option<u8> {
     Some(l.min(255) as u8)
 }
 
-/// DISK fields: lun, vendor, product, revision, blocks, block size, SCSI type, removable,
+/// The unit id of a SCSI device from its real sysfs path
+/// (`.../usb3/3-1/3-1:1.0/host2/target2:0:0/2:0:0:1`): `(interface << 8) | lun`, the same
+/// number the app gives the unit when it reads the stick itself. The interface is the USB
+/// interface the SCSI host sits on (`3-1:1.0` -> 0); without one, the SCSI host index.
+pub fn unit_of(real: &str) -> u16 {
+    let parts: Vec<&str> = real.split('/').filter(|p| !p.is_empty()).collect();
+    let lun = parts.last().and_then(|p| lun_of(p)).unwrap_or(0);
+    let iface = parts.iter().rev().find_map(|p| {
+        // `<bus>-<port path>:<config>.<interface>`
+        let (dev, cfg) = p.split_once(':')?;
+        let (c, i) = cfg.split_once('.')?;
+        let ok = dev.contains('-')
+            && dev
+                .bytes()
+                .all(|b| b.is_ascii_digit() || b == b'-' || b == b'.')
+            && c.bytes().all(|b| b.is_ascii_digit());
+        ok.then(|| i.parse::<u32>().ok()).flatten()
+    });
+    let host = || {
+        parts
+            .iter()
+            .rev()
+            .find_map(|p| p.strip_prefix("host").and_then(|n| n.parse::<u32>().ok()))
+    };
+    let hi = iface.or_else(host).unwrap_or(0).min(255) as u16;
+    (hi << 8) | u16::from(lun)
+}
+
+/// DISK fields: unit, vendor, product, revision, blocks, block size, SCSI type, removable,
 /// error ("" when it can be read).
 #[allow(clippy::too_many_arguments)]
 pub fn disk_fields(
-    lun: u8,
+    unit: u16,
     vendor: &str,
     model: &str,
     rev: &str,
@@ -48,7 +77,7 @@ pub fn disk_fields(
     error: &str,
 ) -> Vec<String> {
     vec![
-        lun.to_string(),
+        unit.to_string(),
         vendor.to_string(),
         model.to_string(),
         rev.to_string(),
@@ -63,7 +92,7 @@ pub fn disk_fields(
 /// Walks one unit and reports like msc::scan: VOL/FILE/NOTE as found, then INCOMPLETE if the
 /// listing was cut short (the parser's first `Found::Incomplete` reason, else facts counted
 /// here), then STATUS.
-pub fn run_scan<D: Counted>(dev: &mut D, lun: u8, emit: &mut dyn FnMut(&str, Vec<String>)) {
+pub fn run_scan<D: Counted>(dev: &mut D, unit: u16, emit: &mut dyn FnMut(&str, Vec<String>)) {
     let lim = limits();
     let mut entries = 0usize;
     let mut cut_short: Option<String> = None;
@@ -73,7 +102,7 @@ pub fn run_scan<D: Counted>(dev: &mut D, lun: u8, emit: &mut dyn FnMut(&str, Vec
                 emit(
                     "VOL",
                     vec![
-                        lun.to_string(),
+                        unit.to_string(),
                         v.index.to_string(),
                         v.scheme.to_string(),
                         v.part_type.clone(),
@@ -89,7 +118,7 @@ pub fn run_scan<D: Counted>(dev: &mut D, lun: u8, emit: &mut dyn FnMut(&str, Vec
                     emit(
                         "VMETA",
                         vec![
-                            lun.to_string(),
+                            unit.to_string(),
                             v.index.to_string(),
                             k.to_string(),
                             val.clone(),
@@ -100,7 +129,7 @@ pub fn run_scan<D: Counted>(dev: &mut D, lun: u8, emit: &mut dyn FnMut(&str, Vec
             Found::Gap(g) => emit(
                 "GAP",
                 vec![
-                    lun.to_string(),
+                    unit.to_string(),
                     g.start_lba.to_string(),
                     g.sectors.to_string(),
                     g.kind.to_string(),
@@ -115,7 +144,7 @@ pub fn run_scan<D: Counted>(dev: &mut D, lun: u8, emit: &mut dyn FnMut(&str, Vec
                 emit(
                     "FILE",
                     vec![
-                        lun.to_string(),
+                        unit.to_string(),
                         e.volume.to_string(),
                         e.path.clone(),
                         e.dir.to_string(),
@@ -137,7 +166,7 @@ pub fn run_scan<D: Counted>(dev: &mut D, lun: u8, emit: &mut dyn FnMut(&str, Vec
                     cut_short = Some(reason);
                 }
             }
-            Found::Note(n) => emit("NOTE", vec![format!("unit {lun}: {n}")]),
+            Found::Note(n) => emit("NOTE", vec![format!("unit {unit}: {n}")]),
             // Kinds diskfs may add later carry nothing the host's lines have a place for.
             #[allow(unreachable_patterns)]
             _ => {}
@@ -157,28 +186,28 @@ pub fn run_scan<D: Counted>(dev: &mut D, lun: u8, emit: &mut dyn FnMut(&str, Vec
     if let Some(why) = why {
         emit(
             "INCOMPLETE",
-            vec![format!("unit {lun}: listing cut short: {why}")],
+            vec![format!("unit {unit}: listing cut short: {why}")],
         );
     }
     emit(
         "STATUS",
         vec![format!(
-            "unit {lun}: listing done, {} KiB read",
+            "unit {unit}: listing done, {} KiB read",
             dev.read_bytes() / 1024
         )],
     );
 }
 
 /// What the agent says for a unit whose child walker died.
-pub fn crashed_lines(lun: u8) -> [(&'static str, String); 2] {
+pub fn crashed_lines(unit: u16) -> [(&'static str, String); 2] {
     [
         (
             "NOTE",
-            format!("unit {lun}: the file system could not be parsed"),
+            format!("unit {unit}: the file system could not be parsed"),
         ),
         (
             "INCOMPLETE",
-            format!("unit {lun}: listing cut short: the parser stopped on malformed data"),
+            format!("unit {unit}: listing cut short: the parser stopped on malformed data"),
         ),
     ]
 }
@@ -254,12 +283,12 @@ mod linux {
         }
     }
 
-    /// `--scan-disk <node> <lun> <block_size> <blocks>`: the child side. Lines go to stdout.
+    /// `--scan-disk <node> <unit> <block_size> <blocks>`: the child side. Lines go to stdout.
     pub fn scan_child(args: &[String]) -> i32 {
         let out = crate::proto::Out::new(Box::new(std::io::stdout()));
-        let (Some(node), Some(lun), Some(bs), Some(blocks)) = (
+        let (Some(node), Some(unit), Some(bs), Some(blocks)) = (
             args.first(),
-            args.get(1).and_then(|s| s.parse::<u8>().ok()),
+            args.get(1).and_then(|s| s.parse::<u16>().ok()),
             args.get(2).and_then(|s| s.parse::<u32>().ok()),
             args.get(3).and_then(|s| s.parse::<u64>().ok()),
         ) else {
@@ -269,11 +298,11 @@ mod linux {
         let f = match File::open(node) {
             Ok(f) => f,
             Err(e) => {
-                out.emit("NOTE", &[&format!("unit {lun}: cannot open {node}: {e}")]);
+                out.emit("NOTE", &[&format!("unit {unit}: cannot open {node}: {e}")]);
                 out.emit(
                     "INCOMPLETE",
                     &[&format!(
-                        "unit {lun}: listing cut short: the disk could not be opened"
+                        "unit {unit}: listing cut short: the disk could not be opened"
                     )],
                 );
                 return 1;
@@ -286,24 +315,41 @@ mod linux {
             read_bytes: 0,
             read_errors: 0,
         };
-        run_scan(&mut dev, lun, &mut |kind, fields| {
+        run_scan(&mut dev, unit, &mut |kind, fields| {
             let refs: Vec<&str> = fields.iter().map(String::as_str).collect();
             out.emit(kind, &refs);
         });
         0
     }
 
-    /// Children still walking a disk, killed on STOP.
-    pub static CHILDREN: Mutex<Vec<Arc<Mutex<Option<std::process::Child>>>>> =
-        Mutex::new(Vec::new());
+    /// A walk in progress: its unit and its child (taken when it ended).
+    pub struct Walk {
+        unit: u16,
+        child: Option<std::process::Child>,
+        /// Killed by STOP, which already said INCOMPLETE for it.
+        stopped: bool,
+    }
 
-    pub fn kill_children() {
+    /// Children still walking a disk, killed on STOP.
+    pub static CHILDREN: Mutex<Vec<Arc<Mutex<Walk>>>> = Mutex::new(Vec::new());
+
+    /// STOP: kills every walk still running; returns their units (the caller says
+    /// INCOMPLETE for each while the host still listens).
+    pub fn kill_children() -> Vec<u16> {
         let list = std::mem::take(&mut *CHILDREN.lock().unwrap_or_else(|p| p.into_inner()));
+        let mut units = Vec::new();
         for c in list {
-            if let Some(ch) = c.lock().unwrap_or_else(|p| p.into_inner()).as_mut() {
+            let mut w = c.lock().unwrap_or_else(|p| p.into_inner());
+            if let Some(ch) = w.child.as_mut() {
+                let running = matches!(ch.try_wait(), Ok(None));
                 let _ = ch.kill();
+                if running {
+                    w.stopped = true;
+                    units.push(w.unit);
+                }
             }
         }
+        units
     }
 
     const WALK_TIMEOUT: Duration = Duration::from_secs(20 * 60);
@@ -324,9 +370,7 @@ mod linux {
             std::thread::sleep(Duration::from_millis(250));
         }
         let dev = sys.join("device");
-        let lun = sysfs::real(&dev)
-            .and_then(|p| p.rsplit('/').next().and_then(lun_of))
-            .unwrap_or(0);
+        let unit = sysfs::real(&dev).map(|p| unit_of(&p)).unwrap_or(0);
         let attr = |a: &str| {
             sysfs::read(dev.join(a))
                 .map(|s| tidy(&s, 64))
@@ -352,27 +396,42 @@ mod linux {
             error = "no medium (size 0)".into();
         }
         let f = disk_fields(
-            lun, &vendor, &model, &rev, blocks, bs, scsi_type, removable, &error,
+            unit, &vendor, &model, &rev, blocks, bs, scsi_type, removable, &error,
         );
         let refs: Vec<&str> = f.iter().map(String::as_str).collect();
         out.emit("DISK", &refs);
-        out.status(&format!("storage: /dev/{name} is unit {lun} ({vendor} {model}), {blocks} blocks of {bs} bytes, opened read-only, not mounted"));
+        out.status(&format!("storage: /dev/{name} is unit {unit} ({vendor} {model}), {blocks} blocks of {bs} bytes, opened read-only, not mounted"));
+        if !error.is_empty() {
+            out.emit(
+                "INCOMPLETE",
+                &[&format!("unit {unit}: not listed: {error}")],
+            );
+        }
         if cdrom {
             out.emit(
                 "NOTE",
                 &[&format!(
-                    "unit {lun}: ISO9660 listing is not available in the agent yet"
+                    "unit {unit}: ISO9660 listing is not available in the agent yet"
                 )],
             );
             out.emit(
                 "INCOMPLETE",
                 &[&format!(
-                    "unit {lun}: listing cut short: CD-ROM contents are not listed by the agent yet"
+                    "unit {unit}: listing cut short: CD-ROM contents are not listed by the agent yet"
                 )],
             );
             return;
         }
         if !error.is_empty() {
+            return;
+        }
+        if agent::stopping() {
+            out.emit(
+                "INCOMPLETE",
+                &[&format!(
+                    "unit {unit}: not listed: the run stopped before the walk began"
+                )],
+            );
             return;
         }
         let exe = match std::env::current_exe() {
@@ -382,7 +441,7 @@ mod linux {
         let spawned = Command::new(exe)
             .arg("--scan-disk")
             .arg(&node)
-            .arg(lun.to_string())
+            .arg(unit.to_string())
             .arg(bs.to_string())
             .arg(blocks.to_string())
             .stdin(Stdio::null())
@@ -394,19 +453,23 @@ mod linux {
             Err(e) => {
                 out.emit(
                     "NOTE",
-                    &[&format!("unit {lun}: the walker could not start: {e}")],
+                    &[&format!("unit {unit}: the walker could not start: {e}")],
                 );
                 out.emit(
                     "INCOMPLETE",
                     &[&format!(
-                        "unit {lun}: listing cut short: the walker could not start"
+                        "unit {unit}: listing cut short: the walker could not start"
                     )],
                 );
                 return;
             }
         };
         let stdout = child.stdout.take();
-        let slot = Arc::new(Mutex::new(Some(child)));
+        let slot = Arc::new(Mutex::new(Walk {
+            unit,
+            child: Some(child),
+            stopped: false,
+        }));
         CHILDREN
             .lock()
             .unwrap_or_else(|p| p.into_inner())
@@ -418,7 +481,7 @@ mod linux {
             loop {
                 std::thread::sleep(Duration::from_secs(1));
                 let mut g = wd.lock().unwrap_or_else(|p| p.into_inner());
-                match g.as_mut() {
+                match g.child.as_mut() {
                     None => return,
                     Some(c) if t.elapsed() > WALK_TIMEOUT => {
                         let _ = c.kill();
@@ -449,22 +512,21 @@ mod linux {
                 out.raw(l);
             }
         }
-        let status = slot
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .take()
-            .and_then(|mut c| c.wait().ok());
+        let (status, stopped) = {
+            let mut w = slot.lock().unwrap_or_else(|p| p.into_inner());
+            (w.child.take().and_then(|mut c| c.wait().ok()), w.stopped)
+        };
         let ok = status.is_some_and(|s| s.success());
-        if !ok {
+        if !ok && !stopped {
             let timed_out = start.elapsed() > WALK_TIMEOUT;
-            let [(k1, t1), (k2, t2)] = crashed_lines(lun);
+            let [(k1, t1), (k2, t2)] = crashed_lines(unit);
             out.emit(k1, &[&t1]);
             if !saw_incomplete {
                 if timed_out {
                     out.emit(
                         "INCOMPLETE",
                         &[&format!(
-                            "unit {lun}: listing cut short: the walk took longer than {} minutes",
+                            "unit {unit}: listing cut short: the walk took longer than {} minutes",
                             WALK_TIMEOUT.as_secs() / 60
                         )],
                     );
@@ -562,9 +624,9 @@ mod tests {
         d
     }
 
-    fn collect(dev: &mut Mem, lun: u8) -> Vec<String> {
+    fn collect(dev: &mut Mem, unit: u16) -> Vec<String> {
         let mut lines = Vec::new();
-        run_scan(dev, lun, &mut |k, f| {
+        run_scan(dev, unit, &mut |k, f| {
             lines.push(crate::proto::format_line(
                 k,
                 &f.iter().map(String::as_str).collect::<Vec<_>>(),
@@ -644,6 +706,37 @@ mod tests {
             inc.starts_with("NSBU\tINCOMPLETE\tunit 0: listing cut short: "),
             "{inc}"
         );
+    }
+
+    #[test]
+    fn unit_ids_are_the_apps() {
+        let base = "/sys/devices/platform/vhci_hcd.0/usb3/3-1";
+        assert_eq!(
+            unit_of(&format!("{base}/3-1:1.0/host2/target2:0:0/2:0:0:0")),
+            0
+        );
+        assert_eq!(
+            unit_of(&format!("{base}/3-1:1.0/host2/target2:0:0/2:0:0:1")),
+            1
+        );
+        // Mass storage on interface 2, LUN 1: (2 << 8) | 1.
+        assert_eq!(
+            unit_of(&format!("{base}/3-1:1.2/host7/target7:0:0/7:0:0:1")),
+            513
+        );
+        // Behind a hub port path.
+        assert_eq!(
+            unit_of(
+                "/sys/devices/platform/vhci_hcd.0/usb3/3-1/3-1.4/3-1.4:1.1/host3/target3:0:0/3:0:0:0"
+            ),
+            256
+        );
+        // No USB interface in the path: the SCSI host index.
+        assert_eq!(
+            unit_of("/sys/devices/x/host5/target5:0:0/5:0:0:2"),
+            (5 << 8) | 2
+        );
+        assert_eq!(unit_of(""), 0);
     }
 
     #[test]

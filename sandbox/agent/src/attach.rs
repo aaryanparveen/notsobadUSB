@@ -1,15 +1,18 @@
-//! Attaching the host's exported device to vhci_hcd, watching that it stays attached, and
-//! attaching it again when it comes back (a device that resets or re-enumerates as something
-//! else drops its USB/IP connection; the host may export it again).
+//! Attaching the one device the host named (ATTACH <busid> <vid:pid>) to vhci_hcd, watching
+//! that it stays attached, and attaching it again when it comes back (a device that resets
+//! drops its USB/IP connection; the host exports it again on the same bus id). Whatever else
+//! the host exports is never imported, only reported; an import reply that names another bus
+//! or another VID:PID is refused before the socket reaches the kernel.
 
+use std::collections::HashSet;
 use std::io::Write;
 use std::os::fd::AsRawFd;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{RecvTimeoutError, Sender};
 use std::time::{Duration, Instant};
 
-use crate::agent::{config, out, stopping};
+use crate::agent::{config, incomplete_once, out, stopping};
+use crate::proto::Target;
 use crate::{sys, usbip, vhci};
 
 #[derive(Clone, Debug)]
@@ -20,10 +23,12 @@ pub struct Attached {
 }
 
 static ATTACHED: Mutex<Vec<Attached>> = Mutex::new(Vec::new());
-/// ATTACH was asked for: keep the device attached until STOP.
-static WANT: AtomicBool = AtomicBool::new(false);
+/// The device ATTACH named: kept attached until STOP. `None` before ATTACH and after STOP.
+static WANT: Mutex<Option<Target>> = Mutex::new(None);
 /// One attach or detach at a time.
 static BUSY: Mutex<()> = Mutex::new(());
+/// Bus ids of other exported devices already reported.
+static OTHERS: Mutex<Option<HashSet<String>>> = Mutex::new(None);
 
 const EBUSY: i32 = 16;
 
@@ -31,20 +36,37 @@ fn attached() -> std::sync::MutexGuard<'static, Vec<Attached>> {
     ATTACHED.lock().unwrap_or_else(|p| p.into_inner())
 }
 
-pub fn start() -> Sender<()> {
-    let (tx, rx) = std::sync::mpsc::channel::<()>();
+fn want() -> Option<Target> {
+    WANT.lock().unwrap_or_else(|p| p.into_inner()).clone()
+}
+
+pub fn start() -> Sender<Target> {
+    let (tx, rx) = std::sync::mpsc::channel::<Target>();
     std::thread::spawn(move || {
         let mut last_error = Instant::now() - Duration::from_secs(3600);
         loop {
             match rx.recv_timeout(Duration::from_secs(1)) {
-                Ok(()) => {
-                    WANT.store(true, Ordering::Release);
-                    attach_all(true, &mut last_error);
+                Ok(t) => {
+                    {
+                        let mut w = WANT.lock().unwrap_or_else(|p| p.into_inner());
+                        if w.as_ref().is_some_and(|cur| *cur != t) {
+                            out().error(&format!(
+                                "usbip: ATTACH {} {} ignored: this run already attaches {} {}",
+                                t.busid,
+                                t.vid_pid(),
+                                cur_busid(&w),
+                                w.as_ref().map(Target::vid_pid).unwrap_or_default()
+                            ));
+                            continue;
+                        }
+                        *w = Some(t.clone());
+                    }
+                    attach_target(&t, true, &mut last_error);
                 }
                 Err(RecvTimeoutError::Timeout) => {
-                    if WANT.load(Ordering::Acquire) && !stopping() {
+                    if let Some(t) = want().filter(|_| !stopping()) {
                         if check_ports() {
-                            attach_all(false, &mut last_error);
+                            attach_target(&t, false, &mut last_error);
                         }
                     }
                 }
@@ -55,6 +77,10 @@ pub fn start() -> Sender<()> {
     tx
 }
 
+fn cur_busid(w: &Option<Target>) -> String {
+    w.as_ref().map(|t| t.busid.clone()).unwrap_or_default()
+}
+
 /// Drops entries whose vhci port went free. True when nothing is attached any more.
 fn check_ports() -> bool {
     let Ok(ports) = vhci::read_ports() else {
@@ -62,7 +88,9 @@ fn check_ports() -> bool {
     };
     let mut a = attached();
     a.retain(|x| {
-        let still = ports.iter().any(|p| p.port == x.port && p.sta != vhci::ST_FREE);
+        let still = ports
+            .iter()
+            .any(|p| p.port == x.port && p.sta != vhci::ST_FREE);
         if !still {
             out().status(&format!(
                 "usbip: {} ({}) left vhci port {} (unplugged, reset or re-enumerated); attaching again when the host exports it",
@@ -74,7 +102,7 @@ fn check_ports() -> bool {
     a.is_empty()
 }
 
-fn attach_all(explicit: bool, last_error: &mut Instant) {
+fn attach_target(t: &Target, explicit: bool, last_error: &mut Instant) {
     let server = config().server;
     let mut report = |msg: String| {
         if explicit || last_error.elapsed() >= Duration::from_secs(30) {
@@ -99,63 +127,98 @@ fn attach_all(explicit: bool, last_error: &mut Instant) {
         Ok(l) => l,
         Err(e) => return report(format!("usbip: device list from {server}: {e}")),
     };
-    if list.is_empty() {
-        return report(format!("usbip: {server} exports no device"));
+    // Anything else exported is never imported; said once per bus id.
+    for d in list.iter().filter(|d| d.busid != t.busid) {
+        let mut seen = OTHERS.lock().unwrap_or_else(|p| p.into_inner());
+        if seen
+            .get_or_insert_with(HashSet::new)
+            .insert(d.busid.clone())
+        {
+            out().status(&format!(
+                "usbip: {server} also exports {} {}; ignored (only {} is attached)",
+                crate::proto::escape(d.busid.as_bytes()),
+                d.vid_pid(),
+                t.busid
+            ));
+        }
     }
-    for d in list {
-        if stopping() || !WANT.load(Ordering::Acquire) {
-            return;
+    let Some(d) = list.iter().find(|d| d.busid == t.busid) else {
+        return report(format!("usbip: {server} does not export {}", t.busid));
+    };
+    if attached().iter().any(|a| a.busid == d.busid) {
+        if explicit {
+            out().status(&format!("usbip: {} is already attached", d.busid));
         }
-        if attached().iter().any(|a| a.busid == d.busid) {
-            if explicit {
-                out().status(&format!("usbip: {} is already attached", d.busid));
-            }
-            continue;
+        return;
+    }
+    let ifs: Vec<String> = d
+        .interfaces
+        .iter()
+        .map(|(c, s, p)| format!("{c:02x}/{s:02x}/{p:02x}"))
+        .collect();
+    out().status(&format!(
+        "usbip: {server} exports {} {} {} speed, class {:02x}/{:02x}/{:02x}, interfaces {}",
+        d.busid,
+        d.vid_pid(),
+        usbip::speed_name(d.speed),
+        d.class,
+        d.subclass,
+        d.protocol,
+        if ifs.is_empty() {
+            "-".into()
+        } else {
+            ifs.join(",")
         }
-        let ifs: Vec<String> = d
-            .interfaces
-            .iter()
-            .map(|(c, s, p)| format!("{c:02x}/{s:02x}/{p:02x}"))
-            .collect();
-        out().status(&format!(
-            "usbip: {server} exports {} {} {} speed, class {:02x}/{:02x}/{:02x}, interfaces {}",
-            d.busid,
+    ));
+    if d.id_vendor != t.vid || d.id_product != t.pid {
+        incomplete_once(
+            &format!("usbip-id-{}", t.busid),
+            &format!(
+                "usbip: bus {} is {} in the host's list, not the {} the host checked; not attached",
+                t.busid,
+                d.vid_pid(),
+                t.vid_pid()
+            ),
+        );
+        return report(format!(
+            "usbip: refusing bus {}: {} is not {}",
+            t.busid,
             d.vid_pid(),
-            usbip::speed_name(d.speed),
-            d.class,
-            d.subclass,
-            d.protocol,
-            if ifs.is_empty() {
-                "-".into()
-            } else {
-                ifs.join(",")
-            }
+            t.vid_pid()
         ));
-        let _g = BUSY.lock().unwrap_or_else(|p| p.into_inner());
-        if stopping() {
-            return;
+    }
+    let _g = BUSY.lock().unwrap_or_else(|p| p.into_inner());
+    if stopping() || want().as_ref() != Some(t) {
+        return;
+    }
+    match attach_one(t) {
+        Ok((a, speed)) => {
+            out().emit(
+                "ATTACHED",
+                &[
+                    &a.busid,
+                    &a.vid_pid,
+                    usbip::speed_name(speed),
+                    &a.port.to_string(),
+                ],
+            );
+            attached().push(a);
         }
-        match attach_one(&d.busid) {
-            Ok((a, speed)) => {
-                out().emit(
-                    "ATTACHED",
-                    &[
-                        &a.busid,
-                        &a.vid_pid,
-                        usbip::speed_name(speed),
-                        &a.port.to_string(),
-                    ],
-                );
-                attached().push(a);
-            }
-            Err(e) => report(format!("usbip: attach {}: {e}", d.busid)),
-        }
+        Err(e) => report(format!("usbip: attach {}: {e}", t.busid)),
     }
 }
 
-/// OP_REQ_IMPORT, then the socket goes to vhci_hcd. Returns what was attached and its speed.
-fn attach_one(busid: &str) -> Result<(Attached, u32), String> {
-    let (stream, dev) = usbip::import(config().server, busid)?;
+/// OP_REQ_IMPORT, the reply checked against the target, then the socket goes to vhci_hcd.
+/// Returns what was attached and its speed.
+fn attach_one(t: &Target) -> Result<(Attached, u32), String> {
+    let (stream, dev) = usbip::import(config().server, &t.busid)?;
+    if let Err(e) = usbip::check_import(&dev, t) {
+        incomplete_once(
+            &format!("usbip-import-{}", t.busid),
+            &format!("usbip: {e}; not attached"),
+        );
+        return Err(e);
+    }
     let fd = stream.as_raw_fd();
     // As usbip(8) does: keepalive, so a dead host link is noticed.
     let _ = sys::setsockopt_int(fd, 1 /* SOL_SOCKET */, 9 /* SO_KEEPALIVE */, 1);
@@ -201,7 +264,7 @@ fn attach_one(busid: &str) -> Result<(Attached, u32), String> {
 /// STOP: detach everything and stop re-attaching. Every vhci port in use is detached, not
 /// only the ones recorded here.
 pub fn detach_all() {
-    WANT.store(false, Ordering::Release);
+    *WANT.lock().unwrap_or_else(|p| p.into_inner()) = None;
     let _g = BUSY.lock().unwrap_or_else(|p| p.into_inner());
     let mut list = std::mem::take(&mut *attached());
     if let Ok(ports) = vhci::read_ports() {

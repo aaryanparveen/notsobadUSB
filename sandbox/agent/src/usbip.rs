@@ -186,6 +186,27 @@ pub fn read_import<R: Read>(r: &mut R) -> Result<UsbDevice, String> {
     parse_device(&b).ok_or_else(|| "short device record".into())
 }
 
+/// The device the host's reply describes must be the one we asked for: same bus id, same
+/// VID:PID. Anything else is not attached.
+pub fn check_import(d: &UsbDevice, want: &crate::proto::Target) -> Result<(), String> {
+    if d.busid != want.busid {
+        return Err(format!(
+            "the host answered with bus {} instead of {}",
+            crate::proto::escape(d.busid.as_bytes()),
+            want.busid
+        ));
+    }
+    if d.id_vendor != want.vid || d.id_product != want.pid {
+        return Err(format!(
+            "bus {} is {} now, not the {} the host checked",
+            want.busid,
+            d.vid_pid(),
+            want.vid_pid()
+        ));
+    }
+    Ok(())
+}
+
 fn connect(addr: SocketAddr) -> Result<TcpStream, String> {
     let s = TcpStream::connect_timeout(&addr, Duration::from_secs(3))
         .map_err(|e| format!("connect to {addr}: {e}"))?;
@@ -331,6 +352,25 @@ pub mod tests {
         }
         let busy = [0x01, 0x11, 0x00, 0x03, 0, 0, 0, 2];
         assert!(read_import(&mut &busy[..]).unwrap_err().contains("busy"));
+    }
+
+    #[test]
+    fn only_the_requested_device_passes() {
+        let want = crate::proto::Target::parse("1-4", "046d:c31c").unwrap();
+        let d = parse_device(&device_bytes("1-4", 1, 7, 2, 0x046D, 0xC31C, 0)).unwrap();
+        assert!(check_import(&d, &want).is_ok());
+        let other_bus = parse_device(&device_bytes("1-5", 1, 7, 2, 0x046D, 0xC31C, 0)).unwrap();
+        assert!(
+            check_import(&other_bus, &want)
+                .unwrap_err()
+                .contains("bus 1-5")
+        );
+        let other_id = parse_device(&device_bytes("1-4", 1, 7, 2, 0x1234, 0xC31C, 0)).unwrap();
+        assert!(
+            check_import(&other_id, &want)
+                .unwrap_err()
+                .contains("1234:c31c")
+        );
     }
 
     #[test]
