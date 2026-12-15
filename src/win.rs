@@ -449,10 +449,90 @@ pub fn program_data() -> std::path::PathBuf {
         .unwrap_or_else(|| std::path::PathBuf::from(r"C:\ProgramData"))
 }
 
+/// Access rights that let a holder change a folder or what is in it: write/append data (add
+/// file, add subfolder), write EA/attributes, delete child, DELETE, WRITE_DAC, WRITE_OWNER,
+/// and the generic forms that include them.
+pub fn mask_allows_write(mask: u32) -> bool {
+    const WRITES: u32 = 0x0002 // FILE_WRITE_DATA / FILE_ADD_FILE
+        | 0x0004 // FILE_APPEND_DATA / FILE_ADD_SUBDIRECTORY
+        | 0x0010 // FILE_WRITE_EA
+        | 0x0040 // FILE_DELETE_CHILD
+        | 0x0100 // FILE_WRITE_ATTRIBUTES
+        | 0x0001_0000 // DELETE
+        | 0x0004_0000 // WRITE_DAC
+        | 0x0008_0000 // WRITE_OWNER
+        | 0x0200_0000 // MAXIMUM_ALLOWED
+        | 0x1000_0000 // GENERIC_ALL
+        | 0x4000_0000; // GENERIC_WRITE
+    mask & WRITES != 0
+}
+
+/// Every allow entry of the DACL that grants a write right goes to SYSTEM or Administrators
+/// (inherit-only entries included: they are what files created inside will carry). A missing
+/// (NULL) DACL grants everyone everything and fails.
+///
+/// # Safety
+/// `dacl` must be null or point to a valid ACL.
+unsafe fn dacl_writers_are_admins(
+    dacl: *const windows_sys::Win32::Security::ACL,
+) -> Result<(), String> {
+    use windows_sys::Win32::Security::{
+        ACCESS_ALLOWED_ACE, ACE_HEADER, ACL_SIZE_INFORMATION, AclSizeInformation, GetAce,
+        GetAclInformation, IsWellKnownSid, WinBuiltinAdministratorsSid, WinLocalSystemSid,
+    };
+    if dacl.is_null() {
+        return Err("it has no DACL (everyone has full access)".into());
+    }
+    let mut info: ACL_SIZE_INFORMATION = unsafe { std::mem::zeroed() };
+    if unsafe {
+        GetAclInformation(
+            dacl,
+            &mut info as *mut _ as *mut core::ffi::c_void,
+            std::mem::size_of::<ACL_SIZE_INFORMATION>() as u32,
+            AclSizeInformation,
+        )
+    } == 0
+    {
+        return Err("its DACL cannot be read".into());
+    }
+    for i in 0..info.AceCount {
+        let mut ace: *mut core::ffi::c_void = std::ptr::null_mut();
+        if unsafe { GetAce(dacl, i, &mut ace) } == 0 || ace.is_null() {
+            return Err("its DACL cannot be read".into());
+        }
+        let hdr = unsafe { &*(ace as *const ACE_HEADER) };
+        match hdr.AceType {
+            // ACCESS_DENIED_ACE_TYPE and its object/callback forms take rights away.
+            1 | 6 | 10 | 12 => continue,
+            // ACCESS_ALLOWED_ACE_TYPE: the SID follows the mask.
+            0 => {
+                let a = unsafe { &*(ace as *const ACCESS_ALLOWED_ACE) };
+                if !mask_allows_write(a.Mask) {
+                    continue;
+                }
+                let sid = &a.SidStart as *const u32 as *mut core::ffi::c_void;
+                let admin = unsafe {
+                    IsWellKnownSid(sid, WinLocalSystemSid) != 0
+                        || IsWellKnownSid(sid, WinBuiltinAdministratorsSid) != 0
+                };
+                if !admin {
+                    return Err("its DACL lets someone other than SYSTEM or Administrators write to it".into());
+                }
+            }
+            // Audit, label and other entries grant nothing; any other allow form (object,
+            // callback, compound) is not something we ever write: refuse it.
+            2 | 3 | 7 | 8 | 13..=16 | 0x11..=0x15 => continue,
+            t => return Err(format!("its DACL has an entry of type {t} we do not accept")),
+        }
+    }
+    Ok(())
+}
+
 /// Makes sure `path` is a real directory only administrators control. A missing one is created
 /// with `sddl` as its security descriptor from the start (no window with looser rights). An
-/// existing one must not be a reparse point and must be owned by Administrators or SYSTEM
-/// (anyone may create folders in ProgramData; one a user made first is refused).
+/// existing one must not be a reparse point, must be owned by Administrators or SYSTEM
+/// (anyone may create folders in ProgramData; one a user made first is refused), and its DACL
+/// may grant write rights to SYSTEM and Administrators only.
 pub fn secure_dir(path: &std::path::Path, sddl: &str) -> Result<(), String> {
     use windows_sys::Win32::Foundation::{ERROR_ALREADY_EXISTS, GetLastError, LocalFree};
     use windows_sys::Win32::Security::Authorization::{
@@ -460,8 +540,9 @@ pub fn secure_dir(path: &std::path::Path, sddl: &str) -> Result<(), String> {
         SDDL_REVISION_1, SE_FILE_OBJECT,
     };
     use windows_sys::Win32::Security::{
-        IsWellKnownSid, OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID,
-        SECURITY_ATTRIBUTES, WinBuiltinAdministratorsSid, WinLocalSystemSid,
+        ACL, DACL_SECURITY_INFORMATION, IsWellKnownSid, OWNER_SECURITY_INFORMATION,
+        PSECURITY_DESCRIPTOR, PSID, SECURITY_ATTRIBUTES, WinBuiltinAdministratorsSid,
+        WinLocalSystemSid,
     };
     use windows_sys::Win32::Storage::FileSystem::{
         CreateDirectoryW, FILE_ATTRIBUTE_REPARSE_POINT, GetFileAttributesW, INVALID_FILE_ATTRIBUTES,
@@ -502,36 +583,41 @@ pub fn secure_dir(path: &std::path::Path, sddl: &str) -> Result<(), String> {
         return Err(format!("{} is not a plain directory", path.display()));
     }
     let mut owner: PSID = std::ptr::null_mut();
+    let mut dacl: *mut ACL = std::ptr::null_mut();
     let mut psd: PSECURITY_DESCRIPTOR = std::ptr::null_mut();
     let rc = unsafe {
         GetNamedSecurityInfoW(
             w.as_ptr(),
             SE_FILE_OBJECT,
-            OWNER_SECURITY_INFORMATION,
+            OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION,
             &mut owner,
             std::ptr::null_mut(),
-            std::ptr::null_mut(),
+            &mut dacl,
             std::ptr::null_mut(),
             &mut psd,
         )
     };
-    let ok = rc == 0
+    let owner_ok = rc == 0
         && !owner.is_null()
         && unsafe {
             IsWellKnownSid(owner, WinBuiltinAdministratorsSid) != 0
                 || IsWellKnownSid(owner, WinLocalSystemSid) != 0
         };
+    let dacl_ok = if owner_ok {
+        unsafe { dacl_writers_are_admins(dacl) }
+    } else {
+        Ok(())
+    };
     if !psd.is_null() {
         unsafe { LocalFree(psd as _) };
     }
-    if ok {
-        Ok(())
-    } else {
-        Err(format!(
+    if !owner_ok {
+        return Err(format!(
             "{} is not owned by Administrators or SYSTEM",
             path.display()
-        ))
+        ));
     }
+    dacl_ok.map_err(|e| format!("{} is refused: {e}", path.display()))
 }
 
 #[cfg(test)]
@@ -548,6 +634,54 @@ mod secure_dir_tests {
         }
         assert!(super::system32().join("kernel32.dll").is_file());
         assert!(super::program_files().is_dir());
+    }
+
+    fn check(sddl: &str) -> Result<(), String> {
+        use windows_sys::Win32::Foundation::LocalFree;
+        use windows_sys::Win32::Security::Authorization::{
+            ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
+        };
+        use windows_sys::Win32::Security::{ACL, GetSecurityDescriptorDacl};
+        let mut sd = std::ptr::null_mut();
+        let w = super::wide(sddl);
+        assert_ne!(
+            unsafe {
+                ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                    w.as_ptr(),
+                    SDDL_REVISION_1,
+                    &mut sd,
+                    std::ptr::null_mut(),
+                )
+            },
+            0,
+            "{sddl}"
+        );
+        let (mut present, mut defaulted) = (0, 0);
+        let mut dacl: *mut ACL = std::ptr::null_mut();
+        unsafe { GetSecurityDescriptorDacl(sd, &mut present, &mut dacl, &mut defaulted) };
+        let r = unsafe { super::dacl_writers_are_admins(if present != 0 { dacl } else { std::ptr::null_mut() }) };
+        unsafe { LocalFree(sd as _) };
+        r
+    }
+
+    #[test]
+    fn only_admins_may_write() {
+        assert!(check("D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)").is_ok());
+        // The sandbox folder: users may read files and traverse, never list or write.
+        assert!(check(crate::gate::sandbox::DIR_SDDL).is_ok());
+        assert!(check("D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1200a9;;;BU)").is_ok());
+        // Users (or anyone) able to add files, even only to files created later, is refused.
+        assert!(check("D:P(A;OICI;FA;;;SY)(A;OIIO;FA;;;BU)").is_err());
+        assert!(check("D:P(A;OICI;FA;;;SY)(A;;0x2;;;AU)").is_err());
+        assert!(check("D:P(A;OICI;GW;;;WD)").is_err());
+        assert!(check("D:P(A;OICI;FA;;;SY)(A;CI;0x4;;;BU)").is_err());
+        // Deny entries take rights away and are fine.
+        assert!(check("D:P(D;OICI;FA;;;BU)(A;OICI;FA;;;BA)").is_ok());
+        // No DACL at all: everyone has full access.
+        assert!(check("D:NO_ACCESS_CONTROL").is_err());
+        assert!(super::mask_allows_write(0x1F01FF));
+        assert!(!super::mask_allows_write(0x1200A9));
+        assert!(!super::mask_allows_write(0x1000A0));
     }
 }
 

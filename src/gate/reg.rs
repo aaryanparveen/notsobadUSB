@@ -26,7 +26,99 @@ pub fn open(path: &str, write: bool) -> Option<Key> {
         .then(|| Key(hk))
 }
 
+/// Keys that hold the records of running helpers (capture and sandbox runs: instance IDs,
+/// VM names, file names a medium-integrity process could use to race a run). Only SYSTEM
+/// and Administrators may read them; `create` gives every key under these roots, and the
+/// roots themselves, this protected DACL, whoever the caller is.
+pub const PRIVATE_ROOTS: [&str; 2] = [
+    r"SOFTWARE\notsobadUSB\Gate\Capture",
+    r"SOFTWARE\notsobadUSB\Gate\Sandbox",
+];
+/// SYSTEM and Administrators full control, inherited by subkeys; nobody else.
+pub const ADMIN_ONLY_SDDL: &str = "D:P(A;CI;KA;;;SY)(A;CI;KA;;;BA)";
+
+/// True when `path` is `root` or below it (registry paths are case-insensitive).
+pub fn is_under(path: &str, root: &str) -> bool {
+    let (p, r) = (path.to_ascii_lowercase(), root.to_ascii_lowercase());
+    let p = p.trim_end_matches('\\');
+    p == r || p.starts_with(&format!("{r}\\"))
+}
+
+/// Creates (or opens) an HKLM key. Keys under [`PRIVATE_ROOTS`] are made admin-only.
 pub fn create(path: &str) -> Result<Key, u32> {
+    if let Some(root) = PRIVATE_ROOTS.iter().find(|r| is_under(path, r)) {
+        if !path.trim_end_matches('\\').eq_ignore_ascii_case(root) {
+            drop(create_with_sddl(root, ADMIN_ONLY_SDDL)?);
+        }
+        return create_with_sddl(path, ADMIN_ONLY_SDDL);
+    }
+    create_plain(path)
+}
+
+/// Creates (or opens) an HKLM key and gives it exactly the DACL of `sddl`, protected from
+/// inheritance: a new key gets it at creation (no window with the parent's rights), an
+/// existing one gets it re-applied. Fails rather than leave the key with other rights.
+pub fn create_with_sddl(path: &str, sddl: &str) -> Result<Key, u32> {
+    use windows_sys::Win32::Foundation::LocalFree;
+    use windows_sys::Win32::Security::Authorization::{
+        ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
+    };
+    use windows_sys::Win32::Security::{
+        DACL_SECURITY_INFORMATION, PROTECTED_DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR,
+        SECURITY_ATTRIBUTES,
+    };
+    const WRITE_DAC: u32 = 0x0004_0000;
+    let mut sd: PSECURITY_DESCRIPTOR = std::ptr::null_mut();
+    let sw = wide(sddl);
+    if unsafe {
+        ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            sw.as_ptr(),
+            SDDL_REVISION_1,
+            &mut sd,
+            std::ptr::null_mut(),
+        )
+    } == 0
+    {
+        return Err(unsafe { windows_sys::Win32::Foundation::GetLastError() });
+    }
+    let sa = SECURITY_ATTRIBUTES {
+        nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
+        lpSecurityDescriptor: sd,
+        bInheritHandle: 0,
+    };
+    let p = wide(path);
+    let mut hk: HKEY = std::ptr::null_mut();
+    let mut r = unsafe {
+        RegCreateKeyExW(
+            HKEY_LOCAL_MACHINE,
+            p.as_ptr(),
+            0,
+            std::ptr::null(),
+            REG_OPTION_NON_VOLATILE,
+            KEY_READ | KEY_WRITE | WRITE_DAC | KEY_WOW64_64KEY,
+            &sa,
+            &mut hk,
+            std::ptr::null_mut(),
+        )
+    };
+    if r == 0 {
+        // An existing key kept its old rights: set them now.
+        r = unsafe {
+            RegSetKeySecurity(
+                hk,
+                DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
+                sd,
+            )
+        };
+        if r != 0 {
+            unsafe { RegCloseKey(hk) };
+        }
+    }
+    unsafe { LocalFree(sd as _) };
+    if r == 0 { Ok(Key(hk)) } else { Err(r) }
+}
+
+fn create_plain(path: &str) -> Result<Key, u32> {
     let p = wide(path);
     let mut hk: HKEY = std::ptr::null_mut();
     let r = unsafe {
@@ -453,4 +545,46 @@ pub fn read_list(path: &str) -> Vec<String> {
         .collect();
     v.sort_by_key(|x| x.0);
     v.into_iter().map(|x| x.1).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn record_keys_are_private() {
+        let cap = r"SOFTWARE\notsobadUSB\Gate\Capture";
+        assert!(is_under(cap, PRIVATE_ROOTS[0]));
+        assert!(is_under(&format!(r"{cap}\00ff00ff00ff00ff"), PRIVATE_ROOTS[0]));
+        assert!(is_under(
+            r"software\NOTSOBADUSB\gate\sandbox\1234",
+            PRIVATE_ROOTS[1]
+        ));
+        assert!(is_under(r"SOFTWARE\notsobadUSB\Gate\Sandbox\", PRIVATE_ROOTS[1]));
+        // Not a prefix match on the name: a sibling key is not private.
+        assert!(!is_under(r"SOFTWARE\notsobadUSB\Gate\CaptureX", PRIVATE_ROOTS[0]));
+        assert!(!is_under(r"SOFTWARE\notsobadUSB\Gate", PRIVATE_ROOTS[0]));
+    }
+
+    #[test]
+    fn admin_only_sddl_parses_and_names_only_admins() {
+        use windows_sys::Win32::Foundation::LocalFree;
+        use windows_sys::Win32::Security::Authorization::{
+            ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
+        };
+        let mut sd = std::ptr::null_mut();
+        let w = wide(ADMIN_ONLY_SDDL);
+        let ok = unsafe {
+            ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                w.as_ptr(),
+                SDDL_REVISION_1,
+                &mut sd,
+                std::ptr::null_mut(),
+            )
+        };
+        assert_ne!(ok, 0);
+        unsafe { LocalFree(sd as _) };
+        assert!(ADMIN_ONLY_SDDL.starts_with("D:P"));
+        assert!(!ADMIN_ONLY_SDDL.contains("BU") && !ADMIN_ONLY_SDDL.contains("WD"));
+    }
 }
