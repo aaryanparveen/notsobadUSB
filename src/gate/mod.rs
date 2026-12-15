@@ -13,8 +13,10 @@
 //! elevated (UAC) process can loosen anything.
 
 pub mod capture;
+pub mod diskfs;
 pub mod elevate;
 pub mod hidcap;
+pub mod msc;
 pub mod policy;
 pub mod reg;
 pub mod selftest;
@@ -393,6 +395,19 @@ pub fn has_hid(r: &crate::device::DeviceReport) -> bool {
                     .as_ref()
                     .map(|c| c.interfaces.iter().any(|i| i.class == 0x03))
                     .unwrap_or(false)
+        })
+        .unwrap_or(false)
+}
+
+/// A USB mass-storage function the capture can read (SCSI over Bulk-Only Transport).
+pub fn has_storage(r: &crate::device::DeviceReport) -> bool {
+    r.usb
+        .as_ref()
+        .and_then(|u| u.config.as_ref())
+        .map(|c| {
+            c.interfaces
+                .iter()
+                .any(|i| (i.class, i.subclass, i.protocol) == (0x08, 0x06, 0x50))
         })
         .unwrap_or(false)
 }

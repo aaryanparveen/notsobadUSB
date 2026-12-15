@@ -761,3 +761,77 @@ mod pin_tests {
         }
     }
 }
+
+#[cfg(test)]
+mod port_map_tests {
+    use super::*;
+    /// Hardware check: every root-hub port, the protocols it carries, whether it is a Type-C
+    /// connector, and its companion port on another hub (where the other half of a USB-C
+    /// port's wires go).
+    #[test]
+    #[ignore]
+    fn root_hub_port_map() {
+        for path in cfg::interfaces_present(&GUID_DEVINTERFACE_USB_HUB) {
+            if !path.to_uppercase().contains("ROOT_HUB") {
+                continue;
+            }
+            let Some(hub) = open_device(&path) else {
+                continue;
+            };
+            let mut ni = vec![0u8; 80];
+            let ports =
+                match ioctl_inplace(&hub, 0x0022_0408 /* GET_NODE_INFORMATION */, &mut ni) {
+                    Ok(_) => ni[6] as u32,
+                    Err(e) => {
+                        println!("{path}: node info error {e}");
+                        continue;
+                    }
+                };
+            println!("ROOT HUB {path}  ({ports} ports)");
+            for port in 1..=ports {
+                let mut v2 = [0u8; 16];
+                v2[0..4].copy_from_slice(&port.to_le_bytes());
+                v2[4..8].copy_from_slice(&16u32.to_le_bytes());
+                v2[8..12].copy_from_slice(&7u32.to_le_bytes());
+                let protos = ioctl_inplace(
+                    &hub,
+                    IOCTL_USB_GET_NODE_CONNECTION_INFORMATION_EX_V2,
+                    &mut v2,
+                )
+                .ok()
+                .map(|_| le32(&v2, 8));
+                let mut pp = vec![0u8; 16 + 512];
+                pp[0..4].copy_from_slice(&port.to_le_bytes());
+                let props =
+                    ioctl_inplace(&hub, IOCTL_USB_GET_PORT_CONNECTOR_PROPERTIES, &mut pp).ok();
+                let (flags, comp_port, comp_hub) = match props {
+                    Some(_) => {
+                        let flags = le32(&pp, 8);
+                        let comp_port = u16::from_le_bytes([pp[14], pp[15]]);
+                        let name: Vec<u16> = pp[16..]
+                            .chunks_exact(2)
+                            .map(|c| u16::from_le_bytes([c[0], c[1]]))
+                            .take_while(|&c| c != 0)
+                            .collect();
+                        (flags, comp_port, String::from_utf16_lossy(&name))
+                    }
+                    None => (0, 0, String::new()),
+                };
+                let p = protos.unwrap_or(0);
+                println!(
+                    "  port {port:>2}: usb1.1={} usb2={} usb3={}  user-connectable={} type-c={}  companion: port {comp_port} on {}",
+                    p & 1 != 0,
+                    p & 2 != 0,
+                    p & 4 != 0,
+                    flags & 1 != 0,
+                    flags & 8 != 0,
+                    if comp_hub.is_empty() {
+                        "-".to_string()
+                    } else {
+                        comp_hub.clone()
+                    }
+                );
+            }
+        }
+    }
+}

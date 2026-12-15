@@ -3,6 +3,7 @@
 use eframe::egui::{self, Align2, Color32, Context, Painter, Pos2, Rect, Sense, Ui, pos2, vec2};
 
 use super::gfx::Pt;
+use super::state::{CapFile, CaptureView};
 use super::theme::*;
 use super::widgets::{self, Badge, Btn, Cx};
 use super::{App, Tab};
@@ -26,6 +27,19 @@ pub fn show(app: &mut App, ctx: &Context, ui: &mut Ui, r: Rect) {
     // Header status, only when it is not plain "connected" and no card below says it already
     // (switched off and waiting at the gate have their own cards).
     let gone_at = dev.gone_at.clone();
+    // What a capture found on a stick raises the verdict: the descriptors can look clean while
+    // the files are a USB worm's (a shortcut posing as the drive, the real files hidden).
+    let stick_risk = dev.capture.as_ref().map_or(0, |c| {
+        let has = |flag: &str| c.files.iter().any(|f| f.flags.iter().any(|g| g == flag));
+        if has("double-extension") || has("rtl-override") || (has("shortcut") && has("hidden-dir"))
+        {
+            2
+        } else if c.files.iter().any(|f| !f.flags.is_empty()) {
+            1
+        } else {
+            0
+        }
+    });
     let allowed_kb = app.sh.armed
         && present
         && !held
@@ -85,6 +99,11 @@ pub fn show(app: &mut App, ctx: &Context, ui: &mut Ui, r: Rect) {
             .as_ref()
             .map(|r| Badge::of(r.risk.level))
             .unwrap_or(Badge::Unknown)
+    };
+    let kind = match (kind, stick_risk) {
+        (_, 2) => Badge::Danger,
+        (Badge::Clean | Badge::Unknown, 1) => Badge::Caution,
+        (k, _) => k,
     };
     let vw = app.gfx.ptext_size(kind.label(), 3.0, false).x + 46.0;
     let text_w = (r.max.x - 24.0 - vw - 24.0 - (hx + 72.0)).max(120.0);
@@ -640,10 +659,15 @@ pub fn show(app: &mut App, ctx: &Context, ui: &mut Ui, r: Rect) {
             ui_strong(14.0),
             T1,
         );
+        let storage = !c.disks.is_empty() && c.keys == 0;
         p.text(
             pos2(head.max.x + 12.0, bar.min.y + 20.0),
             Align2::LEFT_CENTER,
-            format!("{} keys", c.keys),
+            if storage {
+                format!("{} files", c.files.iter().filter(|f| !f.dir).count())
+            } else {
+                format!("{} keys", c.keys)
+            },
             monof(11.0),
             T3,
         );
@@ -681,7 +705,9 @@ pub fn show(app: &mut App, ctx: &Context, ui: &mut Ui, r: Rect) {
         // What it typed: the last lines, monospace, special keys in brackets.
         let tb_h = cap_h - 52.0;
         let keep = ((tb_h - 16.0) / 18.0).floor().max(1.0) as usize;
-        let shown: String = {
+        let shown: String = if storage {
+            storage_summary(&c)
+        } else {
             let lines: Vec<&str> = c.typed.lines().collect();
             let tail = lines.len().saturating_sub(keep);
             let t = lines[tail..].join("\n");
@@ -704,7 +730,11 @@ pub fn show(app: &mut App, ctx: &Context, ui: &mut Ui, r: Rect) {
             let mut j = job(
                 &shown,
                 monof(13.0),
-                if c.typed.is_empty() { T3 } else { T1 },
+                if c.typed.is_empty() && !storage {
+                    T3
+                } else {
+                    T1
+                },
                 0.0,
                 Some(18.0),
             );
@@ -783,6 +813,12 @@ pub fn show(app: &mut App, ctx: &Context, ui: &mut Ui, r: Rect) {
             .layout(egui::Layout::top_down(egui::Align::Min)),
     );
     let key = format!("insp:{:?}:{}", app.tab as u8, rep.instance);
+    let cap = app
+        .model
+        .selected
+        .as_deref()
+        .and_then(|id| app.model.device(id))
+        .and_then(|d| d.capture.as_ref());
     let prev_h = ctx
         .data(|d| d.get_temp::<f32>(egui::Id::new(&key)))
         .unwrap_or(content.height());
@@ -804,7 +840,7 @@ pub fn show(app: &mut App, ctx: &Context, ui: &mut Ui, r: Rect) {
                 Tab::Descriptors => descriptors(&mut cx, ui, &p, area, &rep),
                 Tab::Interfaces => interfaces(&mut cx, ui, &p, area, &rep),
                 Tab::Driver => driver(&mut cx, ui, &p, area, &rep),
-                Tab::Storage => storage_tab(&mut cx, ui, &p, area, &rep),
+                Tab::Storage => storage_tab(&mut cx, ui, &p, area, &rep, cap),
                 Tab::Properties => properties(&mut cx, ui, &p, area, &rep),
                 Tab::Dump => dump(
                     &mut cx,
@@ -1083,19 +1119,29 @@ fn overview(cx: &mut Cx, ui: &Ui, p: &Painter, a: Rect, r: &DeviceReport) -> f32
     // and EP0 are in the configuration tree; the rest is in the other tabs). Quoted values are
     // what the device says about itself.
     sec(cx, p, &mut l, "IDENTITY", None);
-    let vendor = r.vid.and_then(ids::vendor_name);
+    // Registered names come from the USB ID list: who the ID belongs to, not who made it.
+    let vendor = r.vid.and_then(ids::registered_vendor);
     let vid = r
         .vid
-        .map(|v| format!("{} {}", hex(v), vendor.unwrap_or("unregistered")))
+        .map(|v| format!("{} {}", hex(v), vendor.unwrap_or("not in the USB ID list")))
         .unwrap_or("-".into());
     kv(cx, ui, p, &mut l, "idVendor", &vid);
+    let product = r
+        .vid
+        .zip(r.pid)
+        .and_then(|(v, d)| ids::registered_product(v, d));
     kv(
         cx,
         ui,
         p,
         &mut l,
         "idProduct",
-        &r.pid.map(hex).unwrap_or("-".into()),
+        &r.pid
+            .map(|d| match product {
+                Some(n) => format!("{} {n}", hex(d)),
+                None => hex(d),
+            })
+            .unwrap_or("-".into()),
     );
     kv(
         cx,
@@ -1971,17 +2017,322 @@ fn driver(cx: &mut Cx, ui: &Ui, p: &Painter, a: Rect, r: &DeviceReport) -> f32 {
     cols[0].y.max(cols[1].y) - a.min.y
 }
 
-fn storage_tab(cx: &mut Cx, ui: &Ui, p: &Painter, a: Rect, r: &DeviceReport) -> f32 {
+/// The capture panel's text for a stick: what it is, what's on it, what to look at.
+fn storage_summary(c: &CaptureView) -> String {
+    let mut out = Vec::new();
+    for d in &c.disks {
+        let size = crate::win::human_bytes(d.blocks.saturating_mul(d.block_size as u64));
+        let vols: Vec<String> = c
+            .volumes
+            .iter()
+            .filter(|v| v.lun == d.lun)
+            .map(|v| {
+                if v.label.is_empty() {
+                    v.fs.clone()
+                } else {
+                    format!("{} \"{}\"", v.fs, v.label)
+                }
+            })
+            .collect();
+        out.push(if d.error.is_empty() {
+            format!(
+                "unit {}: \"{} {}\", {size}, {}",
+                d.lun,
+                d.vendor,
+                d.product,
+                if vols.is_empty() {
+                    "no volume found".into()
+                } else {
+                    vols.join(", ")
+                }
+            )
+        } else {
+            format!(
+                "unit {}: \"{} {}\", not read: {}",
+                d.lun, d.vendor, d.product, d.error
+            )
+        });
+    }
+    let files = c.files.iter().filter(|f| !f.dir).count();
+    let risky: Vec<&CapFile> = c.files.iter().filter(|f| !f.flags.is_empty()).collect();
+    out.push(format!("{files} files, {} folders", c.files.len() - files));
+    if !risky.is_empty() {
+        out.push(format!("{} to look at:", risky.len()));
+        for f in risky.iter().take(6) {
+            out.push(format!(
+                "  {}  ({})",
+                shown_path(&f.path),
+                f.flags.join(", ")
+            ));
+        }
+        if risky.len() > 6 {
+            out.push(format!("  and {} more", risky.len() - 6));
+        }
+    }
+    out.push("Every file is listed in the Storage tab.".into());
+    out.join("\n")
+}
+
+/// A stick read through the capture driver: what it says it is, its partitions and every
+/// file, risky ones first. Nothing was mounted; only read commands were sent.
+fn captured_storage(cx: &mut Cx, ui: &Ui, p: &Painter, c: &mut Col, cap: &CaptureView) {
+    wrap_text(
+        cx,
+        p,
+        c,
+        "Read through the capture driver with read-only SCSI commands. Windows mounted nothing; \
+         names below are as the stick stores them.",
+        ui_f(12.5),
+        T3,
+        17.0,
+    );
+    c.y += 14.0;
+    for d in &cap.disks {
+        sec(cx, p, c, &format!("UNIT {}", d.lun), None);
+        kv(cx, ui, p, c, "Vendor", &format!("\"{}\"", d.vendor));
+        kv(cx, ui, p, c, "Product", &format!("\"{}\"", d.product));
+        kv(cx, ui, p, c, "Revision", &format!("\"{}\"", d.revision));
+        let kind = match d.device_type {
+            0x00 => "direct access (disk)",
+            0x05 => "CD/DVD",
+            0x07 => "optical memory",
+            0x0E => "simplified direct access",
+            _ => "other",
+        };
+        kv(
+            cx,
+            ui,
+            p,
+            c,
+            "Type",
+            &format!("{kind}{}", if d.removable { " · removable" } else { "" }),
+        );
+        if d.blocks > 0 {
+            let bytes = d.blocks.saturating_mul(d.block_size as u64);
+            kv(
+                cx,
+                ui,
+                p,
+                c,
+                "Capacity",
+                &format!(
+                    "{} ({} × {} B)",
+                    crate::win::human_bytes(bytes),
+                    d.blocks,
+                    d.block_size
+                ),
+            );
+        }
+        if !d.error.is_empty() {
+            kv(cx, ui, p, c, "Not read", &d.error);
+        }
+        for v in cap.volumes.iter().filter(|v| v.lun == d.lun) {
+            let size =
+                crate::win::human_bytes(v.sectors.saturating_mul(d.block_size.max(512) as u64));
+            let label = if v.label.is_empty() {
+                String::new()
+            } else {
+                format!(" · \"{}\"", v.label)
+            };
+            kv(
+                cx,
+                ui,
+                p,
+                c,
+                &format!("Volume {}", v.index),
+                &format!(
+                    "{} · {} · {size} at LBA {}{label} · {}",
+                    v.fs, v.scheme, v.start, v.part_type
+                ),
+            );
+        }
+    }
+    if !cap.disk_notes.is_empty() {
+        sec(cx, p, c, "NOTES", None);
+        for n in &cap.disk_notes {
+            wrap_text(cx, p, c, n, ui_f(12.5), T2, 17.0);
+        }
+    }
+    let flagged: Vec<&CapFile> = cap.files.iter().filter(|f| !f.flags.is_empty()).collect();
+    let n_files = cap.files.iter().filter(|f| !f.dir).count();
+    let note = format!(
+        "{n_files} file(s), {} folder(s){}{}",
+        cap.files.len() - n_files,
+        if flagged.is_empty() {
+            String::new()
+        } else {
+            format!(", {} to look at", flagged.len())
+        },
+        if cap.files_dropped > 0 {
+            format!(", {} more not kept", cap.files_dropped)
+        } else {
+            String::new()
+        }
+    );
+    c.y += 12.0;
+    sec(cx, p, c, "FILES", Some(&note));
+    if cap.files.is_empty() {
+        wrap_text(
+            cx,
+            p,
+            c,
+            if cap.live {
+                "Listing…"
+            } else {
+                "No files found."
+            },
+            ui_f(13.0),
+            T3,
+            18.0,
+        );
+        return;
+    }
+    // Risky ones first, then the rest in the order found; at most 1500 rows drawn.
+    let rest = cap.files.iter().filter(|f| f.flags.is_empty());
+    let mut shown = 0usize;
+    for f in flagged.iter().copied().chain(rest) {
+        if shown >= 1500 {
+            wrap_text(
+                cx,
+                p,
+                c,
+                &format!("{} more not shown.", cap.files.len() - shown),
+                ui_f(12.5),
+                T3,
+                17.0,
+            );
+            break;
+        }
+        shown += 1;
+        file_row(cx, p, c, f);
+    }
+}
+
+/// A path as stored, with names that would be invisible shown as such (worms name the folder
+/// they hide your files in with a space or a no-break space).
+fn shown_path(path: &str) -> String {
+    path.split('\\')
+        .enumerate()
+        .map(|(i, part)| {
+            if i > 0
+                && part
+                    .chars()
+                    .all(|c| c.is_whitespace() || c == '\u{200B}' || c == '\u{FEFF}')
+            {
+                "[blank name]".to_string()
+            } else {
+                // Bidi controls can make 'exe.pdf' read as 'pdf.exe': shown, never applied.
+                part.chars()
+                    .map(|c| match c {
+                        '\u{202E}' => "[RTL]".to_string(),
+                        '\u{200E}'
+                        | '\u{200F}'
+                        | '\u{202A}'..='\u{202D}'
+                        | '\u{2066}'..='\u{2069}' => "[BIDI]".to_string(),
+                        c if c.is_control() => "?".to_string(),
+                        c => c.to_string(),
+                    })
+                    .collect()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\\")
+}
+
+fn file_row(cx: &mut Cx, p: &Painter, c: &mut Col, f: &CapFile) {
+    let y = c.y + 10.0;
+    let risky = !f.flags.is_empty();
+    let name_col = if risky {
+        VERM
+    } else if f.hidden || f.system {
+        T3
+    } else {
+        T1
+    };
+    let right = if f.dir {
+        "folder".to_string()
+    } else {
+        crate::win::human_bytes(f.size)
+    };
+    let date_w = 118.0;
+    let size_w = 78.0;
+    let chips = if risky {
+        f.flags.join(" · ")
+    } else {
+        String::new()
+    };
+    let chips_w = if risky {
+        widgets::text_w(cx.ctx, &chips, monof(11.0)) + 14.0
+    } else {
+        0.0
+    };
+    let name_w = (c.w - date_w - size_w - chips_w - 8.0).max(80.0);
+    let mut name = shown_path(&f.path);
+    if f.dir {
+        name.push('\\');
+    }
+    if f.hidden {
+        name.push_str("  (hidden)");
+    }
+    widgets::clip(
+        cx.ctx,
+        p,
+        pos2(c.x, y - 7.0),
+        &name,
+        monof(12.0),
+        name_col,
+        name_w,
+    );
+    if risky {
+        p.text(
+            pos2(c.x + name_w + 8.0, y),
+            Align2::LEFT_CENTER,
+            &chips,
+            monof(11.0),
+            VERM,
+        );
+    }
+    p.text(
+        pos2(c.x + c.w - date_w, y),
+        Align2::RIGHT_CENTER,
+        &right,
+        monof(11.5),
+        T2,
+    );
+    p.text(
+        pos2(c.x + c.w, y),
+        Align2::RIGHT_CENTER,
+        &f.modified,
+        monof(11.5),
+        T3,
+    );
+    c.y += 20.0;
+}
+
+fn storage_tab(
+    cx: &mut Cx,
+    ui: &Ui,
+    p: &Painter,
+    a: Rect,
+    r: &DeviceReport,
+    cap: Option<&CaptureView>,
+) -> f32 {
     let mut c = Col {
         x: a.min.x + 24.0,
         y: a.min.y + 20.0,
         w: (a.width() - 48.0).min(720.0),
     };
+    if let Some(cap) = cap.filter(|v| !v.disks.is_empty()) {
+        captured_storage(cx, ui, p, &mut c, cap);
+        return c.y - a.min.y;
+    }
     if r.disks.is_empty() {
-        let msg = if r.driverless {
+        let msg = if cap.is_some_and(|v| v.live) {
+            "Reading it through the capture driver…"
+        } else if r.driverless {
             "No disk yet. The gate is holding this device: Windows has loaded no driver for it, \
-             so no disk exists and nothing on it has been read. Allow storage, read-only, to \
-             mount it without write access."
+             so no disk exists. Capture reads what is on it with read-only commands, without \
+             Windows mounting anything. Allow storage, read-only, mounts it without write access."
         } else {
             "No disk."
         };

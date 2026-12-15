@@ -44,6 +44,9 @@ pub fn build(ctx: Context, view: View) -> (Model, Shield) {
     if view == View::Capture {
         return capture(m);
     }
+    if view == View::Stick {
+        return stick_capture(m);
+    }
     let held = matches!(view, View::Held | View::RailHeld);
     let gate = view == View::Gate;
 
@@ -309,6 +312,185 @@ const TYPED: &[&str] = &[
 /// What normally happens with the quarantine gate on: a Flipper-like keyboard is plugged in,
 /// the gate keeps its driver from loading, and the capture runs it under WinUSB instead, so
 /// what it types shows up here and reaches nothing else. The shield never has to hold a key.
+/// A flash drive held at the gate and read through the capture driver: the classic USB-worm
+/// layout (real files moved into a hidden folder, a shortcut posing as the drive).
+fn stick_capture(mut m: Model) -> (Model, Shield) {
+    let b = Behaviour {
+        is_new: true,
+        ..Default::default()
+    };
+    let stick = entry(
+        STICK,
+        Origin::New,
+        "13:44",
+        report(STICK, &b, |r| stick_report(r, true)),
+    );
+    m.devices = vec![stick];
+    m.devices.extend(baseline());
+    m.selected = Some(STICK.to_string());
+    m.gate = gate_on();
+    m.gate_announced = [STICK.to_string()].into_iter().collect();
+    timeline(
+        &mut m,
+        &[
+            ("13:02:11", RowIcon::Shield, "Shield armed", "14 devices", 3),
+            (
+                "13:40:37",
+                RowIcon::Check,
+                "Gate · enable",
+                "on, self-test passed",
+                3,
+            ),
+            (
+                "13:44:05",
+                RowIcon::ArrowIn,
+                "Device connected",
+                "090C:1000",
+                0,
+            ),
+        ],
+    );
+    let f = |path: &str, dir: bool, size: u64, hidden: bool, date: &str, flags: &str| {
+        format!("0\t0\t{path}\t{dir}\t{size}\t{hidden}\t{hidden}\t{date}\t{flags}")
+    };
+    let lines: Vec<(&str, String)> = vec![
+        (
+            "STATUS",
+            "starting: switching it off and putting WinUSB on it…".into(),
+        ),
+        (
+            "STATUS",
+            "interface 0: class 08/06/50, 2 endpoint(s)".into(),
+        ),
+        (
+            "STATUS",
+            "storage interface 0: 1 unit(s), reading with read-only SCSI commands".into(),
+        ),
+        (
+            "DISK",
+            "0\tGeneric\tDemo Flash Drive\t1100\t15138816\t512\t0\ttrue\t".into(),
+        ),
+        (
+            "VOL",
+            "0\t0\tMBR\t0x0C FAT32 (LBA)\tFAT32\t2048\t15136768\tDEMO".into(),
+        ),
+        (
+            "FILE",
+            f(
+                "\\Photos.lnk",
+                false,
+                1_416,
+                false,
+                "2026-12-14 22:31",
+                "shortcut",
+            ),
+        ),
+        (
+            "FILE",
+            f(
+                "\\autorun.inf",
+                false,
+                64,
+                true,
+                "2026-12-14 22:31",
+                "autorun",
+            ),
+        ),
+        (
+            "FILE",
+            f(
+                "\\invoice_2026.pdf.exe",
+                false,
+                284_160,
+                false,
+                "2026-12-14 22:30",
+                "executable,double-extension",
+            ),
+        ),
+        (
+            "FILE",
+            f("\\ ", true, 0, true, "2026-12-14 22:31", "hidden-dir"),
+        ),
+        (
+            "FILE",
+            f(
+                "\\ \\sys.vbs",
+                false,
+                3_102,
+                true,
+                "2026-12-14 22:31",
+                "script",
+            ),
+        ),
+        (
+            "FILE",
+            f("\\ \\Holiday", true, 0, false, "2026-08-02 18:05", ""),
+        ),
+        (
+            "FILE",
+            f(
+                "\\ \\Holiday\\beach_01.jpg",
+                false,
+                2_811_904,
+                false,
+                "2026-08-02 18:05",
+                "",
+            ),
+        ),
+        (
+            "FILE",
+            f(
+                "\\ \\Holiday\\beach_02.jpg",
+                false,
+                3_104_512,
+                false,
+                "2026-08-02 18:06",
+                "",
+            ),
+        ),
+        (
+            "FILE",
+            f(
+                "\\ \\Holiday\\notes.txt",
+                false,
+                912,
+                false,
+                "2026-08-03 09:12",
+                "",
+            ),
+        ),
+        (
+            "FILE",
+            f(
+                "\\ \\CV_final.docx",
+                false,
+                48_221,
+                false,
+                "2026-11-20 16:40",
+                "",
+            ),
+        ),
+        ("STATUS", "unit 0: listing done, 412 KiB read".into()),
+    ];
+    for (kind, text) in lines {
+        m.apply(Stamped {
+            clock: "13:44:07".into(),
+            stamp: "2026-12-15T13:44:07".into(),
+            tick: 0,
+            ev: Event::Capture {
+                root: STICK.into(),
+                kind: kind.into(),
+                text,
+            },
+        });
+    }
+    let sh = Shield {
+        armed: true,
+        ..Shield::OFF
+    };
+    (m, sh)
+}
+
 fn capture(mut m: Model) -> (Model, Shield) {
     let b = Behaviour {
         is_new: true,

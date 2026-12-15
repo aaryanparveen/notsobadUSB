@@ -546,6 +546,32 @@ impl Out {
         let _ = l.flush();
     }
 
+    /// A line of tab-separated fields (each cleaned of tabs and line breaks).
+    pub fn fields(&self, kind: &str, fields: &[String]) {
+        let clean: Vec<String> = fields
+            .iter()
+            .map(|f| {
+                f.chars()
+                    .map(|c| {
+                        if c == '\t' || c == '\n' || c == '\r' {
+                            ' '
+                        } else {
+                            c
+                        }
+                    })
+                    .collect()
+            })
+            .collect();
+        self.line_raw(&format!("{kind}\t{}", clean.join("\t")));
+    }
+
+    fn line_raw(&self, l: &str) {
+        use std::io::Write;
+        let mut o = self.0.lock();
+        let _ = writeln!(o, "{l}");
+        let _ = o.flush();
+    }
+
     pub fn line(&self, kind: &str, text: &str) {
         use std::io::Write;
         let clean: String = text
@@ -593,7 +619,7 @@ struct InPipe {
 }
 
 /// A control transfer we make, logged as request + response packets.
-fn control(
+pub(super) fn control(
     out: &Out,
     h: windows_sys::Win32::Devices::Usb::WINUSB_INTERFACE_HANDLE,
     class: u8,
@@ -649,7 +675,10 @@ fn guid_from(s: &str) -> windows_sys::core::GUID {
 }
 
 /// Opens the bound device through WinUSB and finds its HID interfaces.
-fn open_winusb(instance: &str, out: &Out) -> Result<(Winusb, Vec<InPipe>), String> {
+fn open_winusb(
+    instance: &str,
+    out: &Out,
+) -> Result<(Winusb, Vec<InPipe>, Vec<super::msc::Msc>), String> {
     use windows_sys::Win32::Devices::Usb::*;
     use windows_sys::Win32::Storage::FileSystem::{
         CreateFileW, FILE_ATTRIBUTE_NORMAL, FILE_FLAG_OVERLAPPED, FILE_SHARE_READ,
@@ -738,6 +767,7 @@ fn open_winusb(instance: &str, out: &Out) -> Result<(Winusb, Vec<InPipe>), Strin
         }
     }
     let mut pipes = Vec::new();
+    let mut storage = Vec::new();
     for h in handles {
         let mut d: USB_INTERFACE_DESCRIPTOR = unsafe { std::mem::zeroed() };
         if unsafe { WinUsb_QueryInterfaceSettings(h, 0, &mut d) } == 0 {
@@ -754,6 +784,38 @@ fn open_winusb(instance: &str, out: &Out) -> Result<(Winusb, Vec<InPipe>), Strin
                 d.bNumEndpoints
             ),
         );
+        // Mass storage (SCSI over Bulk-Only Transport): asked with read-only commands by the
+        // storage reader (msc.rs), never read free-running (its bulk IN only answers commands).
+        if (
+            d.bInterfaceClass,
+            d.bInterfaceSubClass,
+            d.bInterfaceProtocol,
+        ) == (0x08, 0x06, 0x50)
+        {
+            let (mut bin, mut bout) = (None, None);
+            for p in 0..d.bNumEndpoints.min(16) {
+                let mut pi: WINUSB_PIPE_INFORMATION = unsafe { std::mem::zeroed() };
+                if unsafe { WinUsb_QueryPipe(h, 0, p, &mut pi) } == 0
+                    || pi.PipeType != UsbdPipeTypeBulk
+                {
+                    continue;
+                }
+                if pi.PipeId & 0x80 != 0 {
+                    bin.get_or_insert(pi.PipeId);
+                } else {
+                    bout.get_or_insert(pi.PipeId);
+                }
+            }
+            if let (Some(bulk_in), Some(bulk_out)) = (bin, bout) {
+                storage.push(super::msc::Msc {
+                    handle: h as usize,
+                    iface: d.bInterfaceNumber,
+                    bulk_in,
+                    bulk_out,
+                });
+            }
+            continue;
+        }
         // HID: the report descriptor (to tell the keyboard's report ID from the mouse's).
         let layout = (d.bInterfaceClass == 0x03).then(|| {
             match control(out, h, 3, 0x81, 6, 0x2200, d.bInterfaceNumber as u16, 1024) {
@@ -766,7 +828,7 @@ fn open_winusb(instance: &str, out: &Out) -> Result<(Winusb, Vec<InPipe>), Strin
             }
         });
         // Every IN pipe, interrupt or bulk: whatever the device sends is logged. Nothing is
-        // ever written to an OUT pipe.
+        // ever written to these interfaces' OUT pipes.
         for p in 0..d.bNumEndpoints.min(16) {
             let mut pi: WINUSB_PIPE_INFORMATION = unsafe { std::mem::zeroed() };
             if unsafe { WinUsb_QueryPipe(h, 0, p, &mut pi) } == 0 || pi.PipeId & 0x80 == 0 {
@@ -805,7 +867,7 @@ fn open_winusb(instance: &str, out: &Out) -> Result<(Winusb, Vec<InPipe>), Strin
             });
         }
     }
-    Ok((dev, pipes))
+    Ok((dev, pipes, storage))
 }
 
 /// Captures a device the gate is holding: binds WinUSB while it is switched off, verifies,
@@ -873,8 +935,8 @@ pub fn session(
         }
         // Bound and verified: no gate change may wait on a capture that runs for minutes.
         drop(guard);
-        let (dev, hids) = open_winusb(instance, out)?;
-        if hids.is_empty() {
+        let (dev, hids, storage) = open_winusb(instance, out)?;
+        if hids.is_empty() && storage.is_empty() {
             return Err("it has no IN endpoint to read".into());
         }
         out.line(
@@ -927,6 +989,18 @@ pub fn session(
                 }
             }));
         }
+        // Storage: one reader per mass-storage interface asks what is on it (read-only SCSI)
+        // and lists it. The device stays captured afterwards, until you stop or unplug it.
+        for m in storage.iter().copied() {
+            let stop_ptr = stop as *const std::sync::atomic::AtomicBool as usize;
+            threads.push(std::thread::spawn(move || {
+                let stop = unsafe { &*(stop_ptr as *const std::sync::atomic::AtomicBool) };
+                let out = Out(std::io::stdout());
+                super::msc::scan(m, &out, stop);
+            }));
+        }
+        // Without IN pipes nothing would keep the queue open: watch for the unplug instead.
+        let keep_open = hids.is_empty().then(|| tx.clone());
         drop(tx);
         let mut decoders: Vec<super::hidcap::KeyDecoder> =
             hids.iter().map(|_| Default::default()).collect();
@@ -995,7 +1069,11 @@ pub fn session(
                         }
                     }
                 }
-                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                    if keep_open.is_some() && cfg::locate(instance, false).is_none() {
+                        break "the device was unplugged";
+                    }
+                }
                 Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
                     break "the device was unplugged or re-enumerated";
                 }
@@ -1020,8 +1098,15 @@ pub fn session(
         // Close the queue first: a reader blocked on a full queue then gets an error and exits,
         // so joining can never hang and the teardown always runs.
         drop(rx);
+        drop(keep_open);
         for hif in &hids {
             unsafe { WinUsb_AbortPipe(hif.handle as _, hif.pipe) };
+        }
+        for m in &storage {
+            unsafe {
+                WinUsb_AbortPipe(m.handle as _, m.bulk_in);
+                WinUsb_AbortPipe(m.handle as _, m.bulk_out);
+            }
         }
         for t in threads {
             let _ = t.join();

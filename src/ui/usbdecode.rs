@@ -108,6 +108,8 @@ pub fn info(p: &Packet) -> String {
         {
             s.push_str("  ·  keys released");
         }
+    } else if let Some(m) = (p.class == 0x08).then(|| scsi_summary(&p.data)).flatten() {
+        s.push_str(&format!("  ·  {m}"));
     } else if !p.data.is_empty() {
         let text: String = p
             .data
@@ -176,6 +178,58 @@ pub fn keyboard_summary(d: &[u8]) -> Option<String> {
 }
 
 /// Decoded fields, Wireshark-style: (field, value), with indentation by two spaces in field.
+/// SCSI opcode names (the read-only set the capture sends, plus common others a log may show).
+pub fn scsi_op(op: u8) -> &'static str {
+    match op {
+        0x00 => "TEST UNIT READY",
+        0x03 => "REQUEST SENSE",
+        0x12 => "INQUIRY",
+        0x1A => "MODE SENSE(6)",
+        0x25 => "READ CAPACITY(10)",
+        0x28 => "READ(10)",
+        0x2A => "WRITE(10)",
+        0x88 => "READ(16)",
+        0x8A => "WRITE(16)",
+        0x9E => "READ CAPACITY(16)",
+        0xA0 => "REPORT LUNS",
+        _ => "SCSI command",
+    }
+}
+
+/// Bulk-Only Transport: a command wrapper (CBW) or status wrapper (CSW), in a few words.
+pub fn scsi_summary(d: &[u8]) -> Option<String> {
+    if d.len() == 31 && &d[0..4] == b"USBC" {
+        let op = d[15];
+        let mut s = format!("CBW  {}", scsi_op(op));
+        let be32 = |i: usize| u32::from_be_bytes([d[i], d[i + 1], d[i + 2], d[i + 3]]);
+        if op == 0x28 {
+            let n = u16::from_be_bytes([d[22], d[23]]);
+            s.push_str(&format!("  LBA {}  × {n}", be32(17)));
+        } else if op == 0x88 {
+            let lba = u64::from_be_bytes(d[17..25].try_into().ok()?);
+            s.push_str(&format!("  LBA {lba}  × {}", be32(25)));
+        }
+        if d[13] & 0x0F != 0 {
+            s.push_str(&format!("  LUN {}", d[13] & 0x0F));
+        }
+        return Some(s);
+    }
+    if d.len() == 13 && &d[0..4] == b"USBS" {
+        let residue = u32::from_le_bytes([d[8], d[9], d[10], d[11]]);
+        let st = match d[12] {
+            0 => "passed",
+            1 => "failed",
+            _ => "phase error",
+        };
+        return Some(if residue > 0 {
+            format!("CSW  {st}, {residue} bytes short")
+        } else {
+            format!("CSW  {st}")
+        });
+    }
+    None
+}
+
 pub fn fields(p: &Packet) -> Vec<(String, String)> {
     let mut f: Vec<(String, String)> = vec![
         (
@@ -276,14 +330,22 @@ pub fn fields(p: &Packet) -> Vec<(String, String)> {
                     format!(
                         "0x{:04X} {}",
                         u16::from_le_bytes([d[8], d[9]]),
-                        crate::device::ids::vendor_name(u16::from_le_bytes([d[8], d[9]]))
+                        crate::device::ids::registered_vendor(u16::from_le_bytes([d[8], d[9]]))
                             .unwrap_or("")
                     ),
                 ));
-                f.push((
-                    "  idProduct".into(),
-                    format!("0x{:04X}", u16::from_le_bytes([d[10], d[11]])),
-                ));
+                f.push(("  idProduct".into(), {
+                    let (v, p) = (
+                        u16::from_le_bytes([d[8], d[9]]),
+                        u16::from_le_bytes([d[10], d[11]]),
+                    );
+                    format!(
+                        "0x{p:04X} {}",
+                        crate::device::ids::registered_product(v, p).unwrap_or("")
+                    )
+                    .trim_end()
+                    .to_string()
+                }));
                 f.push((
                     "  bcdDevice".into(),
                     crate::device::ids::bcd(u16::from_le_bytes([d[12], d[13]])),
@@ -452,6 +514,19 @@ pub fn hexdump(d: &[u8]) -> Vec<(String, String, String)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bulk_only_wrappers() {
+        let mut cbw = [0u8; 31];
+        cbw[0..4].copy_from_slice(b"USBC");
+        cbw[15] = 0x28;
+        cbw[17..21].copy_from_slice(&2048u32.to_be_bytes());
+        cbw[22..24].copy_from_slice(&8u16.to_be_bytes());
+        assert_eq!(scsi_summary(&cbw).unwrap(), "CBW  READ(10)  LBA 2048  × 8");
+        let csw = *b"USBS\x01\0\0\0\0\0\0\0\0";
+        assert_eq!(scsi_summary(&csw).unwrap(), "CSW  passed");
+        assert!(scsi_summary(b"USBC").is_none());
+    }
 
     fn pkt(
         setup: Option<[u8; 8]>,

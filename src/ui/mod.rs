@@ -251,7 +251,11 @@ impl App {
             packet_last_sel: None,
             packet_note: None,
             packet_split: 0.56,
-            cap_h: 168.0,
+            cap_h: if dev.view == shot::View::Stick {
+                40.0
+            } else {
+                168.0
+            },
             capture_ended: Default::default(),
             sh,
             dev: Some(dev),
@@ -360,6 +364,10 @@ impl App {
             .spawn();
         match spawned {
             Ok(mut child) => {
+                // A new capture starts from a clean view (an earlier one's files are gone).
+                if let Some(d) = self.model.device_mut(id) {
+                    d.capture = None;
+                }
                 say(
                     "STATUS",
                     "starting: switching it off and putting WinUSB on it…",
@@ -372,7 +380,20 @@ impl App {
                             let Some((k, t)) = line.split_once('\t') else {
                                 continue;
                             };
-                            if matches!(k, "STATUS" | "KEY" | "MOUSE" | "RAW" | "DONE" | "ERROR") {
+                            if matches!(
+                                k,
+                                "STATUS"
+                                    | "KEY"
+                                    | "MOUSE"
+                                    | "RAW"
+                                    | "DONE"
+                                    | "ERROR"
+                                    | "PKT"
+                                    | "DISK"
+                                    | "VOL"
+                                    | "FILE"
+                                    | "NOTE"
+                            ) {
                                 e2.send(Event::Capture {
                                     root: root.clone(),
                                     kind: k.into(),
@@ -843,8 +864,9 @@ impl eframe::App for App {
                     && !self.model.gate_announced.contains(&d.id)
                     && d.report.as_ref().map(|r| r.driverless).unwrap_or(false)
             });
-            // With a keyboard or mouse in it, start capturing straight away (setting, on by
-            // default): it shows what the device tries to type while it stays quarantined.
+            // With a keyboard, mouse or storage in it, start capturing straight away (setting, on
+            // by default): it shows what the device tries to type, or what is on the stick,
+            // while it stays quarantined.
             let now = crate::win::tick_ms();
             let recently = waiting.is_some_and(|d| {
                 self.capture_ended
@@ -853,7 +875,7 @@ impl eframe::App for App {
             });
             let auto = waiting.and_then(|d| d.report.clone()).filter(|r| {
                 self.settings.auto_capture
-                    && crate::gate::has_hid(r)
+                    && (crate::gate::has_hid(r) || crate::gate::has_storage(r))
                     && crate::gate::is_elevated()
                     && !recently
             });

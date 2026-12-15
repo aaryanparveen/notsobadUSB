@@ -123,6 +123,111 @@ pub struct CaptureView {
     /// Other activity (mouse, raw reports, steps), newest last, capped.
     pub notes: Vec<String>,
     pub failed: bool,
+    /// Storage read through the capture driver (read-only SCSI, nothing mounted).
+    pub disks: Vec<CapDisk>,
+    pub volumes: Vec<CapVolume>,
+    /// Shared so the UI can hold a copy of the view each frame without copying the list.
+    pub files: std::sync::Arc<Vec<CapFile>>,
+    /// Files past the cap, not kept.
+    pub files_dropped: u32,
+    pub disk_notes: Vec<String>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct CapDisk {
+    pub lun: u8,
+    pub vendor: String,
+    pub product: String,
+    pub revision: String,
+    pub blocks: u64,
+    pub block_size: u32,
+    pub device_type: u8,
+    pub removable: bool,
+    /// Why it could not be read ("" = read).
+    pub error: String,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct CapVolume {
+    pub lun: u8,
+    pub index: usize,
+    pub scheme: String,
+    pub part_type: String,
+    pub fs: String,
+    pub start: u64,
+    pub sectors: u64,
+    pub label: String,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct CapFile {
+    pub lun: u8,
+    pub volume: usize,
+    pub path: String,
+    pub dir: bool,
+    pub size: u64,
+    pub hidden: bool,
+    pub system: bool,
+    pub modified: String,
+    pub flags: Vec<String>,
+}
+
+impl CapDisk {
+    fn parse(t: &str) -> Option<CapDisk> {
+        let f: Vec<&str> = t.split('\t').collect();
+        Some(CapDisk {
+            lun: f.first()?.parse().ok()?,
+            vendor: f.get(1)?.to_string(),
+            product: f.get(2)?.to_string(),
+            revision: f.get(3)?.to_string(),
+            blocks: f.get(4)?.parse().unwrap_or(0),
+            block_size: f.get(5)?.parse().unwrap_or(0),
+            device_type: f.get(6)?.parse().unwrap_or(0),
+            removable: f.get(7) == Some(&"true"),
+            error: f.get(8).map(|s| s.to_string()).unwrap_or_default(),
+        })
+    }
+}
+
+impl CapVolume {
+    fn parse(t: &str) -> Option<CapVolume> {
+        let f: Vec<&str> = t.split('\t').collect();
+        Some(CapVolume {
+            lun: f.first()?.parse().ok()?,
+            index: f.get(1)?.parse().ok()?,
+            scheme: f.get(2)?.to_string(),
+            part_type: f.get(3)?.to_string(),
+            fs: f.get(4)?.to_string(),
+            start: f.get(5)?.parse().unwrap_or(0),
+            sectors: f.get(6)?.parse().unwrap_or(0),
+            label: f.get(7).map(|s| s.to_string()).unwrap_or_default(),
+        })
+    }
+}
+
+impl CapFile {
+    fn parse(t: &str) -> Option<CapFile> {
+        let f: Vec<&str> = t.split('\t').collect();
+        Some(CapFile {
+            lun: f.first()?.parse().ok()?,
+            volume: f.get(1)?.parse().ok()?,
+            path: f.get(2)?.to_string(),
+            dir: f.get(3) == Some(&"true"),
+            size: f.get(4)?.parse().unwrap_or(0),
+            hidden: f.get(5) == Some(&"true"),
+            system: f.get(6) == Some(&"true"),
+            modified: f.get(7).map(|s| s.to_string()).unwrap_or_default(),
+            flags: f
+                .get(8)
+                .map(|s| {
+                    s.split(',')
+                        .filter(|x| !x.is_empty())
+                        .map(String::from)
+                        .collect()
+                })
+                .unwrap_or_default(),
+        })
+    }
 }
 
 /// IfaceClass as an orderable key.
@@ -950,6 +1055,29 @@ impl Model {
                             c.notes.push(text.clone());
                         }
                         "MOUSE" | "RAW" => c.notes.push(text.clone()),
+                        "DISK" => {
+                            if let Some(d) = CapDisk::parse(text) {
+                                c.disks.retain(|x| x.lun != d.lun);
+                                c.disks.push(d);
+                            }
+                        }
+                        "VOL" => {
+                            if let Some(v) = CapVolume::parse(text) {
+                                c.volumes.push(v);
+                            }
+                        }
+                        "FILE" => match CapFile::parse(text) {
+                            Some(f) if c.files.len() < 20_000 => {
+                                std::sync::Arc::make_mut(&mut c.files).push(f)
+                            }
+                            Some(_) => c.files_dropped += 1,
+                            None => {}
+                        },
+                        "NOTE" => {
+                            if c.disk_notes.len() < 200 {
+                                c.disk_notes.push(text.clone());
+                            }
+                        }
                         "DONE" | "ERROR" => {
                             c.live = false;
                             c.failed = kind == "ERROR";

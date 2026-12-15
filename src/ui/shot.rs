@@ -30,6 +30,8 @@ pub enum View {
     Packets,
     /// A Flipper-like keyboard held by the quarantine gate, with its live capture open.
     Capture,
+    /// A flash drive held by the gate, its files read through the capture driver.
+    Stick,
 }
 
 pub struct Dev {
@@ -97,6 +99,7 @@ pub fn parse(args: &[String]) -> Option<Result<Dev, String>> {
                         "rail-held" => Some(d.view = View::RailHeld),
                         "packets" => Some(d.view = View::Packets),
                         "capture" => Some(d.view = View::Capture),
+                        "stick" => Some(d.view = View::Stick),
                         _ => None,
                     },
                     "--tab" => match v.as_str() {
