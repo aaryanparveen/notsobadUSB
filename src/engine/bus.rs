@@ -94,7 +94,12 @@ fn to_json(ev: &Event, record_keys: bool) -> Option<String> {
                 k.vk, k.scan, k.up, k.injected, k.flags, k.time
             )
         }
-        Event::Burst { keys, avg_ms } => format!("\"event\":\"TYPING_BURST\",\"keys\":{keys},\"avg_interval_ms\":{avg_ms}"),
+        Event::Burst { rule, ms } => format!("\"event\":\"TYPING_RULE\",\"rule\":\"{rule:?}\",\"ms\":{ms},\"why\":{}", json_str(rule.label())),
+        Event::CodeAccepted => "\"event\":\"UNLOCK_CODE_ACCEPTED\"".into(),
+        Event::KeyboardsTrusted(ids) => format!("\"event\":\"KEYBOARDS_TRUSTED\",\"instances\":[{}]", ids.iter().map(|i| json_str(i)).collect::<Vec<_>>().join(",")),
+        Event::LockWorkstation { why } => format!("\"event\":\"WORKSTATION_LOCKED\",\"why\":{}", json_str(why)),
+        // The code itself is never written anywhere.
+        Event::UnlockCode(_) => "\"event\":\"UNLOCK_CODE_ISSUED\"".into(),
         Event::Alert { level, class, instance } => format!(
             "\"event\":\"ALERT\",\"level\":\"{:?}\",\"class\":{},\"instance\":{}",
             level,
@@ -117,6 +122,16 @@ pub fn spawn(engine: Engine, rx: Receiver<Event>, ui: Sender<Stamped>, wake: Box
         let mut selftest_deadline: Option<u64> = None;
         let mut selftest_retry = false;
         let mut next_selftest = u64::MAX;
+        let mut last_lock = 0u64;
+        let mut elevated_locked = false;
+        let lock_ws = |last: &mut u64| -> bool {
+            // Rate-limited: one LockWorkStation per 5 s is plenty.
+            if tick_ms().saturating_sub(*last) < 5_000 {
+                return false;
+            }
+            *last = tick_ms();
+            unsafe { windows_sys::Win32::System::Shutdown::LockWorkStation() != 0 }
+        };
 
         loop {
             let now = tick_ms();
@@ -177,15 +192,48 @@ pub fn spawn(engine: Engine, rx: Receiver<Event>, ui: Sender<Stamped>, wake: Box
                         in_block = true;
                         episode_keys = 0;
                         episode_threat = reason.is_threat();
+                        elevated_locked = false;
                     }
                     Event::BlockExtended { reason, .. } => {
                         in_block = true;
                         episode_threat |= reason.is_threat();
                     }
                     Event::Key(_) => episode_keys += 1,
+                    Event::LockWorkstation { .. } => {
+                        lock_ws(&mut last_lock);
+                    }
+                    Event::CodeAccepted => {
+                        let ids = shared.release_keyboards();
+                        shared.end_reason(super::BlockReason::NewKeyboard, 0);
+                        if let Ok(mut t) = shared.trusted.write() {
+                            t.extend(ids.iter().cloned());
+                        }
+                        outgoing.push(ev);
+                        outgoing.push(Event::KeyboardsTrusted(ids));
+                        continue;
+                    }
                     _ => {}
                 }
                 outgoing.push(ev);
+            }
+
+            // An unknown keyboard is still attached at the cap: never release silently.
+            // Lock the workstation (Windows' own lock screen is out of a BadUSB's reach
+            // without the password) and start another hold period.
+            if in_block && shared.keyboard_held() && shared.deadline(super::BlockReason::NewKeyboard) <= tick_ms() {
+                let lock = shared.cfg.lock_ms.load(Relaxed) as u64;
+                shared.block_for(lock, super::BlockReason::NewKeyboard);
+                if lock_ws(&mut last_lock) {
+                    outgoing.push(Event::LockWorkstation { why: "unknown keyboard still attached at the hold cap" });
+                }
+            }
+            // An elevated window in front is invisible to a non-admin hook (UIPI): during a
+            // threat, lock instead of letting keys reach it.
+            if in_block && episode_threat && !elevated_locked && crate::win::foreground_elevated() {
+                elevated_locked = true;
+                if lock_ws(&mut last_lock) {
+                    outgoing.push(Event::LockWorkstation { why: "elevated window in front during a threat" });
+                }
             }
 
             // Block window ended?
@@ -215,10 +263,16 @@ pub fn spawn(engine: Engine, rx: Receiver<Event>, ui: Sender<Stamped>, wake: Box
                 }
             }
             if shared.armed.load(Acquire) && !in_block && selftest_deadline.is_none() && tick_ms() >= next_selftest {
-                shared.selftest_seen.store(false, Release);
-                hook::inject_selftest();
-                selftest_deadline = Some(tick_ms() + 400);
-                next_selftest = u64::MAX - 1;
+                // Injected keys reset the idle timer: a self-test while the user is away
+                // would keep the screen from auto-locking. Only test while they are active.
+                if crate::win::idle_ms() < 30_000 {
+                    shared.selftest_seen.store(false, Release);
+                    hook::inject_selftest();
+                    selftest_deadline = Some(tick_ms() + 400);
+                    next_selftest = u64::MAX - 1;
+                } else {
+                    next_selftest = tick_ms() + 15_000;
+                }
             }
 
             if outgoing.is_empty() && !quit {

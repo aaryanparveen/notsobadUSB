@@ -16,6 +16,7 @@ pub struct Settings {
     pub burst_avg_ms: u32,
     pub journal_keys: bool,
     pub selftest_every_s: u32,
+    pub lock_on_burst: bool,
     // App
     pub start_with_windows: bool,
     pub close_to_tray: bool,
@@ -30,13 +31,14 @@ impl Default for Settings {
         Settings {
             start_armed: true,
             settle_s: 15,
-            lock_s: 300,
+            lock_s: 180,
             block_known_keyboards: true,
             typing_guard: true,
-            burst_keys: 8,
+            burst_keys: 5,
             burst_avg_ms: 20,
             journal_keys: false,
             selftest_every_s: 120,
+            lock_on_burst: true,
             start_with_windows: false,
             close_to_tray: true,
             sounds: true,
@@ -76,9 +78,10 @@ impl Settings {
                 "lock_s" => s.lock_s = num(15, 1800).unwrap_or(s.lock_s),
                 "block_known_keyboards" => s.block_known_keyboards = b(v).unwrap_or(s.block_known_keyboards),
                 "typing_guard" => s.typing_guard = b(v).unwrap_or(s.typing_guard),
-                "burst_keys" => s.burst_keys = num(4, 64).unwrap_or(s.burst_keys),
+                "burst_keys" => s.burst_keys = num(3, 30).unwrap_or(s.burst_keys),
                 "burst_avg_ms" => s.burst_avg_ms = num(2, 60).unwrap_or(s.burst_avg_ms),
                 "journal_keys" => s.journal_keys = b(v).unwrap_or(s.journal_keys),
+                "lock_on_burst" => s.lock_on_burst = b(v).unwrap_or(s.lock_on_burst),
                 "selftest_every_s" => s.selftest_every_s = num(30, 3600).unwrap_or(s.selftest_every_s),
                 "start_with_windows" => s.start_with_windows = b(v).unwrap_or(s.start_with_windows),
                 "close_to_tray" => s.close_to_tray = b(v).unwrap_or(s.close_to_tray),
@@ -110,6 +113,7 @@ impl Settings {
         kv("burst_avg_ms", self.burst_avg_ms.to_string());
         kv("journal_keys", self.journal_keys.to_string());
         kv("selftest_every_s", self.selftest_every_s.to_string());
+        kv("lock_on_burst", self.lock_on_burst.to_string());
         kv("start_with_windows", self.start_with_windows.to_string());
         kv("close_to_tray", self.close_to_tray.to_string());
         kv("sounds", self.sounds.to_string());
@@ -139,6 +143,7 @@ impl Settings {
         c.burst_avg_ms.store(self.burst_avg_ms, Relaxed);
         c.journal_keys.store(self.journal_keys, Relaxed);
         c.selftest_every_s.store(self.selftest_every_s, Relaxed);
+        c.lock_on_burst.store(self.lock_on_burst, Relaxed);
         engine.set_trusted(self.trusted.iter().cloned());
     }
 }

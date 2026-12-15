@@ -162,6 +162,17 @@ pub fn foreground_elevated() -> bool {
     }
 }
 
+/// Milliseconds since the user's last keyboard/mouse input.
+pub fn idle_ms() -> u64 {
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO};
+    let mut li = LASTINPUTINFO { cbSize: std::mem::size_of::<LASTINPUTINFO>() as u32, dwTime: 0 };
+    if unsafe { GetLastInputInfo(&mut li) } == 0 {
+        return 0;
+    }
+    let now = unsafe { windows_sys::Win32::System::SystemInformation::GetTickCount() };
+    now.wrapping_sub(li.dwTime) as u64
+}
+
 /// `%LOCALAPPDATA%\goodUSB` (falls back to the exe folder).
 pub fn data_dir() -> std::path::PathBuf {
     let base = std::env::var_os("LOCALAPPDATA")

@@ -137,15 +137,16 @@ fn on_interface(arrival: bool, class_guid: GUID, path: String) {
     };
 
     if arrival {
+        // Fresh hook at the moment it matters most (make-before-break, no gap).
+        super::hook::request_reinstall(false);
         if is_new {
             announce(BlockReason::NewDevice, cfg.settle_ms.load(Relaxed) as u64);
         }
         if class == IfaceClass::Keyboard {
             if is_new {
-                if let Ok(mut k) = shared.new_keyboards.lock() {
-                    k.insert(upper.clone());
-                }
+                let code = shared.hold_keyboard(upper.clone());
                 announce(BlockReason::NewKeyboard, cfg.lock_ms.load(Relaxed) as u64);
+                let _ = ctx.tx.send(Event::UnlockCode(code));
                 let _ = ctx.tx.send(Event::Alert { level: AlertLevel::Danger, class, instance: instance.clone() });
             } else if cfg.block_known_keyboards.load(Relaxed) {
                 // Instance IDs can be cloned; any keyboard arrival gets the settle window.
@@ -155,15 +156,61 @@ fn on_interface(arrival: bool, class_guid: GUID, path: String) {
             let _ = ctx.tx.send(Event::Alert { level: AlertLevel::Warning, class, instance: instance.clone() });
         }
     } else if class == IfaceClass::Keyboard {
-        let now_empty = match shared.new_keyboards.lock() {
-            Ok(mut k) => k.remove(&upper) && k.is_empty(),
-            Err(_) => false,
-        };
-        if now_empty {
+        if shared.unhold_keyboard(&upper) {
             let _ = ctx.tx.send(Event::KeyboardGone { instance });
             shared.end_reason(BlockReason::NewKeyboard, 3_000);
         }
     }
+}
+
+/// Earliest PnP signal: a device instance was enumerated (before its interfaces exist).
+/// One atomic store, no parsing beyond the instance-ID prefix.
+unsafe extern "system" fn on_instance(
+    _h: windows_sys::Win32::Devices::DeviceAndDriverInstallation::HCMNOTIFICATION,
+    _ctx: *const core::ffi::c_void,
+    action: windows_sys::Win32::Devices::DeviceAndDriverInstallation::CM_NOTIFY_ACTION,
+    data: *const windows_sys::Win32::Devices::DeviceAndDriverInstallation::CM_NOTIFY_EVENT_DATA,
+    size: u32,
+) -> u32 {
+    use windows_sys::Win32::Devices::DeviceAndDriverInstallation::CM_NOTIFY_ACTION_DEVICEINSTANCEENUMERATED;
+    if action != CM_NOTIFY_ACTION_DEVICEINSTANCEENUMERATED || data.is_null() || size < 10 {
+        return 0;
+    }
+    let Some(ctx) = CTX.get() else { return 0 };
+    let shared = &ctx.shared;
+    if !shared.armed.load(Acquire) {
+        return 0;
+    }
+    // InstanceId starts at offset 8 (FilterType, Reserved, then the union).
+    let max = (size as usize).saturating_sub(8) / 2;
+    let id = unsafe { from_wide_ptr((data as *const u8).add(8) as *const u16, max.min(400)) };
+    if !usb_ish(&id) || shared.is_known(&id.to_uppercase()) {
+        return 0;
+    }
+    let ms = shared.cfg.settle_ms.load(Relaxed) as u64;
+    if let Some(started) = shared.block_for(ms, BlockReason::NewDevice) {
+        let until = shared.block_until.load(Acquire);
+        let _ = ctx.tx.send(if started {
+            Event::BlockStart { reason: BlockReason::NewDevice, until }
+        } else {
+            Event::BlockExtended { reason: BlockReason::NewDevice, until }
+        });
+    }
+    0
+}
+
+fn register_instance_notifications() -> bool {
+    use windows_sys::Win32::Devices::DeviceAndDriverInstallation::{
+        CM_NOTIFY_FILTER, CM_NOTIFY_FILTER_FLAG_ALL_DEVICE_INSTANCES, CM_NOTIFY_FILTER_TYPE_DEVICEINSTANCE, CM_Register_Notification,
+        CR_SUCCESS, HCMNOTIFICATION,
+    };
+    let mut f: CM_NOTIFY_FILTER = unsafe { std::mem::zeroed() };
+    f.cbSize = std::mem::size_of::<CM_NOTIFY_FILTER>() as u32;
+    f.Flags = CM_NOTIFY_FILTER_FLAG_ALL_DEVICE_INSTANCES;
+    f.FilterType = CM_NOTIFY_FILTER_TYPE_DEVICEINSTANCE;
+    let mut h: HCMNOTIFICATION = null_mut();
+    // The registration lives for the process; the handle is intentionally leaked.
+    unsafe { CM_Register_Notification(&f, std::ptr::null(), Some(on_instance), &mut h) == CR_SUCCESS }
 }
 
 unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
@@ -224,6 +271,9 @@ pub fn spawn(shared: Arc<Shared>, tx: Sender<Event>) {
             DEVICE_NOTIFY_WINDOW_HANDLE | DEVICE_NOTIFY_ALL_INTERFACE_CLASSES,
         );
         let _ = tx.send(Event::WatchRegistered { ok: !reg.is_null() });
+        if !register_instance_notifications() {
+            let _ = tx.send(Event::Note("device-instance notifications unavailable; using interface arrivals only".into()));
+        }
         crate::tray::install(hwnd);
 
         let mut msg: MSG = std::mem::zeroed();

@@ -97,6 +97,27 @@ impl BlockReason {
     }
 }
 
+/// Which keystroke-timing rule fired (thresholds from UKIP/USBlock research, see docs).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TimingRule {
+    /// R1: N consecutive gaps <= ~20 ms.
+    Burst,
+    /// R2: 15 consecutive gaps <= 40 ms with coefficient of variation < 0.3.
+    Robotic,
+    /// R3: 6 consecutive keys held < 15 ms (injectors release within one poll).
+    Dwell,
+}
+
+impl TimingRule {
+    pub fn label(self) -> &'static str {
+        match self {
+            TimingRule::Burst => "keys faster than a human can type",
+            TimingRule::Robotic => "machine-regular typing rhythm",
+            TimingRule::Dwell => "keys released faster than a finger can",
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AlertLevel {
     Danger,
@@ -141,7 +162,15 @@ pub enum Event {
     BlockExtended { reason: BlockReason, until: u64 },
     BlockEnd { keys: u32, threat: bool, released: bool },
     Key(KeyEvent),
-    Burst { keys: u32, avg_ms: u32 },
+    Burst { rule: TimingRule, ms: u32 },
+    /// The on-screen unlock code was typed correctly (hook thread).
+    CodeAccepted,
+    /// The keyboards that were held have been trusted by unlock code.
+    KeyboardsTrusted(Vec<String>),
+    /// Request (from the hook) or report (from the bus) of a workstation lock.
+    LockWorkstation { why: &'static str },
+    /// A new unlock code for the held keyboard(s).
+    UnlockCode(u32),
     Alert { level: AlertLevel, class: IfaceClass, instance: String },
     KeyboardGone { instance: String },
     Note(String),
@@ -175,6 +204,8 @@ pub struct Config {
     /// apart, so the capture can include the user's own typing. Captures stay in memory and
     /// the user exports them explicitly.
     pub journal_keys: AtomicBool,
+    /// Lock the workstation when a typing rule fires.
+    pub lock_on_burst: AtomicBool,
     pub selftest_every_s: AtomicU32,
 }
 
@@ -194,6 +225,12 @@ pub struct Shared {
     pub baseline: RwLock<HashSet<String>>,
     pub trusted: RwLock<HashSet<String>>,
     pub new_keyboards: Mutex<HashSet<String>>,
+    /// Lock-free mirror of `new_keyboards.len()`. While non-zero the keyboard stays
+    /// blocked regardless of deadlines: an attached unknown keyboard is never released
+    /// silently (a `DELAY 300000` payload would otherwise just wait out the cap).
+    pub held_keyboards: AtomicU32,
+    /// 6-digit code that releases held keyboards when typed (0 = none).
+    pub unlock_code: AtomicU32,
 }
 
 impl Shared {
@@ -209,23 +246,77 @@ impl Shared {
             hook_ok: AtomicBool::new(false),
             cfg: Config {
                 settle_ms: AtomicU32::new(15_000),
-                lock_ms: AtomicU32::new(300_000),
+                lock_ms: AtomicU32::new(180_000),
                 block_known_keyboards: AtomicBool::new(true),
                 typing_guard: AtomicBool::new(true),
-                burst_keys: AtomicU32::new(8),
+                burst_keys: AtomicU32::new(5),
                 burst_avg_ms: AtomicU32::new(20),
                 journal_keys: AtomicBool::new(false),
+                lock_on_burst: AtomicBool::new(true),
                 selftest_every_s: AtomicU32::new(120),
             },
             baseline: RwLock::new(HashSet::new()),
             trusted: RwLock::new(HashSet::new()),
             new_keyboards: Mutex::new(HashSet::new()),
+            held_keyboards: AtomicU32::new(0),
+            unlock_code: AtomicU32::new(0),
         }
     }
 
     #[inline]
     pub fn blocking(&self) -> bool {
-        tick_ms() < self.block_until.load(Acquire)
+        tick_ms() < self.block_until.load(Acquire) || self.held_keyboards.load(Acquire) > 0
+    }
+
+    #[inline]
+    pub fn keyboard_held(&self) -> bool {
+        self.held_keyboards.load(Acquire) > 0
+    }
+
+    /// Deadline of one block reason (tick ms).
+    pub fn deadline(&self, r: BlockReason) -> u64 {
+        self.deadlines[r as usize].load(Acquire)
+    }
+
+    /// Adds a held keyboard and issues a fresh unlock code if none is pending.
+    pub fn hold_keyboard(&self, instance_upper: String) -> u32 {
+        if let Ok(mut k) = self.new_keyboards.lock() {
+            k.insert(instance_upper);
+            self.held_keyboards.store(k.len() as u32, Release);
+        }
+        let cur = self.unlock_code.load(Acquire);
+        if cur != 0 {
+            return cur;
+        }
+        let code = random_code();
+        self.unlock_code.store(code, Release);
+        code
+    }
+
+    /// Removes a held keyboard; returns true when none are left.
+    pub fn unhold_keyboard(&self, instance_upper: &str) -> bool {
+        match self.new_keyboards.lock() {
+            Ok(mut k) => {
+                let removed = k.remove(instance_upper);
+                self.held_keyboards.store(k.len() as u32, Release);
+                if k.is_empty() {
+                    self.unlock_code.store(0, Release);
+                }
+                removed && k.is_empty()
+            }
+            Err(_) => false,
+        }
+    }
+
+    /// Releases every held keyboard; returns their instance IDs.
+    pub fn release_keyboards(&self) -> Vec<String> {
+        let ids = match self.new_keyboards.lock() {
+            Ok(mut k) => k.drain().collect(),
+            Err(_) => Vec::new(),
+        };
+        self.held_keyboards.store(0, Release);
+        self.unlock_code.store(0, Release);
+        ids
     }
 
     pub fn remaining_ms(&self) -> u64 {
@@ -297,6 +388,14 @@ impl Shared {
     }
 }
 
+/// Six random digits (100000..=999999) from the OS-seeded SipHash keys std uses for HashMap.
+fn random_code() -> u32 {
+    use std::hash::{BuildHasher, Hasher};
+    let mut h = std::collections::hash_map::RandomState::new().build_hasher();
+    h.write_u64(tick_ms());
+    100_000 + (h.finish() % 900_000) as u32
+}
+
 fn reason_code(r: BlockReason) -> u32 {
     r as u32
 }
@@ -359,9 +458,7 @@ impl Engine {
         if let Ok(mut b) = self.shared.baseline.write() {
             *b = ids.into_iter().map(|s| s.to_uppercase()).collect();
         }
-        if let Ok(mut k) = self.shared.new_keyboards.lock() {
-            k.clear();
-        }
+        self.shared.release_keyboards();
         self.shared.armed.store(true, Release);
         let tid = hook::spawn_thread();
         *self.hook_thread.lock().unwrap() = tid;
@@ -374,6 +471,7 @@ impl Engine {
             return;
         }
         self.shared.armed.store(false, Release);
+        self.shared.release_keyboards();
         self.shared.clear_all();
         self.shared.threat.store(false, Release);
         if let Some(tid) = self.hook_thread.lock().unwrap().take() {
@@ -384,17 +482,13 @@ impl Engine {
 
     /// Re-installs the hook (after a failed self-test).
     pub fn reinstall_hook(&self) {
-        if let Some(tid) = *self.hook_thread.lock().unwrap() {
-            hook::reinstall(tid);
-        }
+        hook::request_reinstall(true);
     }
 
     /// Ends the current block immediately (user override).
     pub fn release(&self) {
+        self.shared.release_keyboards();
         self.shared.clear_all();
-        if let Ok(mut k) = self.shared.new_keyboards.lock() {
-            k.clear();
-        }
     }
 
     /// Blocks the keyboard for `ms` by hand.
