@@ -150,8 +150,9 @@ fn on_interface(arrival: bool, class_guid: GUID, path: String) {
             if is_new {
                 let code = shared.hold_keyboard(upper.clone());
                 // A keyboard can start typing before Windows announces its interface: show
-                // whatever got through in the last 3 s.
-                super::hook::request_slipped(3_000);
+                // what got through since its USB device appeared (never anything older).
+                let since = shared.last_usb_arrival.load(Acquire).max(crate::win::tick_ms().saturating_sub(3_000));
+                super::hook::request_slipped(since);
                 announce(BlockReason::NewKeyboard, cfg.lock_ms.load(Relaxed) as u64);
                 let _ = ctx.tx.send(Event::UnlockCode(code));
                 let _ = ctx.tx.send(Event::Alert { level: AlertLevel::Danger, class, instance: instance.clone() });
@@ -194,6 +195,7 @@ unsafe extern "system" fn on_instance(
     let max = (size as usize).saturating_sub(8) / 2;
     let id = unsafe { from_wide_ptr((data as *const u8).add(8) as *const u16, max.min(400)) };
     if id.len() > 4 && id[..4].eq_ignore_ascii_case("USB\\") {
+        shared.last_usb_arrival.store(crate::win::tick_ms(), Release);
         let _ = ctx.tx.send(Event::Enumerated { usb_root: cfg::usb_root(&id), instance: id.clone() });
     }
     if !shared.armed.load(Acquire) {

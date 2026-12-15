@@ -43,20 +43,34 @@ impl Recent {
         self.keys[self.head] = Some(k);
         self.head = (self.head + 1) % self.keys.len();
     }
-    /// Keys newer than `ms` milliseconds, oldest first; clears what it returns.
-    fn take_since(&mut self, ms: u64) -> Vec<KeyEvent> {
-        let now = tick_ms();
+    /// Drains the ring, oldest first.
+    fn drain(&mut self) -> Vec<KeyEvent> {
         let n = self.keys.len();
-        let mut out = Vec::new();
-        for i in 0..n {
-            let idx = (self.head + i) % n;
-            if let Some(k) = self.keys[idx].take() {
-                if now.saturating_sub(k.tick) <= ms {
-                    out.push(k);
+        (0..n).filter_map(|i| self.keys[(self.head + i) % n].take()).collect()
+    }
+    /// Keys at or after `tick` (a device cannot have typed before it existed).
+    fn take_after(&mut self, tick: u64) -> Vec<KeyEvent> {
+        self.drain().into_iter().filter(|k| k.tick >= tick).collect()
+    }
+    /// Only the unbroken machine-speed run that ends now: walking back from the newest key,
+    /// stop at the first key-down gap a person could make (> 60 ms). The user's own typing
+    /// before the burst is never shown.
+    fn take_burst(&mut self) -> Vec<KeyEvent> {
+        let all = self.drain();
+        let mut start = all.len();
+        let mut last_down: Option<u64> = None;
+        for (i, k) in all.iter().enumerate().rev() {
+            if !k.up {
+                if let Some(t) = last_down {
+                    if t.saturating_sub(k.tick) > 60 {
+                        break;
+                    }
                 }
+                last_down = Some(k.tick);
             }
+            start = i;
         }
-        out
+        all[start..].to_vec()
     }
 }
 
@@ -296,7 +310,7 @@ unsafe extern "system" fn hook_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -
         if let Some((rule, ms)) = hit {
             DET.with(|d| d.borrow_mut().reset_timing());
             // What got through before the rule could fire (the first few machine keys).
-            let slipped = RECENT.with(|r| r.borrow_mut().take_since(3_000));
+            let slipped = RECENT.with(|r| r.borrow_mut().take_burst());
             if !slipped.is_empty() {
                 send(Event::Slipped(slipped));
             }
@@ -378,7 +392,7 @@ pub fn spawn_thread() -> Option<u32> {
                     break;
                 }
                 if msg.hwnd.is_null() && msg.message == WM_SLIPPED {
-                    let slipped = RECENT.with(|r| r.borrow_mut().take_since(msg.wParam as u64));
+                    let slipped = RECENT.with(|r| r.borrow_mut().take_after(msg.wParam as u64));
                     if !slipped.is_empty() {
                         send(Event::Slipped(slipped));
                     }
@@ -415,11 +429,11 @@ pub fn request_reinstall(announce: bool) {
     }
 }
 
-/// Asks the hook thread to report the keys that passed in the last `ms` milliseconds.
-pub fn request_slipped(ms: u64) {
+/// Asks the hook thread to report the keys that passed at or after `since_tick`.
+pub fn request_slipped(since_tick: u64) {
     let tid = HOOK_TID.load(Acquire);
     if tid != 0 {
-        unsafe { PostThreadMessageW(tid, WM_SLIPPED, ms as usize, 0) };
+        unsafe { PostThreadMessageW(tid, WM_SLIPPED, since_tick as usize, 0) };
     }
 }
 

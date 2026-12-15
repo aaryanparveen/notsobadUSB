@@ -228,6 +228,8 @@ pub struct Shared {
     pub threat: AtomicBool,
     pub reason: AtomicU32,
     pub keys_blocked_total: AtomicU64,
+    /// Tick of the most recent USB device-instance enumeration (earliest arrival signal).
+    pub last_usb_arrival: AtomicU64,
     pub selftest_seen: AtomicBool,
     pub hook_ok: AtomicBool,
     pub cfg: Config,
@@ -261,6 +263,7 @@ impl Shared {
             threat: AtomicBool::new(false),
             reason: AtomicU32::new(0),
             keys_blocked_total: AtomicU64::new(0),
+            last_usb_arrival: AtomicU64::new(0),
             selftest_seen: AtomicBool::new(false),
             hook_ok: AtomicBool::new(false),
             cfg: Config {
