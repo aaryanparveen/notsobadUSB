@@ -814,6 +814,8 @@ pub fn format(
         &mut *run.progress,
     );
     let empty = BTreeMap::new();
+    // Until the first MiB is zeroed the old partition table still stands.
+    let mut cleared = false;
     let mut wrote = || -> Result<(), Halt> {
         for (&p, b) in &probes {
             if run.stopped() {
@@ -822,6 +824,7 @@ pub fn format(
             run.write(p, b).map_err(Halt::Failed)?;
             t.add(bs, &mut *run.progress);
         }
+        cleared = true;
         run.write_run(runs[0].0, runs[0].1, &empty, &mut t)?;
         run.write_run(runs[1].0, runs[1].1, &empty, &mut t)?;
         run.write_run(runs[2].0, runs[2].1, &structures, &mut t)?;
@@ -833,18 +836,21 @@ pub fn format(
         Ok(())
     };
     if let Err(h) = wrote() {
-        if run.written == 0 && matches!(h, Halt::Stopped) {
-            return Err("stopped before anything was written".into());
-        }
-        let state = if plan.wipe {
-            "the device was wiped and the new file system is not complete"
+        let state = if run.written == 0 {
+            "nothing was written".to_string()
+        } else if plan.wipe {
+            "the device was wiped, the new file system is not complete and no partition table points at it; format it again".to_string()
+        } else if !cleared {
+            format!(
+                "the old partition table and file system are still there, but {} of their blocks were overwritten with test data",
+                human(run.written)
+            )
         } else {
-            "the device's old contents are damaged and the new file system is not complete"
+            "the old partition table is gone, the new file system is not complete and no partition table points at it; format it again".to_string()
         };
         return Err(match h {
-            Halt::Stopped => format!(
-                "stopped part-way through the format: {state}, and no partition table points at it; format it again"
-            ),
+            Halt::Stopped if run.written == 0 => "stopped before anything was written".into(),
+            Halt::Stopped => format!("stopped part-way through the format: {state}"),
             Halt::Failed(e) => format!("{e}; {state}"),
         });
     }
@@ -1565,6 +1571,26 @@ mod tests {
             dev.zero(0, 1),
             "the old MBR is gone and the new one never written"
         );
+
+        // Failing among the probes, before the old partition table is touched: it says so.
+        let probes = probe_lbas(&l);
+        let mut dev = Mem {
+            fail_at: Some(probes[5]),
+            ..Mem::used(blocks, 512)
+        };
+        let e = run(&mut dev, &plan("X")).unwrap_err();
+        assert!(
+            e.contains("old partition table and file system are still there"),
+            "{e}"
+        );
+        assert_eq!(dev.block(0), old_block(0, 512));
+        // Failing on the very first write: nothing happened.
+        let mut dev = Mem {
+            fail_at: Some(probes[0]),
+            ..Mem::used(blocks, 512)
+        };
+        let e = run(&mut dev, &plan("X")).unwrap_err();
+        assert!(e.ends_with("nothing was written"), "{e}");
     }
 
     #[test]
