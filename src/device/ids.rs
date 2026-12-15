@@ -41,6 +41,8 @@ pub const ATTACK_IDS: &[AttackId] = &[
     AttackId { vid: 0x0525, pid: Some(0xA4A1), name: "Linux USB CDC Ethernet gadget", weight: 35 },
     AttackId { vid: 0x0525, pid: Some(0xA4A7), name: "Linux USB serial gadget", weight: 20 },
     AttackId { vid: 0x0483, pid: Some(0x5740), name: "STM32 virtual COM port (Flipper Zero serial, many STM32 boards)", weight: 15 },
+    AttackId { vid: 0x1234, pid: Some(0xABCD), name: "Flipper Zero BadUSB example ID (\"Generic:USB Keyboard\")", weight: 45 },
+    AttackId { vid: 0x1234, pid: None, name: "VID 0x1234: a placeholder vendor ID used by test and attack firmware", weight: 20 },
     AttackId { vid: 0x1209, pid: None, name: "pid.codes open-source hardware VID", weight: 10 },
 ];
 

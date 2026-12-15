@@ -217,7 +217,8 @@ impl App {
         };
         let cx = Cx { ctx, gfx: &mut self.gfx };
         cx.gfx.icon(ctx, &p, rect.min + vec2(14.0, 14.0), "shield", 1.0, tone.ink(), fk);
-        cx.gfx.ptext(ctx, &p, rect.min + vec2(36.0, 13.0), "NOTSOBADUSB", 2.0, T1, Pt { dk: 4, ..Default::default() });
+        let wm = cx.gfx.ptext(ctx, &p, rect.min + vec2(36.0, 13.0), "NOTSOBADUSB", 2.0, T1, Pt { dk: 8, ..Default::default() });
+        let sub_x = wm.max.x + 16.0;
         // Subtitle
         let sub = self.subtitle();
         let mut j = egui::text::LayoutJob::default();
@@ -227,7 +228,7 @@ impl App {
             }
             j.append(s, 0.0, egui::TextFormat { font_id: ui_f(12.0), color: *c, ..Default::default() });
         }
-        widgets::job_at(ctx, &p, rect.min + vec2(142.0, 12.0), j, rect.width() - 142.0 - 240.0);
+        widgets::job_at(ctx, &p, pos2(sub_x, rect.min.y + 12.0), j, rect.max.x - sub_x - 240.0);
         // Caption buttons: log folder, settings, min, max, close.
         let x = rect.max.x;
         let btns: [(&str, f32, u8); 5] = [("folder", x - 218.0, 0), ("sliders", x - 178.0, 1), ("min", x - 138.0, 2), ("max", x - 92.0, 3), ("close", x - 46.0, 4)];
