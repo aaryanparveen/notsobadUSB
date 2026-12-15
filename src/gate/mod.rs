@@ -23,6 +23,7 @@ pub mod iso9660;
 pub mod msc;
 pub mod netdecode;
 pub mod policy;
+pub mod probe;
 pub mod ptp;
 pub mod reg;
 pub mod sandbox;

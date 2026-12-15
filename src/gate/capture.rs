@@ -1409,6 +1409,11 @@ pub fn session(
     if super::fingerprint(&r) != fingerprint {
         return Err("refused: the device changed since it was shown".into());
     }
+    // What the hub read just now (and the fingerprint pinned): the probe compares with it.
+    let hub_copy = r.usb.as_ref().map(|u| super::probe::HubCopy {
+        device: u.device_raw.clone(),
+        config: u.config_raw.clone(),
+    });
     let mut parent = 0u32;
     unsafe { CM_Get_Parent(&mut parent, dn, 0) };
     let rec_path = record_path(instance);
@@ -1453,6 +1458,9 @@ pub fn session(
             cdc,
             ptp,
         } = open_winusb(instance, out)?;
+        // Active descriptor probe (probe.rs): read-only GET_DESCRIPTORs on the control pipe,
+        // at most ~10 s, before any reader starts so nothing else uses the pipe meanwhile.
+        super::probe::run_on(dev.main, out, stop, hub_copy.as_ref());
         if hids.is_empty() && storage.is_empty() && cdc.is_empty() && ptp.is_empty() {
             return Err("it has no IN endpoint to read".into());
         }
