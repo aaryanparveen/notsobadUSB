@@ -24,13 +24,13 @@ impl Level {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Reason {
     pub weight: i32,
     pub text: String,
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Risk {
     pub level: Level,
     pub score: i32,
@@ -157,16 +157,17 @@ pub fn assess(r: &DeviceReport, b: &Behaviour) -> Risk {
 
     // What it is. Normally from the interfaces Windows created; a device with no driver (held
     // by the gate) has none yet, so its own descriptors say what it would become.
+    // A capture or the sandbox puts another driver on it, so what it declares counts whatever
+    // driver Windows shows; only the vendor-specific note waits for a device with no driver.
     let declared = |pred: &dyn Fn(u8, u8, u8) -> bool| {
-        r.driverless
-            && r.usb
-                .as_ref()
-                .and_then(|u| u.config.as_ref())
-                .is_some_and(|c| {
-                    c.interfaces
-                        .iter()
-                        .any(|i| i.alt == 0 && pred(i.class, i.subclass, i.protocol))
-                })
+        r.usb
+            .as_ref()
+            .and_then(|u| u.config.as_ref())
+            .is_some_and(|c| {
+                c.interfaces
+                    .iter()
+                    .any(|i| i.alt == 0 && pred(i.class, i.subclass, i.protocol))
+            })
     };
     // Any HID function can type (boot protocol or not) unless its report descriptor was read
     // and shows no keyboard; the device chooses its subclass/protocol bytes.
@@ -174,7 +175,7 @@ pub fn assess(r: &DeviceReport, b: &Behaviour) -> Risk {
     let kb = r.has(IfaceClass::Keyboard)
         || (declared(&|c, _, _| c == 0x03) && (!hid_read || r.hid.iter().any(|h| h.is_keyboard())));
     let mouse = r.has(IfaceClass::Mouse) || declared(&|c, _, p| c == 0x03 && p == 2);
-    if declared(&|c, _, _| c == 0xFF) {
+    if r.driverless && declared(&|c, _, _| c == 0xFF) {
         add(
             10,
             "Vendor-specific function: its purpose can't be read from the descriptors".into(),
@@ -188,6 +189,45 @@ pub fn assess(r: &DeviceReport, b: &Behaviour) -> Risk {
                 || (c == 0xE0 && s == 0x01 && p == 0x03)
                 || (c == 0xEF && s == 0x04)
         });
+    // Wi-Fi and Ethernet adapters mostly use vendor-specific descriptors; their names give
+    // them away (the product string, or what the ID is registered as).
+    let named = |pat: &[&str]| {
+        let mut names: Vec<String> = Vec::new();
+        if let Some(u) = &r.usb {
+            names.extend(u.product.iter().cloned());
+        }
+        if let Some(n) = r
+            .vid
+            .zip(r.pid)
+            .and_then(|(v, p)| super::ids::registered_product(v, p))
+        {
+            names.push(n.to_string());
+        }
+        names.push(r.title.clone());
+        names.iter().any(|n| {
+            let l = n.to_lowercase();
+            pat.iter().any(|w| l.contains(w))
+        })
+    };
+    let wifi = named(&[
+        "802.11",
+        "wlan",
+        "wireless lan",
+        "wi-fi",
+        "wifi",
+        "wireless adapter",
+        "wireless network",
+        "wireless usb adapter",
+    ]);
+    let net = net
+        || wifi
+        || named(&[
+            "ethernet",
+            "gigabit",
+            "lan adapter",
+            "network adapter",
+            "nic",
+        ]);
     let serial =
         r.has(IfaceClass::SerialPort) || declared(&|c, s, p| c == 0x02 && s == 0x02 && p != 0xFF);
     let cd = r.has(IfaceClass::CdRom);
@@ -225,7 +265,9 @@ pub fn assess(r: &DeviceReport, b: &Behaviour) -> Risk {
             "Keyboard plus a network adapter: can type and reroute traffic".into(),
         );
     }
-    if net {
+    if wifi {
+        add(30, "Wi-Fi adapter: can join or host networks behind your back, bridge this PC to an attacker's access point (evil twin), sniff and inject frames in monitor mode, and take over routes and DNS".into());
+    } else if net {
         add(30, "USB network adapter: can hand out DHCP routes/DNS and hijack traffic (PoisonTap, LAN Turtle)".into());
     }
     if serial && !kb {
@@ -423,6 +465,8 @@ pub fn assess(r: &DeviceReport, b: &Behaviour) -> Risk {
         "Mass storage only. No keyboard, mouse, network or serial interface: it cannot type. Files on it can still be malicious.".into()
     } else if kb && (disk || net || serial || r.attack_match.is_some()) {
         "Behaves like a keystroke-injection tool. Keep it unplugged.".into()
+    } else if wifi {
+        "A Wi-Fi adapter: it can connect this PC to networks you don't control. Unplug unless you expected one.".into()
     } else if net {
         "Adds a network adapter. Unplug unless you expected one.".into()
     } else if macro_mouse {
@@ -442,10 +486,277 @@ pub fn assess(r: &DeviceReport, b: &Behaviour) -> Risk {
     }
 }
 
+/// What a finding means, for the rows that open up (matched on how each finding begins).
+pub fn more_about(text: &str) -> Option<&'static str> {
+    const MORE: [(&str, &str); 26] = [
+        (
+            "Claims to be made by",
+            "The manufacturer string is just text the device sends; the vendor ID is registered to a company. They disagree: either a chip maker's ID on a rebranded product, or a device pretending to be a brand you trust.",
+        ),
+        (
+            "Says it is made by",
+            "The vendor ID belongs to the chip maker, which many real products ship with. Shown so you can judge the claim yourself.",
+        ),
+        (
+            "Vendor ID",
+            "Every legitimate vendor ID is assigned by the USB-IF and listed publicly. One nobody registered is common on clones, dev boards and attack tools.",
+        ),
+        (
+            "Presents a keyboard, but its ID",
+            "The ID is registered for a product that has no reason to type. Injection tools borrow IDs of harmless products to blend in.",
+        ),
+        (
+            "VID:PID",
+            "This exact ID belongs to boards and tools known to be used for keystroke injection or serial access.",
+        ),
+        (
+            "Keyboard has no LED",
+            "Real keyboards accept Caps/Num/Scroll Lock LED reports; most injection firmware doesn't declare them.",
+        ),
+        (
+            "Keyboard on a",
+            "Keyboards run at low or full speed. High speed suggests a microcontroller board or a gadget pretending to be a keyboard.",
+        ),
+        (
+            "Keyboard with no or generic",
+            "Real keyboards name their maker and model; injection firmware often leaves the defaults.",
+        ),
+        (
+            "Keyboard and mass storage",
+            "A stick that is also a keyboard can type a command that runs a file from itself: the classic BadUSB.",
+        ),
+        (
+            "Keyboard plus a serial port",
+            "Typical of programmable boards (Arduino, Pico, Flipper): they can type and be reprogrammed.",
+        ),
+        (
+            "Keyboard plus a network adapter",
+            "It can type a command and route your traffic through itself.",
+        ),
+        (
+            "Presents a keyboard",
+            "Anything that is a keyboard can open a Run box and type a command, faster than you can react.",
+        ),
+        (
+            "Mouse with programmable keys",
+            "Gaming mice expose macro keys as a keyboard; implants hidden in mice use the same trick.",
+        ),
+        (
+            "Presents a mouse",
+            "A mouse can click through prompts. The keyboard shield can't block pointer input.",
+        ),
+        (
+            "USB network adapter",
+            "A new network adapter can become this PC's preferred route and DNS server and see or change its traffic (PoisonTap, LAN Turtle).",
+        ),
+        (
+            "Wi-Fi adapter",
+            "A Wi-Fi adapter can connect this PC to networks you don't control, host a hotspot, bridge to an attacker's access point, or capture and inject frames in monitor mode.",
+        ),
+        (
+            "Serial port",
+            "A serial interface usually means a microcontroller, modem or debug port; it can be reprogrammed or used to talk to firmware.",
+        ),
+        (
+            "Emulated CD-ROM",
+            "A fake CD drive is an old trick to put a launcher in front of you that looks like setup software.",
+        ),
+        (
+            "Firmware update (DFU)",
+            "Its firmware can be replaced over USB: what it is today says little about what it will be.",
+        ),
+        (
+            "Vendor-specific function",
+            "Its purpose isn't described by any standard class: only its own driver knows what it does.",
+        ),
+        (
+            "Malformed descriptors",
+            "Descriptors that break the USB rules are a sign of hand-made firmware or an attempt to confuse drivers.",
+        ),
+        (
+            "Typed",
+            "A capture shows exactly what the device sends; nothing reached Windows.",
+        ),
+        (
+            "Pressed",
+            "These shortcuts open a Run box, a terminal or an elevated prompt: the first step of most keystroke-injection payloads.",
+        ),
+        (
+            "Microsoft Defender found",
+            "Defender scanned copies of its files in a throwaway folder; see Files for which ones.",
+        ),
+        (
+            "Files on it look like a USB worm",
+            "USB worms hide your files and leave a shortcut or a program named like a document that runs the payload.",
+        ),
+        (
+            "It tried to take over",
+            "Routes, WPAD or router adverts from a USB device redirect this PC's traffic through it.",
+        ),
+    ];
+    MORE.iter()
+        .find(|(k, _)| text.starts_with(k))
+        .map(|(_, v)| *v)
+}
+
+/// What a capture or the sandbox saw it do: facts its descriptors can't give, and that weigh
+/// more than anything they say.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Seen {
+    pub keys: u32,
+    /// Characters typed as Alt+numpad codes.
+    pub alt_codes: u32,
+    /// Shortcuts that open a Run box, a terminal or an elevated prompt.
+    pub launchers: Vec<String>,
+    pub keys_incomplete: bool,
+    pub defender_hits: usize,
+    /// A program posing as a document, a payload hidden in a stream or metafile, a shortcut
+    /// over hidden files.
+    pub worm_files: bool,
+    pub odd_files: bool,
+    pub listing_incomplete: bool,
+    pub net_hijack: bool,
+    pub net_services: bool,
+}
+
+/// `base` (from the descriptors) with what was seen laid over it; recomputed as it happens.
+pub fn with_seen(base: &Risk, s: &Seen) -> Risk {
+    let mut reasons = base.reasons.clone();
+    let mut add = |w: i32, t: String| reasons.push(Reason { weight: w, text: t });
+    if s.keys > 0 {
+        add(
+            45,
+            format!(
+                "Typed {} keys while captured: it is a keyboard, whatever else it claims",
+                s.keys
+            ),
+        );
+    }
+    if s.alt_codes > 0 {
+        add(
+            40,
+            format!(
+                "Typed {} characters as Alt+numpad codes: spells out a payload whatever the keyboard layout",
+                s.alt_codes
+            ),
+        );
+    }
+    if !s.launchers.is_empty() {
+        add(
+            35,
+            format!(
+                "Pressed {}: opens a Run box, a terminal or an elevated prompt",
+                s.launchers.join(", ")
+            ),
+        );
+    }
+    if s.keys_incomplete {
+        add(
+            10,
+            "Some of its keystrokes may be missing from the capture".into(),
+        );
+    }
+    if s.defender_hits > 0 {
+        add(
+            60,
+            format!(
+                "Microsoft Defender found {} threat(s) on it",
+                s.defender_hits
+            ),
+        );
+    }
+    if s.worm_files {
+        add(
+            40,
+            "Files on it look like a USB worm's: a program posing as a document, a hidden payload, or a shortcut over hidden files".into(),
+        );
+    } else if s.odd_files {
+        add(10, "Some of its files are flagged (see Files)".into());
+    }
+    if s.listing_incomplete {
+        add(5, "Its file listing is incomplete".into());
+    }
+    if s.net_hijack {
+        add(
+            60,
+            "It tried to take over this PC's traffic: routes, WPAD or router adverts".into(),
+        );
+    } else if s.net_services {
+        add(20, "It acts as a DHCP or DNS server for this PC".into());
+    }
+    let score: i32 = reasons.iter().map(|r| r.weight).sum();
+    let from_score = if score >= 60 {
+        Level::Danger
+    } else if score >= 25 {
+        Level::Caution
+    } else {
+        Level::Clean
+    };
+    let level = base.level.max(from_score);
+    reasons.sort_by(|a, b| b.weight.cmp(&a.weight));
+    let summary = if s.keys > 0 && (s.alt_codes > 0 || !s.launchers.is_empty()) {
+        "It typed commands while captured: a keystroke-injection tool. Keep it unplugged.".into()
+    } else if s.net_hijack {
+        "It tried to take over network traffic. Keep it unplugged.".into()
+    } else if s.defender_hits > 0 || s.worm_files {
+        "Its files look malicious. Don't open them on this PC.".into()
+    } else if s.keys > 0 {
+        "It typed while captured. Make sure that was you.".into()
+    } else if level != base.level {
+        "Review the reasons below before trusting it.".into()
+    } else {
+        base.summary.clone()
+    };
+    Risk {
+        level,
+        score,
+        reasons,
+        summary,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::device::usb::Config;
+
+    #[test]
+    fn what_was_seen_raises_the_verdict() {
+        let clean = Risk {
+            level: Level::Clean,
+            score: 0,
+            reasons: Vec::new(),
+            summary: "Nothing that can type, click or reroute traffic.".into(),
+        };
+        assert_eq!(with_seen(&clean, &Seen::default()), clean);
+        let typed = with_seen(
+            &clean,
+            &Seen {
+                keys: 1236,
+                alt_codes: 300,
+                ..Default::default()
+            },
+        );
+        assert_eq!(typed.level, Level::Danger);
+        assert!(typed.summary.contains("keystroke-injection"));
+        let caution = with_seen(
+            &clean,
+            &Seen {
+                keys: 3,
+                ..Default::default()
+            },
+        );
+        assert_eq!(caution.level, Level::Caution);
+        let danger = Risk {
+            level: Level::Danger,
+            ..clean.clone()
+        };
+        assert_eq!(
+            with_seen(&danger, &Seen::default()).level,
+            Level::Danger,
+            "never lowered"
+        );
+    }
 
     fn config(ifaces: &[(u8, u8, u8)]) -> Config {
         let total = 9 + 9 * ifaces.len();

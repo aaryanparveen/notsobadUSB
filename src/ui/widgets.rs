@@ -58,6 +58,30 @@ pub fn clip(
     job_at(ctx, p, pos, job(s, font, color, 0.0, None), max_w)
 }
 
+/// [`clip`], and a click copies the text (the cursor says so on hover).
+#[allow(clippy::too_many_arguments)]
+pub fn copyable(
+    ctx: &Context,
+    ui: &egui::Ui,
+    p: &Painter,
+    pos: Pos2,
+    s: &str,
+    font: egui::FontId,
+    color: Color32,
+    max_w: f32,
+    id: impl std::hash::Hash,
+) -> Rect {
+    let r = clip(ctx, p, pos, s, font, color, max_w);
+    let resp = ui.interact(r, ui.id().with(id), Sense::click());
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(CursorIcon::Copy);
+    }
+    if resp.clicked() {
+        copy(ctx, s.to_string());
+    }
+    r
+}
+
 pub fn text_w(ctx: &Context, s: &str, font: egui::FontId) -> f32 {
     ctx.fonts(|f| f.layout_no_wrap(s.to_string(), font, T1).size().x)
 }

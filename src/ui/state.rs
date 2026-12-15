@@ -42,6 +42,10 @@ pub struct DeviceEntry {
     pub identity_changed: Option<&'static str>,
     /// A live capture of this device (WinUSB in place of its real driver).
     pub capture: Option<CaptureView>,
+    /// The verdict from its descriptors alone, and what the capture saw that is laid over it
+    /// (in `report.risk`) right now.
+    pub base_risk: Option<crate::device::risk::Risk>,
+    pub seen_applied: Option<crate::device::risk::Seen>,
 }
 
 /// One USB transfer between our capture driver (WinUSB) and a quarantined device.
@@ -289,6 +293,14 @@ pub struct CaptureView {
     pub preview: Option<Preview>,
     /// Every detection in `av`, to tell a repeat (a file scanned again) at once.
     pub av_seen: std::collections::HashSet<(u16, usize, String, String)>,
+    /// Characters it typed as Alt+numpad codes, and the launch shortcuts it pressed.
+    pub alt_codes: u32,
+    pub launchers: BTreeSet<String>,
+    /// Files flagged like a USB worm's, or flagged at all (kept as FILE lines arrive).
+    pub worm_files: bool,
+    pub odd_files: bool,
+    pub shortcut_files: bool,
+    pub hidden_dirs: bool,
     /// Units whose whole-stick Defender scan was asked for and has not answered yet.
     pub av_units_pending: std::collections::BTreeSet<u16>,
     /// Files sent to Defender by hand, not answered yet.
@@ -479,6 +491,30 @@ impl CaptureView {
         self.incomplete_units.remove(&unit);
     }
 
+    /// What it was seen doing, for the verdict.
+    pub fn seen(&self) -> crate::device::risk::Seen {
+        let has = |f: &str| self.net_flags.contains(f);
+        let shortcut_over_hidden = self.shortcut_files && self.hidden_dirs;
+        crate::device::risk::Seen {
+            keys: self.keys,
+            alt_codes: self.alt_codes,
+            launchers: self.launchers.iter().cloned().collect(),
+            keys_incomplete: self.keys_incomplete.is_some(),
+            // However they were counted: kept, dropped past the cap, or only in a summary.
+            defender_hits: (self.av.len() + self.av_dropped as usize)
+                .max(self.av_hits.values().map(|n| *n as usize).sum())
+                .max(self.av_done.values().map(|d| d.hits as usize).sum()),
+            worm_files: self.worm_files || (self.odd_files && shortcut_over_hidden),
+            odd_files: self.odd_files || self.gaps.iter().any(|g| g.nonzero),
+            listing_incomplete: self.listing_incomplete(),
+            net_hijack: has("route-hijack") || has("wpad") || has("rogue-ra"),
+            net_services: has("dhcp-offer")
+                || has("default-route")
+                || has("dns-server")
+                || has("routes"),
+        }
+    }
+
     /// An empty view for a capture that was asked to have Defender scan what it reads.
     pub fn with_defender_scan() -> CaptureView {
         CaptureView {
@@ -580,6 +616,22 @@ impl CaptureView {
         match kind {
             "KEY" => {
                 self.keys += 1;
+                // Alt+numpad digits spell characters by code; these shortcuts launch things.
+                if text.starts_with("ALT+KP_") {
+                    self.alt_codes += 1;
+                }
+                const LAUNCH: [&str; 7] = [
+                    "WIN+R",
+                    "WIN+X",
+                    "CTRL+ESC",
+                    "CTRL+SHIFT+ENTER",
+                    "CTRL+SHIFT+ESC",
+                    "WIN+S",
+                    "CTRL+ALT+T",
+                ];
+                if LAUNCH.contains(&text) && self.launchers.len() < 16 {
+                    self.launchers.insert(text.to_string());
+                }
                 if self.typed.len() < MAX_TYPED_BYTES {
                     let mut ch = text.chars();
                     match (ch.next(), ch.next()) {
@@ -851,6 +903,22 @@ impl CaptureView {
                         && self.files_bytes + f.path.len() <= MAX_FILE_BYTES =>
                 {
                     self.files_bytes += f.path.len();
+                    let flag = |x: &str| f.flags.iter().any(|g| g == x);
+                    if (flag("ads") && (flag("executable") || flag("script")))
+                        || flag("hidden-in-metafile")
+                        || flag("double-extension")
+                        || flag("rtl-override")
+                    {
+                        self.worm_files = true;
+                    }
+                    if f.flags.iter().any(|g| {
+                        !["zone-id", "deleted", "hidden-partition", "alt-name"]
+                            .contains(&g.as_str())
+                    }) {
+                        self.odd_files = true;
+                    }
+                    self.shortcut_files |= flag("shortcut");
+                    self.hidden_dirs |= flag("hidden-dir");
                     std::sync::Arc::make_mut(&mut self.files).push(f)
                 }
                 Some(_) => self.files_dropped += 1,
@@ -1064,7 +1132,28 @@ impl DeviceEntry {
             gone_at: None,
             switched_off: false,
             capture: None,
+            base_risk: None,
+            seen_applied: None,
         }
+    }
+
+    /// Lays what the capture saw over the descriptors' verdict, when that changed: the badge,
+    /// the Overview, the Dump, the list and an export all read `report.risk`.
+    pub fn refresh_verdict(&mut self) {
+        let Some(rep) = self.report.as_mut() else {
+            return;
+        };
+        let base = self.base_risk.get_or_insert_with(|| rep.risk.clone());
+        let seen = self.capture.as_ref().map(CaptureView::seen);
+        if seen == self.seen_applied {
+            return;
+        }
+        let risk = match &seen {
+            Some(s) => crate::device::risk::with_seen(base, s),
+            None => base.clone(),
+        };
+        Arc::make_mut(rep).risk = risk;
+        self.seen_applied = seen;
     }
     pub fn title(&self) -> String {
         self.report
@@ -1385,8 +1474,13 @@ impl Model {
         while let Ok((id, r)) = self.res_rx.try_recv() {
             if let Some(d) = self.device_mut(&id) {
                 d.inspecting = false;
+                d.base_risk = Some(r.risk.clone());
+                d.seen_applied = None;
                 d.report = Some(r);
             }
+        }
+        for d in self.devices.iter_mut() {
+            d.refresh_verdict();
         }
         if self.frozen {
             return;

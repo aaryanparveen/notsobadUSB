@@ -888,9 +888,9 @@ pub fn show(app: &mut App, ctx: &Context, ui: &mut Ui, r: Rect) {
                 }
             }
         }
-        // What it typed: the last lines, monospace, special keys in brackets.
+        // What it typed (or listed, sent, printed): all of it, monospace, special keys in
+        // brackets, in a scroll area that follows the end while new lines come in.
         let tb_h = bar_h - head_h - 12.0;
-        let keep = ((tb_h - 16.0) / 18.0).floor().max(1.0) as usize;
         let shown: String = if storage {
             storage_summary(&c)
         } else if !c.net.is_empty() && c.keys == 0 {
@@ -899,25 +899,19 @@ pub fn show(app: &mut App, ctx: &Context, ui: &mut Ui, r: Rect) {
             if !flags.is_empty() {
                 t.push_str(&format!("signals: {}\n", flags.join(", ")));
             }
-            let tail = c.net.len().saturating_sub(keep.saturating_sub(1).max(1));
-            t.push_str(&c.net[tail..].join("\n"));
+            t.push_str(&c.net.join("\n"));
             t
         } else if !c.serial.is_empty() && c.keys == 0 {
-            let lines: Vec<&str> = c.serial.lines().collect();
-            lines[lines.len().saturating_sub(keep)..].join("\n")
+            c.serial.clone()
         } else {
-            let lines: Vec<&str> = c.typed.lines().collect();
-            let warn = c.keys_incomplete.is_some() as usize;
-            let tail = lines.len().saturating_sub(keep.saturating_sub(warn).max(1));
-            let t = lines[tail..].join("\n");
-            let body = if t.is_empty() {
+            let body = if c.typed.is_empty() {
                 if c.live {
                     "nothing typed yet".to_string()
                 } else {
                     "nothing typed".to_string()
                 }
             } else {
-                t
+                c.typed.clone()
             };
             match &c.keys_incomplete {
                 // Never "nothing typed" without saying keys may be missing.
@@ -931,24 +925,43 @@ pub fn show(app: &mut App, ctx: &Context, ui: &mut Ui, r: Rect) {
         );
         if !collapsed && tb_h > 20.0 {
             p.rect_filled(tb, 0.0, GROUND);
-            let mut j = job(
-                &shown,
-                monof(13.0),
-                if c.typed.is_empty() && !storage {
-                    T3
-                } else {
-                    T1
-                },
-                0.0,
-                Some(18.0),
+            let color = if c.typed.is_empty() && !storage && c.net.is_empty() && c.serial.is_empty()
+            {
+                T3
+            } else {
+                T1
+            };
+            let lines: Vec<&str> = shown.lines().collect();
+            let mut inner = ui.new_child(
+                egui::UiBuilder::new()
+                    .max_rect(tb.shrink2(vec2(10.0, 6.0)))
+                    .layout(egui::Layout::top_down(egui::Align::Min)),
             );
-            j.wrap.max_width = tb.width() - 20.0;
-            let g = ctx.fonts(|f| f.layout_job(j));
-            p.with_clip_rect(tb).galley(tb.min + vec2(10.0, 8.0), g, T1);
-            if !c.typed.is_empty() {
+            egui::ScrollArea::both()
+                .id_salt(("cap-log", app.model.selected.clone().unwrap_or_default()))
+                .auto_shrink([false, false])
+                .stick_to_bottom(true)
+                .show_rows(&mut inner, 18.0, lines.len(), |ui, range| {
+                    ui.spacing_mut().item_spacing.y = 0.0;
+                    for l in &lines[range] {
+                        ui.allocate_ui_with_layout(
+                            vec2(ui.available_width(), 18.0),
+                            egui::Layout::left_to_right(egui::Align::Center),
+                            |ui| {
+                                ui.add(
+                                    egui::Label::new(
+                                        egui::RichText::new(*l).font(monof(13.0)).color(color),
+                                    )
+                                    .extend(),
+                                );
+                            },
+                        );
+                    }
+                });
+            if !shown.is_empty() {
                 let cr =
                     Rect::from_min_size(pos2(tb.max.x - 30.0, tb.min.y + 6.0), vec2(24.0, 24.0));
-                let resp = widgets::hit(ui, cr, "cap-copy").on_hover_text("Copy what it typed");
+                let resp = widgets::hit(ui, cr, "cap-copy").on_hover_text("Copy all of it");
                 app.gfx.icon(
                     ctx,
                     &p,
@@ -959,7 +972,7 @@ pub fn show(app: &mut App, ctx: &Context, ui: &mut Ui, r: Rect) {
                     2,
                 );
                 if resp.clicked() {
-                    widgets::copy(ctx, c.typed.clone());
+                    widgets::copy(ctx, shown.clone());
                 }
             }
         }
@@ -1509,7 +1522,7 @@ fn overview(cx: &mut Cx, ui: &Ui, p: &Painter, a: Rect, r: &DeviceReport) -> f32
     // CONFIGURATION tree
     if let Some(u) = &r.usb {
         sec(cx, p, &mut rc, "CONFIGURATION", None);
-        tree(cx, p, &mut rc, u, false);
+        tree(cx, ui, p, &mut rc, u, false);
         rc.y += 20.0;
     }
 
@@ -1656,7 +1669,7 @@ fn overview(cx: &mut Cx, ui: &Ui, p: &Painter, a: Rect, r: &DeviceReport) -> f32
 
 // ------------------------------------------------------------------ descriptor tree
 
-fn tree(cx: &mut Cx, p: &Painter, c: &mut Col, u: &UsbInfo, detailed: bool) {
+fn tree(cx: &mut Cx, ui: &Ui, p: &Painter, c: &mut Col, u: &UsbInfo, detailed: bool) {
     let d = &u.device;
     let row = |cx: &mut Cx,
                p: &Painter,
@@ -1712,6 +1725,24 @@ fn tree(cx: &mut Cx, p: &Painter, c: &mut Col, u: &UsbInfo, detailed: bool) {
             j,
             c.x + c.w - t.max.x - 8.0,
         );
+        // Click to copy the line.
+        let rr = Rect::from_min_max(pos2(x, c.y), pos2(c.x + c.w, c.y + 22.0));
+        let resp = ui.interact(
+            rr,
+            ui.id().with(("tree", tg, text, c.y as i32)),
+            Sense::click(),
+        );
+        if resp.hovered() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::Copy);
+        }
+        if resp.clicked() {
+            let line = if dim.is_empty() {
+                format!("{tg} {text}")
+            } else {
+                format!("{tg} {text} {dim}")
+            };
+            widgets::copy(cx.ctx, line);
+        }
         c.y += 22.0;
     };
     row(
@@ -1900,7 +1931,7 @@ fn descriptors(cx: &mut Cx, ui: &Ui, p: &Painter, a: Rect, r: &DeviceReport) -> 
         return l.y - a.min.y;
     };
     sec(cx, p, &mut l, "CONFIGURATION", None);
-    tree(cx, p, &mut l, u, true);
+    tree(cx, ui, p, &mut l, u, true);
     l.y += 20.0;
     if !u.strings.is_empty() {
         sec(
@@ -2133,14 +2164,16 @@ fn interfaces(cx: &mut Cx, ui: &Ui, p: &Painter, a: Rect, r: &DeviceReport) -> f
             if risky { AMBER } else { T3 },
             2,
         );
-        widgets::clip(
+        widgets::copyable(
             cx.ctx,
+            ui,
             p,
             pos2(x + 20.0, c.y + 2.0),
             &n.description,
             ui_strong(13.0),
             T1,
             c.w - (x - c.x) - 20.0,
+            ("node-desc", &n.instance),
         );
         c.y += 20.0;
         let mut sub = vec![
@@ -2159,14 +2192,16 @@ fn interfaces(cx: &mut Cx, ui: &Ui, p: &Painter, a: Rect, r: &DeviceReport) -> f
                     .join(" + "),
             );
         }
-        widgets::clip(
+        widgets::copyable(
             cx.ctx,
+            ui,
             p,
             pos2(x + 20.0, c.y),
             &sub.join(" · "),
             monof(11.0),
             T2,
             c.w - (x - c.x) - 20.0,
+            ("node-sub", &n.instance),
         );
         c.y += 16.0;
         let resp = ui.interact(
@@ -2188,14 +2223,16 @@ fn interfaces(cx: &mut Cx, ui: &Ui, p: &Painter, a: Rect, r: &DeviceReport) -> f
         }
         c.y += 16.0;
         for (cl, path) in &n.interface_paths {
-            widgets::clip(
+            widgets::copyable(
                 cx.ctx,
+                ui,
                 p,
                 pos2(x + 20.0, c.y),
                 &format!("{:<8} {path}", cl.label()),
                 monof(11.0),
                 T3,
                 c.w - (x - c.x) - 20.0,
+                ("node-path", &n.instance, path),
             );
             c.y += 16.0;
         }
@@ -3557,9 +3594,24 @@ fn dump(
             .map(|(_, rows)| rows.iter().filter(|(k, v)| hit(k) || hit(v)).count())
             .sum()
     };
+    // Copy all: every section, as name: value lines.
+    let cw = widgets::button_w(cx.ctx, "Copy all", false, true);
+    let cr = Rect::from_min_size(pos2(boxr.max.x + 10.0, boxr.min.y), vec2(cw, 28.0));
+    if widgets::button(cx, ui, p, cr, "Copy all", None, Btn::Ghost, "dump-copy-all").clicked() {
+        let mut t = String::new();
+        for (title, rows) in &sections {
+            t.push_str(title);
+            t.push('\n');
+            for (k, v) in rows {
+                t.push_str(&format!("  {k}: {v}\n"));
+            }
+            t.push('\n');
+        }
+        widgets::copy(cx.ctx, t);
+    }
     if !q.is_empty() {
         p.text(
-            pos2(boxr.max.x + 12.0, boxr.center().y),
+            pos2(cr.max.x + 12.0, boxr.center().y),
             Align2::LEFT_CENTER,
             format!("{matches} match{}", if matches == 1 { "" } else { "es" }),
             monof(11.0),
@@ -3582,7 +3634,20 @@ fn dump(
             .map(|(k, _)| widgets::text_w(cx.ctx, k, uif(12.0)))
             .fold(0.0f32, f32::max);
         let label_w = (longest + 16.0).clamp(132.0, (c.w * 0.4).max(132.0));
-        for (k, v) in shown {
+        for (n, (k, v)) in shown.into_iter().enumerate() {
+            // A finding (a +weight row of the verdict) is red, and opens to say what it means.
+            let finding = title == "VERDICT" && k.starts_with('+') && k != "+0";
+            let more = if finding {
+                crate::device::risk::more_about(v)
+            } else {
+                None
+            };
+            let open_id = ui.id().with(("dump-open", title, n));
+            let open = more.is_some()
+                && ui
+                    .ctx()
+                    .data(|d| d.get_temp::<bool>(open_id))
+                    .unwrap_or(false);
             let (resp, h) = widgets::kv(
                 cx,
                 ui,
@@ -3592,9 +3657,25 @@ fn dump(
                 label_w,
                 k,
                 v,
-                T1,
-                ("dump", title, k),
+                if finding { VERM } else { T1 },
+                ("dump", title, n),
             );
+            if more.is_some() {
+                let ar = Rect::from_min_size(pos2(c.x - 20.0, c.y), vec2(18.0, h));
+                let ares = ui
+                    .interact(ar, ui.id().with(("dump-arrow", title, n)), Sense::click())
+                    .on_hover_text(if open { "Fold" } else { "What this means" });
+                p.text(
+                    pos2(ar.center().x, c.y + 12.0),
+                    Align2::CENTER_CENTER,
+                    if open { "▾" } else { "▸" },
+                    monof(12.0),
+                    if ares.hovered() { T1 } else { VERM },
+                );
+                if ares.clicked() {
+                    ui.ctx().data_mut(|d| d.insert_temp(open_id, !open));
+                }
+            }
             if !q.is_empty() && (hit(k) || hit(v)) {
                 p.rect_filled(
                     Rect::from_min_size(pos2(c.x - 10.0, c.y), vec2(3.0, h)),
@@ -3606,6 +3687,14 @@ fn dump(
                 widgets::copy(cx.ctx, v.clone());
             }
             c.y += h;
+            if let (true, Some(m)) = (open, more) {
+                let mut j = job(m, uif(12.5), T2, 0.0, Some(18.0));
+                j.wrap.max_width = c.w - label_w - 18.0;
+                let g = cx.ctx.fonts(|f| f.layout_job(j));
+                let gh = g.size().y;
+                p.galley(pos2(c.x + label_w, c.y + 4.0), g, T2);
+                c.y += gh + 12.0;
+            }
         }
         c.y += 20.0;
     }

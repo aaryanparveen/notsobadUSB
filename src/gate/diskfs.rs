@@ -7836,7 +7836,10 @@ mod tests {
         );
         assert_eq!(got["\\Secret Payload.exe"].data.len(), 321);
         assert_eq!(got["\\Secret Payload.exe"].lasts, 1);
-        for (img, path) in [(exfat_image(), "\\dir\\gone.exe"), (ntfs_image(), "\\deleted.exe")] {
+        for (img, path) in [
+            (exfat_image(), "\\dir\\gone.exe"),
+            (ntfs_image(), "\\deleted.exe"),
+        ] {
             let (_, got) = extract_with(
                 &mut Mem::new(img, 512),
                 Limits::default(),
