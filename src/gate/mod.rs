@@ -28,6 +28,7 @@ pub mod reg;
 pub mod sandbox;
 pub mod selftest;
 pub mod service;
+pub mod twice;
 
 pub const RESTRICTIONS: &str = r"SOFTWARE\Policies\Microsoft\Windows\DeviceInstall\Restrictions";
 pub const APP_KEY: &str = r"SOFTWARE\notsobadUSB";

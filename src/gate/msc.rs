@@ -149,6 +149,9 @@ fn cbw_out(tag: u32, lun: u8, cmd: WriteCmd, block_size: u32) -> Option<[u8; 31]
 
 /// Pipe timeout for reads: media can take a moment to spin up or answer.
 const READ_TIMEOUT_MS: u32 = 5_000;
+/// Pipe timeout while a listed unit is read twice (`read_twice`): it has just answered the
+/// same reads, and the probe has a time limit of its own.
+const PROBE_TIMEOUT_MS: u32 = 1_500;
 /// Pipe timeout while a [`Writer`] exists: flash programming and cache flushes can take long.
 const WRITE_TIMEOUT_MS: u32 = 30_000;
 /// Most bytes per bulk OUT transfer in a data-out phase.
@@ -1825,7 +1828,8 @@ fn read_unit(
     defender: bool,
     offer_format: bool,
 ) -> bool {
-    use super::diskfs::{Found, Limits};
+    use super::diskfs::{Entry, Found, Limits, Located};
+    use super::twice;
     let skip_av = |unit: u16, why: &str| {
         if defender {
             out.fields("AVSKIP", &[unit.to_string(), why.to_string()]);
@@ -1911,8 +1915,30 @@ fn read_unit(
     // parser's note text.
     let mut entries = 0usize;
     let mut cut_short: Option<String> = None;
+    // For the read-it-twice probe: the volumes found, and the files named like programs.
+    let mut vols: Vec<twice::Vol> = Vec::new();
+    let mut files: Vec<twice::File> = Vec::new();
+    let located_files = std::cell::Cell::new(0usize);
+    let mut pick = |e: &Entry| located_files.get() < twice::MAX_FILES && twice::wants(&e.path);
+    let mut located = |e: &Entry, at: Located| {
+        if files.len() < twice::MAX_FILES {
+            files.push(twice::File {
+                volume: e.volume,
+                path: e.path.clone(),
+                at,
+            });
+            located_files.set(files.len());
+        }
+    };
     let mut emit = |f: Found| match f {
         Found::Volume(v) => {
+            if vols.len() < 1024 {
+                vols.push(twice::Vol {
+                    index: v.index,
+                    start_lba: v.start_lba,
+                    sectors: v.sectors,
+                });
+            }
             out.fields(
                 "VOL",
                 &[
@@ -1984,11 +2010,15 @@ fn read_unit(
         }
         Found::Note(n) => out.fields("NOTE", &[format!("{name}: {n}")]),
     };
+    // Every block range the listing reads is recorded (as a hash) for the probe below.
+    let mut rec = twice::Recorder::new(&mut d);
     // Hostile data parsed in an elevated process: safe Rust, and a panic only ends this scan.
     let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        super::diskfs::scan(&mut d, &limits, &mut emit)
+        super::diskfs::scan_locating(&mut rec, &limits, &mut pick, &mut located, &mut emit)
     }));
+    let recording = rec.finish();
     drop(emit);
+    drop(located);
     let mut why = cut_short;
     if r.is_err() {
         out.fields(
@@ -2016,6 +2046,7 @@ fn read_unit(
         "STATUS",
         &format!("{name}: listing done, {} KiB read", d.read_bytes / 1024),
     );
+    read_twice(&mut d, &name, &recording, &vols, &files, out, stop);
     if offer_format {
         offer(&d.unit, unit, out);
     }
@@ -2027,6 +2058,48 @@ fn read_unit(
         }
     }
     true
+}
+
+/// Read it twice: after a unit was listed, reads a sample of what the listing read again (and
+/// the first cluster of files named like programs), in reverse order, right away and after a
+/// pause, and says whether the stick served the same bytes. Same READ commands as the
+/// listing. Lines: PROBE twice changed|same|error <text> (see `twice::lines`).
+fn read_twice(
+    d: &mut Disk,
+    name: &str,
+    recording: &super::twice::Recording,
+    vols: &[super::twice::Vol],
+    files: &[super::twice::File],
+    out: &Out,
+    stop: &AtomicBool,
+) {
+    use super::twice;
+    let lines = if stop.load(Ordering::Acquire) {
+        vec![("error", format!("{name}: stopped before the second read"))]
+    } else {
+        let (bs, blocks) = (d.unit.block_size, d.unit.blocks);
+        d.set_timeouts(PROBE_TIMEOUT_MS);
+        // No hostile data is parsed here, but a panic must still end only this probe.
+        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let mut targets = twice::plan(recording, bs, blocks, vols, files);
+            twice::probe(
+                &mut *d,
+                recording,
+                &mut targets,
+                stop,
+                twice::PAUSE,
+                twice::TIME_LIMIT,
+            )
+        }));
+        d.set_timeouts(READ_TIMEOUT_MS);
+        match r {
+            Ok(rep) => twice::lines(name, &rep),
+            Err(_) => vec![("error", format!("{name}: the probe stopped unexpectedly"))],
+        }
+    };
+    for (status, text) in lines {
+        out.fields("PROBE", &["twice".into(), status.into(), text]);
+    }
 }
 
 #[cfg(test)]
