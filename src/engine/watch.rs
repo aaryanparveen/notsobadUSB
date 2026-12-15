@@ -176,9 +176,7 @@ fn on_interface(arrival: bool, class_guid: GUID, path: String) {
     if arrival {
         if let Some(r) = root_up.as_deref() {
             if upper != r && shared.trust_pending_for(r) {
-                if let Some(save) = shared.trust_functions(r, std::slice::from_ref(&upper)) {
-                    let _ = ctx.tx.send(Event::KeyboardsTrusted(save));
-                }
+                shared.trust_function_for_session(&upper);
             }
         }
     }
@@ -215,6 +213,9 @@ fn on_interface(arrival: bool, class_guid: GUID, path: String) {
         if root_up.as_deref() == Some(upper.as_str()) && !shared.is_switched_off(&upper) {
             if let Ok(mut a) = shared.allowed_roots.write() {
                 a.remove(&upper);
+            }
+            if let Ok(mut p) = shared.trust_pending.lock() {
+                p.remove(&upper);
             }
         }
     }

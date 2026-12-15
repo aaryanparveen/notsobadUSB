@@ -578,6 +578,18 @@ impl Shared {
         None
     }
 
+    /// Session trust for a function arriving while a trust given to a switched-off device is
+    /// completing (10 s after switching it on). Never saved: once it is on, Trust again saves
+    /// the functions it actually has.
+    pub fn trust_function_for_session(&self, function_upper: &str) {
+        if let Ok(mut t) = self.trusted.write() {
+            t.insert(function_upper.to_string());
+        }
+        if let Ok(mut st) = self.session_trusted.write() {
+            st.insert(function_upper.to_string());
+        }
+    }
+
     /// Whether functions arriving under `root_upper` right now complete a trust given while
     /// it was switched off (valid for 10 s after it is switched back on).
     pub fn trust_pending_for(&self, root_upper: &str) -> bool {
@@ -602,6 +614,9 @@ impl Shared {
         let present = |r: &String| crate::device::cfg::locate(r, false).is_some();
         if let Ok(mut a) = self.allowed_roots.write() {
             a.retain(present);
+        }
+        if let Ok(mut p) = self.trust_pending.lock() {
+            p.retain(|r, _| present(r));
         }
         let Ok(mut s) = self.switched_off.lock() else { return Vec::new() };
         let gone: Vec<String> = s.iter().filter(|r| !present(r)).cloned().collect();
@@ -859,7 +874,11 @@ impl Engine {
             if let Ok(mut p) = self.shared.trust_pending.lock() {
                 p.insert(up.clone(), tick_ms());
             }
-            self.allow_switched_off(&up);
+            if !self.allow_switched_off(&up) {
+                if let Ok(mut p) = self.shared.trust_pending.lock() {
+                    p.remove(&up);
+                }
+            }
         }
         self.shared.release_keyboards_under(&up);
     }
