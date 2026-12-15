@@ -24,9 +24,6 @@ pub fn read_u64(path: impl AsRef<Path>) -> Option<u64> {
     read(path)?.parse().ok()
 }
 
-pub fn read_hex(path: impl AsRef<Path>) -> Option<u32> {
-    u32::from_str_radix(&read(path)?, 16).ok()
-}
 
 /// The real device path behind a /sys/class or /sys/block entry.
 pub fn real(path: impl AsRef<Path>) -> Option<String> {
