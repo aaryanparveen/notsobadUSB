@@ -54,7 +54,8 @@ pub fn disk_fields(
 }
 
 /// Walks one unit and reports like msc::scan: VOL/FILE/NOTE as found, then INCOMPLETE if the
-/// listing was cut short (from facts counted here, not only the parser's notes), then STATUS.
+/// listing was cut short (the parser's first `Found::Incomplete` reason, else facts counted
+/// here), then STATUS.
 pub fn run_scan<D: Counted>(dev: &mut D, lun: u8, emit: &mut dyn FnMut(&str, Vec<String>)) {
     let mut entries = 0usize;
     let mut cut_short: Option<String> = None;
@@ -90,12 +91,16 @@ pub fn run_scan<D: Counted>(dev: &mut D, lun: u8, emit: &mut dyn FnMut(&str, Vec
                     ],
                 )
             }
-            Found::Note(n) => {
-                if n.starts_with("incomplete: ") && cut_short.is_none() {
-                    cut_short = Some(n.trim_start_matches("incomplete: ").to_string());
+            // The parser's structured signal: every early exit or skip, never capped.
+            Found::Incomplete(reason) => {
+                if cut_short.is_none() {
+                    cut_short = Some(reason);
                 }
-                emit("NOTE", vec![format!("unit {lun}: {n}")])
             }
+            Found::Note(n) => emit("NOTE", vec![format!("unit {lun}: {n}")]),
+            // Kinds diskfs may add later carry nothing the host's lines have a place for.
+            #[allow(unreachable_patterns)]
+            _ => {}
         };
         diskfs::scan(dev, &LIMITS, &mut on_found);
     }

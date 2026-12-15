@@ -176,11 +176,19 @@ fn attach_one(busid: &str) -> Result<(Attached, u32), String> {
     Err("every free vhci port refused the device".into())
 }
 
-/// STOP: detach everything and stop re-attaching.
+/// STOP: detach everything and stop re-attaching. Every vhci port in use is detached, not
+/// only the ones recorded here.
 pub fn detach_all() {
     WANT.store(false, Ordering::Release);
     let _g = BUSY.lock().unwrap_or_else(|p| p.into_inner());
-    let list = std::mem::take(&mut *attached());
+    let mut list = std::mem::take(&mut *attached());
+    if let Ok(ports) = vhci::read_ports() {
+        for p in ports.iter().filter(|p| p.sta != vhci::ST_FREE) {
+            if !list.iter().any(|a| a.port == p.port) {
+                list.push(Attached { busid: p.busid.clone(), vid_pid: "?".into(), port: p.port });
+            }
+        }
+    }
     for a in list {
         let r = std::fs::OpenOptions::new()
             .write(true)
@@ -191,4 +199,11 @@ pub fn detach_all() {
             Err(e) => out().error(&format!("usbip: detach port {} ({}): {e}", a.port, a.busid)),
         }
     }
+}
+
+/// The device did something the agent can't contain (an input device it could not grab):
+/// detach it now and don't attach it again until the host asks.
+pub fn detach_for_safety() {
+    detach_all();
+    out().emit("DETACHED", &[]);
 }

@@ -7,6 +7,7 @@ use std::os::fd::{FromRawFd, OwnedFd, RawFd};
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 
+const SYS_POLL: usize = 7;
 const SYS_RT_SIGACTION: usize = 13;
 const SYS_IOCTL: usize = 16;
 const SYS_SOCKET: usize = 41;
@@ -16,6 +17,8 @@ const SYS_SETSOCKOPT: usize = 54;
 const SYS_FCNTL: usize = 72;
 const SYS_MKNOD: usize = 133;
 const SYS_MOUNT: usize = 165;
+const SYS_INOTIFY_ADD_WATCH: usize = 254;
+const SYS_INOTIFY_INIT1: usize = 294;
 
 const EINTR: i32 = 4;
 
@@ -26,6 +29,8 @@ pub const O_NOCTTY: i32 = 0o400;
 pub const F_GETFL: usize = 3;
 pub const F_SETFL: usize = 4;
 pub const SOCK_CLOEXEC: usize = 0o2000000;
+pub const IN_CREATE: u32 = 0x100;
+pub const IN_ATTRIB: u32 = 0x4;
 
 #[inline]
 unsafe fn syscall6(n: usize, a: [usize; 6]) -> isize {
@@ -150,6 +155,29 @@ pub fn fcntl(fd: RawFd, cmd: usize, arg: usize) -> io::Result<usize> {
 pub fn set_blocking(fd: RawFd) -> io::Result<()> {
     let fl = fcntl(fd, F_GETFL, 0)?;
     fcntl(fd, F_SETFL, fl & !(O_NONBLOCK as usize)).map(|_| ())
+}
+
+pub fn inotify_init() -> io::Result<OwnedFd> {
+    // IN_CLOEXEC | IN_NONBLOCK
+    // SAFETY: integer arguments only.
+    let fd = unsafe { sys(SYS_INOTIFY_INIT1, [0o2000000 | 0o4000, 0, 0, 0, 0, 0]) }?;
+    // SAFETY: the kernel just gave us this descriptor.
+    Ok(unsafe { OwnedFd::from_raw_fd(fd as RawFd) })
+}
+
+pub fn inotify_add_watch(fd: RawFd, path: &Path, mask: u32) -> io::Result<()> {
+    let p = cpath(path)?;
+    // SAFETY: p is a NUL-terminated string that outlives the call.
+    unsafe { sys(SYS_INOTIFY_ADD_WATCH, [fd as usize, p.as_ptr() as usize, mask as usize, 0, 0, 0]) }.map(|_| ())
+}
+
+/// Waits up to `timeout_ms` for `fd` to become readable.
+pub fn poll_in(fd: RawFd, timeout_ms: i32) -> io::Result<bool> {
+    // struct pollfd { int fd; short events; short revents; }, POLLIN = 1
+    let mut pfd: [i32; 2] = [fd, 1];
+    // SAFETY: pfd is one valid struct pollfd for the call.
+    let n = unsafe { sys(SYS_POLL, [pfd.as_mut_ptr() as usize, 1, timeout_ms as usize, 0, 0, 0]) }?;
+    Ok(n > 0)
 }
 
 /// SIGHUP ignored: a hangup on whatever terminal started us must not end the capture.

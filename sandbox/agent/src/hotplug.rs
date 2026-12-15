@@ -21,7 +21,6 @@ static MOUSE: LazyLock<Mutex<Mouse>> = LazyLock::new(Default::default);
 
 #[derive(Default)]
 struct Seen {
-    input: HashMap<String, String>,
     disks: HashMap<String, String>,
     nets: HashMap<String, String>,
     ttys: HashMap<String, String>,
@@ -45,27 +44,20 @@ fn scan(dir: &str, want: impl Fn(&str) -> bool, seen: &mut HashMap<String, Strin
 }
 
 pub fn start() {
+    std::thread::spawn(input_watcher);
     std::thread::spawn(|| {
         let mut s = Seen::default();
-        let mut tick = 0u64;
         loop {
-            // Input often: keys typed before the grab reach the VM console, not us.
-            scan("/sys/class/input", |n| n.starts_with("event"), &mut s.input, |n| {
-                std::thread::spawn(move || input_reader(n));
+            scan("/sys/block", |n| n.starts_with("sd") || n.starts_with("sr"), &mut s.disks, |n| {
+                std::thread::spawn(move || storage::handle_disk(n));
             });
-            if tick % 5 == 0 {
-                scan("/sys/block", |n| n.starts_with("sd") || n.starts_with("sr"), &mut s.disks, |n| {
-                    std::thread::spawn(move || storage::handle_disk(n));
-                });
-                scan("/sys/class/net", |n| n != "lo", &mut s.nets, |n| {
-                    std::thread::spawn(move || net_capture(n));
-                });
-                scan("/sys/class/tty", |n| n.starts_with("ttyACM") || n.starts_with("ttyUSB"), &mut s.ttys, |n| {
-                    std::thread::spawn(move || serial_reader(n));
-                });
-            }
-            tick += 1;
-            std::thread::sleep(Duration::from_millis(50));
+            scan("/sys/class/net", |n| n != "lo", &mut s.nets, |n| {
+                std::thread::spawn(move || net_capture(n));
+            });
+            scan("/sys/class/tty", |n| n.starts_with("ttyACM") || n.starts_with("ttyUSB"), &mut s.ttys, |n| {
+                std::thread::spawn(move || serial_reader(n));
+            });
+            std::thread::sleep(Duration::from_millis(250));
         }
     });
     std::thread::spawn(|| loop {
@@ -79,28 +71,72 @@ pub fn start() {
 
 // ------------------------------------------------------------------ input
 
-fn input_reader(name: String) {
-    let sys_dir = Path::new("/sys/class/input").join(&name);
-    let node = Path::new("/dev/input").join(&name);
-    if let Err(e) = sys::ensure_node(&node, &sys_dir.join("dev"), false) {
-        out().error(&format!("input: no node for {name}: {e}"));
+/// Input devices are grabbed as early as possible: keys typed before the grab reach the VM
+/// console instead of the agent. inotify on /dev and /dev/input (devtmpfs makes the node as the
+/// device is added) wakes the scan at once; it also runs every 50 ms regardless.
+fn input_watcher() {
+    let mut ino: Option<File> = sys::inotify_init().ok().map(File::from);
+    let (mut dev_watched, mut input_watched) = (false, false);
+    let mut seen = HashMap::new();
+    let mut buf = [0u8; 4096];
+    loop {
+        if let Some(fd) = &ino {
+            let mask = sys::IN_CREATE | sys::IN_ATTRIB;
+            if !dev_watched {
+                dev_watched = sys::inotify_add_watch(fd.as_raw_fd(), Path::new("/dev"), mask).is_ok();
+            }
+            if !input_watched {
+                input_watched = sys::inotify_add_watch(fd.as_raw_fd(), Path::new("/dev/input"), mask).is_ok();
+            }
+        }
+        scan("/sys/class/input", |n| n.starts_with("event"), &mut seen, |n| match grab(&n) {
+            Ok((f, label)) => {
+                std::thread::spawn(move || input_reader(n, f, label));
+            }
+            Err(why) => grab_failed(&n, &why),
+        });
+        match ino.as_mut() {
+            Some(f) if dev_watched || input_watched => {
+                if sys::poll_in(f.as_raw_fd(), 50).unwrap_or(false) {
+                    // Drain (non-blocking): the events only say "look again".
+                    while f.read(&mut buf).is_ok_and(|n| n > 0) {}
+                }
+            }
+            _ => std::thread::sleep(Duration::from_millis(50)),
+        }
+    }
+}
+
+/// Opens an input node below vhci_hcd and takes it exclusively (EVIOCGRAB).
+fn grab(name: &str) -> Result<(File, String), String> {
+    let sys_dir = Path::new("/sys/class/input").join(name);
+    let node = Path::new("/dev/input").join(name);
+    sys::ensure_node(&node, &sys_dir.join("dev"), false).map_err(|e| format!("no device node: {e}"))?;
+    // Read-write for NUDGE's LED writes; read-only still allows the grab.
+    let f = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(&node)
+        .or_else(|_| File::open(&node))
+        .map_err(|e| format!("cannot open {}: {e}", node.display()))?;
+    sys::ioctl_int(f.as_raw_fd(), input::EVIOCGRAB, 1).map_err(|e| format!("EVIOCGRAB: {e}"))?;
+    let label = sysfs::read(sys_dir.join("device/name")).map(|s| tidy(&s, 80)).unwrap_or_default();
+    Ok((f, label))
+}
+
+/// An input device we can't hold exclusively could type into the VM: detach the device.
+fn grab_failed(name: &str, why: &str) {
+    if !Path::new("/sys/class/input").join(name).exists() {
+        out().status(&format!("input: {name} went away before it could be grabbed ({why})"));
         return;
     }
-    let f = match OpenOptions::new().read(true).write(true).open(&node) {
-        Ok(f) => f,
-        Err(_) => match File::open(&node) {
-            Ok(f) => f,
-            Err(e) => {
-                out().error(&format!("input: cannot open {}: {e}", node.display()));
-                return;
-            }
-        },
-    };
-    let label = sysfs::read(sys_dir.join("device/name")).map(|s| tidy(&s, 80)).unwrap_or_default();
-    match sys::ioctl_int(f.as_raw_fd(), input::EVIOCGRAB, 1) {
-        Ok(_) => out().status(&format!("input: {name} \"{label}\" grabbed, its keys reach only the agent")),
-        Err(e) => out().status(&format!("input: {name} \"{label}\" could not be grabbed ({e}); keys also reach the VM console")),
-    }
+    out().status(&format!("input: {name}: {why}"));
+    out().error(&format!("input {name} could not be grabbed; detaching"));
+    crate::attach::detach_for_safety();
+}
+
+fn input_reader(name: String, f: File, label: String) {
+    out().status(&format!("input: {name} \"{label}\" grabbed, its keys reach only the agent"));
     if let Ok(c) = f.try_clone() {
         GRABBED.lock().unwrap_or_else(|p| p.into_inner()).push((name.clone(), c));
     }
