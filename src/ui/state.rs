@@ -861,6 +861,8 @@ impl CaptureView {
                 .probes
                 .iter()
                 .filter(|(t, r, _)| t == "strings" && r == "hidden")
+                // Microsoft's OS string (index 0xEE, "MSFT100…") is no secret: it has its own line.
+                .filter(|(.., d)| !(d.starts_with("index 0xEE") && d.contains("\"MSFT1")))
                 .map(|(.., d)| d.clone())
                 .collect(),
             langs: self.probe("langs", "differ"),
@@ -2532,6 +2534,15 @@ mod probe_tests {
         assert!(s.read_twice.is_some());
         assert!(s.desc_changed.is_some() && s.led_reacted.is_some() && s.open_ports.is_some());
         assert_eq!(s.hidden_strings.len(), 64);
+        let mut m = CaptureView::default();
+        m.apply_line(
+            "PROBE",
+            "strings\thidden\tindex 0xEE (LANGID 0409): \"MSFT100\u{1}\"",
+        );
+        assert!(
+            m.seen().hidden_strings.is_empty(),
+            "Microsoft's OS string is not hidden"
+        );
         assert!(
             s.machine_rhythm.is_some()
                 && s.shift_together == Some(100)
