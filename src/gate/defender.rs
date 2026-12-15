@@ -206,6 +206,8 @@ pub fn scan_unit(d: &mut dyn Blocks, lun: u8, out: &Out, stop: &AtomicBool) {
     let mut summary = String::new();
     // Only a scan that really ran (exit 0: nothing found, 2: threats found) clears a file.
     let mut scan_ran = false;
+    // A detection we can't tie to a copied file means we don't know what is clean.
+    let mut unmatched = false;
     if !written.is_empty() {
         out.line(
             "STATUS",
@@ -226,12 +228,28 @@ pub fn scan_unit(d: &mut dyn Blocks, lun: u8, out: &Out, stop: &AtomicBool) {
                 scan_ran = matches!(o.status.code(), Some(0) | Some(2));
                 let text = String::from_utf8_lossy(&o.stdout);
                 for h in parse_report(&text) {
-                    let (orig, vol) = written
+                    // Inside an archive Defender reports "copy->member": the copy is what matched.
+                    let reported = h.file.to_string_lossy().to_string();
+                    let (base, member) = match reported.split_once("->") {
+                        Some((b, m)) => (b.to_string(), Some(m.to_string())),
+                        None => (reported.clone(), None),
+                    };
+                    match written
                         .iter()
-                        .find(|(p, ..)| p.eq_ignore_ascii_case_path(&h.file))
-                        .map(|(_, o, v, _)| (o.clone(), *v))
-                        .unwrap_or_else(|| (h.file.to_string_lossy().to_string(), usize::MAX));
-                    hits.push((vol, orig, h.threat));
+                        .find(|(p, ..)| p.eq_ignore_ascii_case_path(Path::new(&base)))
+                    {
+                        Some((_, o, v, _)) => {
+                            let threat = match &member {
+                                Some(m) => format!("{} (inside: {m})", h.threat),
+                                None => h.threat,
+                            };
+                            hits.push((*v, o.clone(), threat));
+                        }
+                        None => {
+                            unmatched = true;
+                            hits.push((usize::MAX, reported, h.threat));
+                        }
+                    }
                 }
                 summary = text
                     .lines()
@@ -254,7 +272,7 @@ pub fn scan_unit(d: &mut dyn Blocks, lun: u8, out: &Out, stop: &AtomicBool) {
         );
     }
     // Scanned whole and clean: the only files the app may call clean.
-    if scan_ran {
+    if scan_ran && !unmatched {
         for (_, orig, vol, whole) in &written {
             if *whole && !hits.iter().any(|(v, o, _)| v == vol && o == orig) {
                 out.fields("AVOK", &[lun.to_string(), vol.to_string(), orig.clone()]);
@@ -325,6 +343,12 @@ Resources               : 2 total\r\n\
             PathBuf::from(r"C:\ProgramData\notsobadUSB\scan-ab\f00002.txt")
         );
         assert!(parse_report("Scan finished.\r\nfound no threats").is_empty());
+        // A member of an archive.
+        let z = "Threat                  : Trojan:Win32/Test\r\n    file                : C:\\scan-ab\\f00003.zip->bad.exe\r\n";
+        assert_eq!(
+            parse_report(z)[0].file,
+            PathBuf::from(r"C:\scan-ab\f00003.zip->bad.exe")
+        );
     }
 
     #[test]
