@@ -144,6 +144,13 @@ fn borrowed_id(name: &str) -> bool {
     not_typing.iter().any(|w| n.contains(w)) && !typing.iter().any(|w| n.contains(w))
 }
 
+/// A Device Firmware Upgrade interface (class FE, subclass 01), runtime or DFU mode.
+fn has_dfu(c: &super::usb::Config) -> bool {
+    c.interfaces
+        .iter()
+        .any(|i| i.class == 0xFE && i.subclass == 0x01)
+}
+
 pub fn assess(r: &DeviceReport, b: &Behaviour) -> Risk {
     let mut reasons: Vec<Reason> = Vec::new();
     let mut add = |w: i32, t: String| reasons.push(Reason { weight: w, text: t });
@@ -238,6 +245,17 @@ pub fn assess(r: &DeviceReport, b: &Behaviour) -> Risk {
             10,
             "Presents a mouse: can move the pointer and click (not blockable by the keyboard hook)"
                 .into(),
+        );
+    }
+    // A printer interface (class 07) adds nothing here.
+    if r.usb
+        .as_ref()
+        .and_then(|u| u.config.as_ref())
+        .is_some_and(has_dfu)
+    {
+        add(
+            10,
+            "Firmware update (DFU) interface: its firmware can be replaced".into(),
         );
     }
 
@@ -426,6 +444,29 @@ pub fn assess(r: &DeviceReport, b: &Behaviour) -> Risk {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+    use crate::device::usb::Config;
+
+    fn config(ifaces: &[(u8, u8, u8)]) -> Config {
+        let total = 9 + 9 * ifaces.len();
+        let mut b = vec![9, 2, total as u8, 0, ifaces.len() as u8, 1, 0, 0x80, 50];
+        for (n, (c, s, p)) in ifaces.iter().enumerate() {
+            b.extend_from_slice(&[9, 4, n as u8, 0, 0, *c, *s, *p, 0]);
+        }
+        Config::parse(&b, false).unwrap()
+    }
+
+    #[test]
+    fn dfu_interfaces_are_found() {
+        assert!(has_dfu(&config(&[(0x03, 1, 1), (0xFE, 0x01, 0x01)])));
+        assert!(has_dfu(&config(&[(0xFE, 0x01, 0x02)])));
+        assert!(
+            !has_dfu(&config(&[(0xFE, 0x02, 0x00)])),
+            "IrDA bridge, not DFU"
+        );
+        assert!(!has_dfu(&config(&[(0x07, 0x01, 0x02), (0x08, 0x06, 0x50)])));
+    }
+
     #[test]
     fn borrowed_ids() {
         use super::borrowed_id;
