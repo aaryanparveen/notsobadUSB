@@ -167,7 +167,7 @@ fn unit_of_note(t: &str) -> Option<u16> {
     };
     let (a, n) = digits(rest)?;
     let after = &rest[n..];
-    if let Some(lun) = after.strip_prefix(':').and_then(|x| digits(x)) {
+    if let Some(lun) = after.strip_prefix(':').and_then(digits) {
         // "1:0" followed by the end of the name.
         let tail = &after[1 + lun.1..];
         if (tail.is_empty() || tail.starts_with([':', ' '])) && a <= 255 && lun.0 <= 255 {

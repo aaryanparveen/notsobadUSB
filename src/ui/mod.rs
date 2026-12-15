@@ -1218,7 +1218,7 @@ pub fn center_text(p: &egui::Painter, r: Rect, s: &str, font: egui::FontId, c: C
 #[cfg(test)]
 mod helper_pump_tests {
     use super::*;
-    use crate::engine::{CAPTURE_QUEUE, Event};
+    use crate::engine::Event;
 
     fn texts(rx: &Receiver<Stamped>) -> Vec<(String, String)> {
         rx.try_iter()
@@ -1283,6 +1283,5 @@ mod helper_pump_tests {
         assert!(kinds.contains(&"FILE"));
         assert_eq!(kinds.last(), Some(&"END"));
         assert!(!kinds.contains(&"BOGUS"));
-        assert!(CAPTURE_QUEUE >= 1024);
     }
 }
