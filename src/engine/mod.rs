@@ -796,19 +796,31 @@ impl Engine {
         }
     }
 
-    /// Trusts a whole device for good (you right-clicked it and chose Trust): the shield never
-    /// holds or switches off its keyboard/mouse functions again, and if it is switched off
-    /// right now it is switched back on. The root is saved with your trusted devices.
+    /// Trusts a whole device (you right-clicked it and chose Trust): the shield never holds or
+    /// switches off its keyboard/mouse functions, and if it is switched off right now it is
+    /// switched back on. Saved for good only if it has a unique serial number; otherwise
+    /// until it is unplugged.
     pub fn trust_root(&self, root: &str) {
         let up = root.to_uppercase();
+        // Only a unique serial number names this exact device. Without one the ID is just
+        // "this model on this port", so the trust lasts until it is unplugged and is never
+        // saved (anything copying its IDs on that port would inherit it).
+        let persist = crate::device::cfg::has_unique_serial(&up);
         if let Ok(mut t) = self.shared.trusted.write() {
             t.insert(up.clone());
+        }
+        if !persist {
+            if let Ok(mut st) = self.shared.session_trusted.write() {
+                st.insert(up.clone());
+            }
         }
         if self.shared.is_switched_off(&up) {
             self.allow_switched_off(&up);
         }
         self.shared.release_keyboards_under(&up);
-        self.send(Event::KeyboardsTrusted(vec![up]));
+        if persist {
+            self.send(Event::KeyboardsTrusted(vec![up]));
+        }
     }
 
     /// Lets a switched-off device work: its functions are trusted until it is unplugged, then
