@@ -99,6 +99,51 @@ fn claims_match(owner: &str, claim: &str) -> bool {
         || owner.starts_with("Vendor ")
 }
 
+/// A registered product name for something that has no business typing.
+fn borrowed_id(name: &str) -> bool {
+    let n = name.to_lowercase();
+    let typing = [
+        "keyboard",
+        "keypad",
+        "combo",
+        "receiver",
+        "composite",
+        "hid",
+        "remote",
+        "barcode",
+        "scanner",
+        "kvm",
+        "dongle",
+        "wireless",
+        "presenter",
+        "macro",
+    ];
+    let not_typing = [
+        "flash drive",
+        "flash disk",
+        "mass storage",
+        "card reader",
+        "storage",
+        "disk",
+        "webcam",
+        "camera",
+        "headset",
+        "speaker",
+        "audio",
+        "microphone",
+        "printer",
+        "ethernet",
+        "network adapter",
+        "wlan",
+        "bluetooth",
+        "serial",
+        "uart",
+        "modem",
+        "hub",
+    ];
+    not_typing.iter().any(|w| n.contains(w)) && !typing.iter().any(|w| n.contains(w))
+}
+
 pub fn assess(r: &DeviceReport, b: &Behaviour) -> Risk {
     let mut reasons: Vec<Reason> = Vec::new();
     let mut add = |w: i32, t: String| reasons.push(Reason { weight: w, text: t });
@@ -277,16 +322,54 @@ pub fn assess(r: &DeviceReport, b: &Behaviour) -> Risk {
         add(50, format!("Typed faster than a human can{ms}"));
     }
 
-    // Identity claims that contradict the VID's registered owner.
-    if let (Some(owner), Some(claim)) = (
-        r.vid.and_then(super::ids::vendor_name),
-        r.claimed_manufacturer.as_deref(),
-    ) {
-        if !claims_match(owner, claim) {
+    // Identity claims that contradict the VID's registered owner. Brands in the curated list
+    // make their own devices, so a mismatch there counts; elsewhere many devices ship with
+    // their chip maker's ID, so it is only shown.
+    if let (Some(vid), Some(claim)) = (r.vid, r.claimed_manufacturer.as_deref()) {
+        if let Some(owner) = super::ids::vendor_name(vid) {
+            if !claims_match(owner, claim) {
+                add(
+                    10,
+                    format!(
+                        "Claims to be made by \"{claim}\" but its vendor ID belongs to {owner}"
+                    ),
+                );
+            }
+        } else if let Some(owner) = super::ids::registered_vendor(vid) {
+            if !claims_match(owner, claim) {
+                add(
+                    0,
+                    format!(
+                        "Says it is made by \"{claim}\"; its vendor ID is registered to {owner} (often the chip maker)"
+                    ),
+                );
+            }
+        }
+    }
+    if let Some(vid) = r.vid {
+        if super::ids::registered_vendor(vid).is_none() && super::ids::vendor_name(vid).is_none() {
             add(
-                10,
-                format!("Claims to be made by \"{claim}\" but its vendor ID belongs to {owner}"),
+                if kb { 10 } else { 5 },
+                format!(
+                    "Vendor ID {vid:04X} is not in the USB ID list: nobody registered it publicly"
+                ),
             );
+        }
+    }
+    // A keyboard using an ID registered for a storage, camera or audio product: borrowed IDs
+    // are how injection tools blend in.
+    if kb {
+        if let Some(name) = r
+            .vid
+            .zip(r.pid)
+            .and_then(|(v, p)| super::ids::registered_product(v, p))
+        {
+            if borrowed_id(name) {
+                add(
+                    15,
+                    format!("Presents a keyboard, but its ID is registered as \"{name}\""),
+                );
+            }
         }
     }
     if r.driverless && r.present {
@@ -338,5 +421,40 @@ pub fn assess(r: &DeviceReport, b: &Behaviour) -> Risk {
         score,
         reasons,
         summary,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn borrowed_ids() {
+        use super::borrowed_id;
+        assert!(borrowed_id("Flash Drive"));
+        assert!(borrowed_id("USB2.0 HD UVC WebCam"));
+        assert!(borrowed_id("CH340 serial converter"));
+        assert!(!borrowed_id("Unifying Receiver"));
+        assert!(!borrowed_id("Logitech Keyboard + Mice"));
+        assert!(!borrowed_id("G502 SE HERO Gaming Mouse"));
+        assert!(!borrowed_id("Keyboard Hub"), "a keyboard's own hub is fine");
+    }
+}
+
+#[cfg(test)]
+mod hw_tests {
+    /// Hardware check: what the USB-ID rules say about the devices plugged in now.
+    #[test]
+    #[ignore]
+    fn usb_id_findings_on_present_devices() {
+        for id in crate::device::cfg::present_device_ids() {
+            let u = id.to_uppercase();
+            if !u.starts_with("USB\\VID_") || u.contains("&MI_") {
+                continue;
+            }
+            let r = crate::device::inspect(&id, &super::Behaviour::default());
+            println!("{id}  [{}]  {}", r.vendor_label, r.title);
+            for x in &r.risk.reasons {
+                println!("    {:+} {}", x.weight, x.text);
+            }
+        }
     }
 }

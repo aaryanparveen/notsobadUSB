@@ -328,7 +328,7 @@ fn inspect_inner(instance: &str, behaviour: &super::risk::Behaviour) -> DeviceRe
         .or_else(|| root.map(|n| crate::win::sanitize(&n.description)))
         .unwrap_or_else(|| instance.to_string());
     r.vendor_label = vid
-        .and_then(ids::vendor_name)
+        .and_then(ids::vendor_label)
         .map(str::to_string)
         .unwrap_or_else(|| "Unregistered vendor ID".into());
     r.attack_match = match (vid, pid) {

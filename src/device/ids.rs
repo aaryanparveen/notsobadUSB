@@ -389,3 +389,130 @@ mod tests {
         assert!(attack_match(0x046D, 0xC31C).is_none());
     }
 }
+
+// ---- The USB ID list (data/usb.ids, from linux-usb.org: the list devicehunt.com shows).
+// Names anyone can register; a match says who the ID belongs to, never who made the device.
+
+struct Vendor {
+    vid: u16,
+    name: &'static str,
+    products: Vec<(u16, &'static str)>,
+}
+
+static USB_IDS: &[u8] = include_bytes!("../../data/usb.ids");
+
+/// The vendor section as text. The tables after it are not all UTF-8 and aren't needed;
+/// anything invalid ends the text there.
+fn usb_ids_text() -> &'static str {
+    let end = USB_IDS
+        .windows(32)
+        .position(|w| w == b"# List of known device classes, ")
+        .unwrap_or(USB_IDS.len());
+    let part = &USB_IDS[..end];
+    match std::str::from_utf8(part) {
+        Ok(t) => t,
+        Err(e) => std::str::from_utf8(&part[..e.valid_up_to()]).unwrap_or(""),
+    }
+}
+
+fn usb_ids() -> &'static [Vendor] {
+    static DB: std::sync::OnceLock<Vec<Vendor>> = std::sync::OnceLock::new();
+    DB.get_or_init(|| parse_usb_ids(usb_ids_text()))
+}
+
+fn parse_usb_ids(text: &'static str) -> Vec<Vendor> {
+    let hex4 = |s: &str| s.get(0..4).and_then(|h| u16::from_str_radix(h, 16).ok());
+    let name = |s: &'static str| s.get(4..).map(str::trim).filter(|n| !n.is_empty());
+    let mut out: Vec<Vendor> = Vec::new();
+    for line in text.lines() {
+        // The vendor list ends where the class/language/HID tables begin.
+        if line.starts_with("# List of known device classes") || line.starts_with("C ") {
+            break;
+        }
+        if line.is_empty() || line.starts_with('#') || line.starts_with("\t\t") {
+            continue;
+        }
+        if let Some(dev) = line.strip_prefix('\t') {
+            if let (Some(pid), Some(n), Some(v)) = (hex4(dev), name(dev), out.last_mut()) {
+                v.products.push((pid, n));
+            }
+        } else if let (Some(vid), Some(n)) = (hex4(line), name(line)) {
+            out.push(Vendor {
+                vid,
+                name: n,
+                products: Vec::new(),
+            });
+        }
+    }
+    out.sort_by_key(|v| v.vid);
+    out.dedup_by_key(|v| v.vid);
+    for v in &mut out {
+        v.products.sort_by_key(|p| p.0);
+    }
+    out
+}
+
+/// The list's version line ("2026.11.25").
+pub fn usb_ids_version() -> &'static str {
+    usb_ids_text()
+        .lines()
+        .take(40)
+        .find_map(|l| l.strip_prefix("# Version:"))
+        .map(str::trim)
+        .unwrap_or("?")
+}
+
+/// Who the vendor ID is registered to, per the USB ID list.
+pub fn registered_vendor(vid: u16) -> Option<&'static str> {
+    let db = usb_ids();
+    db.binary_search_by_key(&vid, |v| v.vid)
+        .ok()
+        .map(|i| db[i].name)
+}
+
+/// What the product ID is registered as under its vendor, per the USB ID list.
+pub fn registered_product(vid: u16, pid: u16) -> Option<&'static str> {
+    let db = usb_ids();
+    let v = &db[db.binary_search_by_key(&vid, |v| v.vid).ok()?];
+    v.products
+        .binary_search_by_key(&pid, |p| p.0)
+        .ok()
+        .map(|i| v.products[i].1)
+}
+
+/// A vendor name to show: the short curated name, else the USB ID list's.
+pub fn vendor_label(vid: u16) -> Option<&'static str> {
+    vendor_name(vid).or_else(|| registered_vendor(vid))
+}
+
+#[cfg(test)]
+mod usb_ids_tests {
+    use super::*;
+
+    #[test]
+    fn lookups() {
+        assert_eq!(registered_vendor(0x046D), Some("Logitech, Inc."));
+        assert_eq!(
+            registered_product(0x046D, 0xC52B),
+            Some("Unifying Receiver")
+        );
+        assert_eq!(
+            registered_product(0x046D, 0xC08B),
+            Some("G502 SE HERO Gaming Mouse")
+        );
+        assert_eq!(registered_vendor(0x03F0), Some("HP, Inc"));
+        assert_eq!(registered_product(0x046D, 0xFFFE), None);
+        assert!(usb_ids().len() > 3000);
+        assert!(usb_ids_version().starts_with("20"));
+        assert_eq!(vendor_label(0x046D), Some("Logitech"));
+    }
+
+    #[test]
+    fn hostile_lines_do_not_panic() {
+        let v = parse_usb_ids(
+            "zz\n\t\n\tqqqq x\n0001\n0002  A\n\t0003  B\n\t\t0004  C\n\tXYZ\nC 00  x\n0005  D\n",
+        );
+        assert_eq!(v.len(), 1);
+        assert_eq!(v[0].products, vec![(3, "B")]);
+    }
+}
