@@ -66,15 +66,29 @@ pub fn status() -> SvcState {
     }
 }
 
+/// `<Program Files>\notsobadUSB`: admin-only writable, so neither the service binary nor
+/// the gate log can be swapped or link-planted by a standard user.
 pub fn install_dir() -> std::path::PathBuf {
-    let pf = std::env::var_os("ProgramW6432").or_else(|| std::env::var_os("ProgramFiles")).map(std::path::PathBuf::from).unwrap_or_else(|| "C:\\Program Files".into());
-    pf.join("notsobadUSB")
+    super::program_files().join("notsobadUSB")
+}
+
+/// Creates the install folder (inheriting Program Files' admin-only ACL) and refuses it if
+/// something replaced it with a junction/symlink.
+pub fn ensure_install_dir() -> Result<std::path::PathBuf, String> {
+    let dir = install_dir();
+    std::fs::create_dir_all(&dir).map_err(|e| format!("create {}: {e}", dir.display()))?;
+    let md = std::fs::symlink_metadata(&dir).map_err(|e| e.to_string())?;
+    use std::os::windows::fs::MetadataExt;
+    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+    if md.file_type().is_symlink() || md.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+        return Err(format!("{} is a reparse point; refusing to use it", dir.display()));
+    }
+    Ok(dir)
 }
 
 /// Copies the exe to Program Files and registers + starts the service. Elevated only.
 pub fn install() -> Result<(), String> {
-    let dir = install_dir();
-    std::fs::create_dir_all(&dir).map_err(|e| format!("create {}: {e}", dir.display()))?;
+    let dir = ensure_install_dir()?;
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let target = dir.join("notsobadusb.exe");
     if exe != target {
@@ -162,7 +176,8 @@ pub fn uninstall() -> Result<(), String> {
             DeleteService(s.0);
         }
     }
-    let _ = std::fs::remove_dir_all(install_dir());
+    // Keep gate.log for the record; remove the binary.
+    let _ = std::fs::remove_file(install_dir().join("notsobadusb.exe"));
     Ok(())
 }
 

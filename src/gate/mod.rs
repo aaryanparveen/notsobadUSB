@@ -25,6 +25,19 @@ pub const BACKUP_KEY: &str = r"SOFTWARE\notsobadUSB\Gate\Backup";
 pub const ONCE_KEY: &str = r"SOFTWARE\notsobadUSB\Gate\Once";
 pub const SERVICE_NAME: &str = "notsobadUSB";
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn instance_id_allowlist() {
+        assert!(safe_instance_id(r"USB\VID_0483&PID_5740\FLIP_AIRPODS"));
+        assert!(safe_instance_id(r"USB\VID_346D&PID_5678\FC134DFC01243"));
+        assert!(!safe_instance_id("USB\\VID_1&PID_2\\x\" enable"));
+        assert!(!safe_instance_id("USB\\VID_1 &PID_2"));
+        assert!(!safe_instance_id(""));
+    }
+}
+
 /// Device IDs denied for anything not allowlisted. Matched against hardware AND compatible
 /// IDs. Deliberately no `USB\Class_FF` (it would kill the usbipd/VBox capture stub) and no
 /// root hubs or host controllers.
@@ -115,6 +128,37 @@ pub fn state() -> GateState {
     s.foreign_policy = !s.enabled && reg::exists(RESTRICTIONS);
     s.once = reg::open(ONCE_KEY, false).map(|k| k.values().len()).unwrap_or(0);
     s
+}
+
+/// `C:\Program Files` from the shell's known-folder database, never from environment
+/// variables (an elevated helper must not trust the caller's environment).
+pub fn program_files() -> std::path::PathBuf {
+    use windows_sys::Win32::System::Com::CoTaskMemFree;
+    use windows_sys::Win32::UI::Shell::{FOLDERID_ProgramFiles, SHGetKnownFolderPath};
+    let mut p: windows_sys::core::PWSTR = std::ptr::null_mut();
+    let hr = unsafe { SHGetKnownFolderPath(&FOLDERID_ProgramFiles, 0, std::ptr::null_mut(), &mut p) };
+    let path = if hr >= 0 && !p.is_null() { unsafe { crate::win::from_wide_ptr(p, 1024) } } else { String::new() };
+    if !p.is_null() {
+        unsafe { CoTaskMemFree(p as *const core::ffi::c_void) };
+    }
+    if path.is_empty() { std::path::PathBuf::from(r"C:\Program Files") } else { std::path::PathBuf::from(path) }
+}
+
+/// `C:\Windows\System32` from the kernel, never from `%SystemRoot%`.
+pub fn system32() -> std::path::PathBuf {
+    let mut buf = [0u16; 512];
+    let n = unsafe { windows_sys::Win32::System::SystemInformation::GetSystemDirectoryW(buf.as_mut_ptr(), buf.len() as u32) } as usize;
+    if n == 0 || n >= buf.len() {
+        return std::path::PathBuf::from(r"C:\Windows\System32");
+    }
+    std::path::PathBuf::from(crate::win::from_wide(&buf[..n]))
+}
+
+/// Characters a USB instance ID may contain for the gate to act on it. Anything else (quotes,
+/// spaces, control characters) is refused, so an ID can never inject arguments into the
+/// elevated helper's command line.
+pub fn safe_instance_id(id: &str) -> bool {
+    !id.is_empty() && id.len() <= 200 && id.bytes().all(|b| b.is_ascii_alphanumeric() || b"&_\\.-#{}".contains(&b))
 }
 
 /// True when this process runs elevated (high integrity, admin token).

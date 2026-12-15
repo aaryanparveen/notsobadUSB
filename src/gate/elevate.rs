@@ -18,22 +18,30 @@ pub const EXIT_ERROR: u32 = 1;
 pub const EXIT_DECLINED: u32 = 2;
 pub const EXIT_REVERTED: u32 = 3;
 
-fn log_dir() -> std::path::PathBuf {
-    std::env::var_os("ProgramData").map(std::path::PathBuf::from).unwrap_or_else(|| "C:\\ProgramData".into()).join("notsobadUSB")
-}
-
-/// Appends a line to `%ProgramData%\notsobadUSB\gate.log` (shared by helper and service).
+/// Appends a line to `<Program Files>\notsobadUSB\gate.log` (helper and service). Only
+/// privileged processes write it, and only into the admin-only install folder: a log in a
+/// user-writable folder could be pre-planted as a link to a system file.
 pub fn log_line(s: &str) {
     use std::io::Write;
-    let dir = log_dir();
-    let _ = std::fs::create_dir_all(&dir);
-    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(dir.join("gate.log")) {
+    use std::os::windows::fs::OpenOptionsExt;
+    if !super::is_elevated() {
+        return;
+    }
+    let Ok(dir) = super::service::ensure_install_dir() else { return };
+    const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+    let path = dir.join("gate.log");
+    if let Ok(md) = std::fs::symlink_metadata(&path) {
+        if md.file_type().is_symlink() {
+            return;
+        }
+    }
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).custom_flags(FILE_FLAG_OPEN_REPARSE_POINT).open(&path) {
         let _ = writeln!(f, "{} {}", crate::win::local_timestamp(), s);
     }
 }
 
 pub fn gate_log_path() -> std::path::PathBuf {
-    log_dir().join("gate.log")
+    super::service::install_dir().join("gate.log")
 }
 
 /// Runs this exe elevated with `args` (UAC prompt) and waits. Returns its exit code;
@@ -184,6 +192,10 @@ pub fn cli(args: &[String]) -> u32 {
                 console("usage: --gate approve <USB instance id> <full|storage|hid> [always]");
                 return EXIT_ERROR;
             };
+            if !super::safe_instance_id(id) || args.len() > 4 {
+                console("refused: malformed instance ID or extra arguments");
+                return EXIT_ERROR;
+            }
             if let Err(e) = policy::validate_root(id) {
                 console(&e);
                 return EXIT_ERROR;

@@ -35,8 +35,7 @@ pub fn plan() -> Plan {
 }
 
 fn system32(exe: &str) -> std::path::PathBuf {
-    let root = std::env::var_os("SystemRoot").map(std::path::PathBuf::from).unwrap_or_else(|| "C:\\Windows".into());
-    root.join("System32").join(exe)
+    super::system32().join(exe)
 }
 
 fn run_hidden(exe: &str, args: &[&str]) -> bool {
@@ -219,7 +218,7 @@ fn subtree(dn: u32, out: &mut Vec<(u32, String)>) {
 /// or anything that is not USB). Returns its devnode.
 pub fn validate_root(instance: &str) -> Result<u32, String> {
     let u = instance.to_uppercase();
-    if !u.starts_with("USB\\") || u.contains("&MI_") || u.starts_with("USB\\ROOT_HUB") || instance.len() > 200 || instance.contains('\0') {
+    if !super::safe_instance_id(instance) || !u.starts_with("USB\\") || u.contains("&MI_") || u.starts_with("USB\\ROOT_HUB") {
         return Err("not a USB device instance".into());
     }
     let dn = cfg::locate(instance, false).ok_or("device is not present")?;
@@ -252,7 +251,13 @@ pub fn approve(instance: &str, mode: Mode, persist: bool, log: Log) -> Result<Ve
         let todo: Vec<(u32, String)> = nodes
             .into_iter()
             .filter(|(dn, id)| blocked(*dn) && !allowed.iter().any(|a| a.eq_ignore_ascii_case(id)))
-            .filter(|(dn, id)| id.eq_ignore_ascii_case(instance) || permitted(func(*dn, id), mode))
+            // The root is checked like any node: only a composite parent (which has no
+            // function of its own) is exempt, so 'read-only storage' can never enable a
+            // single-function keyboard.
+            .filter(|(dn, id)| {
+                let f = func(*dn, id);
+                (id.eq_ignore_ascii_case(instance) && f == Func::Composite) || permitted(f, mode)
+            })
             .collect();
         if todo.is_empty() {
             break;

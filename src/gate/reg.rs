@@ -86,26 +86,50 @@ impl Key {
     pub fn multi(&self, name: &str) -> Vec<String> {
         self.raw(name).filter(|(t, _)| *t == REG_MULTI_SZ).map(|(_, b)| crate::win::multi_sz(&b)).unwrap_or_default()
     }
-    /// All (name, string data) value pairs (non-string values are skipped).
+    /// All (name, string data) value pairs; non-string values have empty data. Buffers are
+    /// sized from RegQueryInfoKeyW and grown on ERROR_MORE_DATA: a long value must never end
+    /// the enumeration early (that would silently skip a one-time revocation).
     pub fn values(&self) -> Vec<(String, String)> {
-        let mut out = Vec::new();
-        for i in 0..100_000u32 {
-            let mut name = [0u16; 512];
+        let (mut max_name, mut max_data, mut count) = (0u32, 0u32, 0u32);
+        unsafe {
+            RegQueryInfoKeyW(self.0, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null(), std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut(), &mut count, &mut max_name, &mut max_data, std::ptr::null_mut(), std::ptr::null_mut())
+        };
+        let mut out = Vec::with_capacity(count as usize);
+        let mut name = vec![0u16; max_name as usize + 2];
+        let mut data = vec![0u8; max_data as usize + 4];
+        let mut i = 0u32;
+        let mut retries = 0;
+        while i < 1_000_000 {
             let mut nlen = name.len() as u32;
-            let mut data = vec![0u8; 4096];
             let mut dlen = data.len() as u32;
             let mut ty = 0u32;
             let r = unsafe { RegEnumValueW(self.0, i, name.as_mut_ptr(), &mut nlen, std::ptr::null(), &mut ty, data.as_mut_ptr(), &mut dlen) };
-            if r != 0 {
-                break;
+            match r {
+                0 => {}
+                259 => break, // ERROR_NO_MORE_ITEMS
+                234 if retries < 4 => {
+                    // ERROR_MORE_DATA: the key changed under us; grow and retry this index.
+                    retries += 1;
+                    name.resize(name.len() * 2 + 256, 0);
+                    data.resize((dlen as usize).max(data.len() * 2), 0);
+                    continue;
+                }
+                _ => {
+                    out.push((String::from("\u{0}error"), String::new()));
+                    break;
+                }
             }
-            if ty == REG_SZ {
+            retries = 0;
+            let n = from_wide(&name[..nlen as usize]);
+            if ty == REG_SZ || ty == REG_MULTI_SZ {
                 let u: Vec<u16> = data[..dlen as usize].chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
-                out.push((from_wide(&name[..nlen as usize]), from_wide(&u)));
+                out.push((n, from_wide(&u)));
             } else {
-                out.push((from_wide(&name[..nlen as usize]), String::new()));
+                out.push((n, String::new()));
             }
+            i += 1;
         }
+        out.retain(|(n, _)| n != "\u{0}error");
         out
     }
 }

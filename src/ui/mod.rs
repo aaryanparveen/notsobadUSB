@@ -121,6 +121,10 @@ impl App {
     }
 
     pub fn gate_approve(&mut self, id: &str, mode: crate::gate::Mode, always: bool) {
+        if !crate::gate::safe_instance_id(id) {
+            self.engine.send(Event::GateResult { action: "approve".into(), ok: false, message: "this device's ID has characters the gate refuses to pass on".into() });
+            return;
+        }
         let args = format!("--gate approve \"{id}\" {} {}", mode.arg(), if always { "always" } else { "once" });
         self.gate_run("approve", args);
     }
