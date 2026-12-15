@@ -29,6 +29,8 @@ const WM_REINSTALL: u32 = WM_APP + 1;
 const WM_SLIPPED: u32 = WM_APP + 2;
 /// A typing rule fired: report what got through before it.
 const WM_SLIPPED_RULE: u32 = WM_APP + 3;
+/// A Win / Ctrl+Alt shortcut passed soon after a USB arrival (wParam = vk, lParam = mods).
+const WM_SHORTCUT_PASSED: u32 = WM_APP + 6;
 /// Release a Win/Alt key whose press was delivered before a hold began, masked so the
 /// Start menu / menu bar does not open (wParam = vk).
 const WM_RELEASE_MOD: u32 = WM_APP + 4;
@@ -283,6 +285,15 @@ unsafe extern "system" fn hook_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -
     }
     let t = now_us();
     let vk = (k.vkCode & 0xFF) as usize;
+    // Lateness: Windows skips a hook that answers too slowly and lets the key through, so a
+    // late hook is a leak. k.time is the event's own tick.
+    if !injected {
+        let lag = (unsafe { windows_sys::Win32::System::SystemInformation::GetTickCount() }).wrapping_sub(k.time);
+        if (150..60_000).contains(&lag) {
+            shared.hook_late.fetch_add(1, Relaxed);
+            shared.hook_late_max.fetch_max(lag, Relaxed);
+        }
+    }
     let ev = KeyEvent { vk: k.vkCode as u16, scan: k.scanCode as u16, flags: k.flags, up, injected, time: k.time, tick: tick_ms() };
 
     if shared.blocking() {
@@ -450,6 +461,20 @@ unsafe extern "system" fn hook_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -
     }
     if !injected {
         RECENT.with(|r| r.borrow_mut().push(ev));
+        // Evidence: a Win or Ctrl+Alt shortcut reaching Windows within a minute of a USB
+        // arrival. Reported outside the callback (no allocation or locks here).
+        if !up && !is_modifier(vk) && tick_ms().saturating_sub(shared.last_usb_arrival.load(Relaxed)) < 60_000 {
+            let mods = DET.with(|d| {
+                let d = d.borrow();
+                (d.mod_down[0] != 0) as isize | ((d.mod_down[1] != 0) as isize) << 1 | ((d.mod_down[2] != 0) as isize) << 2
+            });
+            if mods & 1 != 0 || mods & 6 == 6 {
+                let tid = HOOK_TID.load(Relaxed);
+                if tid != 0 {
+                    unsafe { PostThreadMessageW(tid, WM_SHORTCUT_PASSED, vk, mods) };
+                }
+            }
+        }
     }
     DET.with(|d| {
         let mut d = d.borrow_mut();
@@ -570,6 +595,16 @@ pub fn spawn_thread() -> Option<u32> {
                     if !slipped.is_empty() {
                         send(Event::Slipped(slipped));
                     }
+                    continue;
+                }
+                if msg.hwnd.is_null() && msg.message == WM_SHORTCUT_PASSED {
+                    let mods = msg.lParam;
+                    let mut combo = String::new();
+                    if mods & 1 != 0 { combo.push_str("Win+"); }
+                    if mods & 2 != 0 { combo.push_str("Ctrl+"); }
+                    if mods & 4 != 0 { combo.push_str("Alt+"); }
+                    combo.push_str(&super::keymap::vk_name(msg.wParam as u16));
+                    send(Event::ShortcutPassed { combo });
                     continue;
                 }
                 if msg.hwnd.is_null() && msg.message == WM_SLIPPED {

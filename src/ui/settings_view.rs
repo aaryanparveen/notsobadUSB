@@ -60,6 +60,7 @@ pub fn show(app: &mut App, ctx: &Context, ui: &mut Ui, r: Rect) {
         changed |= switch(ui, &p, x, &mut y, w, "Alarm sound", "while a keyboard is locked", &mut s.sounds, "a4");
         changed |= switch(ui, &p, x, &mut y, w, "Bring the window up on a threat", "topmost takeover", &mut s.alert_window, "a5");
         changed |= switch(ui, &p, x, &mut y, w, "Delete logs when the app closes", "logs and saved reports; settings stay", &mut s.wipe_on_exit, "a6");
+        changed |= switch(ui, &p, x, &mut y, w, "Run as administrator", "one prompt at launch; no prompts for the gate; sees admin windows", &mut s.run_as_admin, "a7");
         y += 16.0;
         head(&mut cx, &mut y, "STORAGE HARDENING");
         for (i, t) in Toggle::ALL.iter().enumerate() {

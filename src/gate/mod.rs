@@ -233,27 +233,20 @@ pub fn fingerprint(r: &crate::device::DeviceReport) -> String {
 /// Serialises every gate change across processes (the elevated helper, its install-then
 /// parent and the service): none of them may act while another is half-way through.
 ///
-/// Any user can create a mutex in Global\, so the name could be squatted. The lock is
-/// created with a DACL for SYSTEM and Administrators only, and an existing object is used
-/// only if its owner is SYSTEM or Administrators. A squatted name never blocks the gate
-/// (turning it off must always work): callers then go ahead without the lock and log it.
-/// The lock only orders our own elevated processes, which a standard user cannot start.
-/// An abandoned lock (holder crashed) is taken over; recover() repairs the state.
-pub struct GateLock(windows_sys::Win32::Foundation::HANDLE);
-
-impl Drop for GateLock {
-    fn drop(&mut self) {
-        unsafe {
-            windows_sys::Win32::System::Threading::ReleaseMutex(self.0);
-            windows_sys::Win32::Foundation::CloseHandle(self.0);
-        }
-    }
+/// The lock is `gate.lock` in the install folder, held open with no sharing. The folder is
+/// writable by administrators only and the file is created with a DACL for SYSTEM and
+/// Administrators only, so a standard user can neither create nor open it: the lock cannot be
+/// squatted (a named mutex in Global\ could be). Closing the handle (also by a crash)
+/// releases it. While the gate is off there is no folder and nothing to serialise against
+/// (no service), so the lock is Free.
+pub struct GateLock {
+    _file: crate::win::Handle,
 }
 
 pub enum Lock {
     Held(GateLock),
-    /// The name is taken by an object we do not trust: go ahead unserialised.
-    Squatted,
+    /// No install folder: the gate is off and nothing else runs.
+    Free,
     /// Another gate change holds it.
     Busy,
 }
@@ -264,52 +257,40 @@ impl Lock {
     }
 }
 
-fn owner_trusted(h: windows_sys::Win32::Foundation::HANDLE) -> bool {
-    use windows_sys::Win32::Foundation::LocalFree;
-    use windows_sys::Win32::Security::Authorization::{GetSecurityInfo, SE_KERNEL_OBJECT};
-    use windows_sys::Win32::Security::{IsWellKnownSid, OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID, WinBuiltinAdministratorsSid, WinLocalSystemSid};
-    let mut owner: PSID = std::ptr::null_mut();
-    let mut sd: PSECURITY_DESCRIPTOR = std::ptr::null_mut();
-    let r = unsafe { GetSecurityInfo(h, SE_KERNEL_OBJECT, OWNER_SECURITY_INFORMATION, &mut owner, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut(), &mut sd) };
-    let ok = r == 0 && !owner.is_null() && unsafe { IsWellKnownSid(owner, WinLocalSystemSid) != 0 || IsWellKnownSid(owner, WinBuiltinAdministratorsSid) != 0 };
-    if !sd.is_null() {
-        unsafe { LocalFree(sd as _) };
-    }
-    ok
-}
-
 pub fn lock(timeout_ms: u32) -> Lock {
-    use windows_sys::Win32::Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, LocalFree, WAIT_ABANDONED, WAIT_OBJECT_0};
+    use windows_sys::Win32::Foundation::{GetLastError, INVALID_HANDLE_VALUE, LocalFree};
     use windows_sys::Win32::Security::Authorization::{ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1};
     use windows_sys::Win32::Security::{PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES};
-    use windows_sys::Win32::System::Threading::{CreateMutexW, WaitForSingleObject};
-    let name = crate::win::wide(r"Global\notsobadUSB.gate");
-    // Protected DACL: full access for SYSTEM and Administrators, nobody else.
-    let sddl = crate::win::wide("D:P(A;;GA;;;SY)(A;;GA;;;BA)");
+    use windows_sys::Win32::Storage::FileSystem::{CreateFileW, FILE_ATTRIBUTE_NORMAL, FILE_FLAG_OPEN_REPARSE_POINT, OPEN_ALWAYS};
+    const GENERIC_READ: u32 = 0x8000_0000;
+    const GENERIC_WRITE: u32 = 0x4000_0000;
+    const ERROR_SHARING_VIOLATION: u32 = 32;
+    let Some(dir) = service::existing_install_dir() else { return Lock::Free };
+    let path = crate::win::wide(&dir.join("gate.lock").to_string_lossy());
+    let sddl = crate::win::wide("D:P(A;;FA;;;SY)(A;;FA;;;BA)");
     let mut sd: PSECURITY_DESCRIPTOR = std::ptr::null_mut();
     if unsafe { ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl.as_ptr(), SDDL_REVISION_1, &mut sd, std::ptr::null_mut()) } == 0 {
-        return Lock::Squatted;
+        return Lock::Busy;
     }
     let sa = SECURITY_ATTRIBUTES { nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32, lpSecurityDescriptor: sd, bInheritHandle: 0 };
-    let h = unsafe { CreateMutexW(&sa, 0, name.as_ptr()) };
-    let existed = unsafe { GetLastError() } == ERROR_ALREADY_EXISTS;
-    unsafe { LocalFree(sd as _) };
-    // Null: the name exists as something we cannot open (another type, or a DACL that shuts
-    // out administrators): only a squatter does that.
-    if h.is_null() {
-        return Lock::Squatted;
-    }
-    if existed && !owner_trusted(h) {
-        unsafe { CloseHandle(h) };
-        return Lock::Squatted;
-    }
-    match unsafe { WaitForSingleObject(h, timeout_ms) } {
-        WAIT_OBJECT_0 | WAIT_ABANDONED => Lock::Held(GateLock(h)),
-        _ => {
-            unsafe { CloseHandle(h) };
-            Lock::Busy
+    let t0 = crate::win::tick_ms();
+    let r = loop {
+        let h = unsafe { CreateFileW(path.as_ptr(), GENERIC_READ | GENERIC_WRITE, 0, &sa, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, std::ptr::null_mut()) };
+        if h != INVALID_HANDLE_VALUE && !h.is_null() {
+            break Lock::Held(GateLock { _file: crate::win::Handle(h) });
         }
-    }
+        let e = unsafe { GetLastError() };
+        // The folder went away (gate turned off meanwhile): nothing left to serialise.
+        if service::existing_install_dir().is_none() {
+            break Lock::Free;
+        }
+        if e != ERROR_SHARING_VIOLATION || crate::win::tick_ms() - t0 >= timeout_ms as u64 {
+            break Lock::Busy;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    };
+    unsafe { LocalFree(sd as _) };
+    r
 }
 
 /// A name the device gives itself, for display next to security decisions: quoted, capped

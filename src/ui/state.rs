@@ -514,6 +514,12 @@ impl Model {
                     d.dirty_since = Some(tick_ms());
                 }
             }
+            Event::ShortcutPassed { combo } => {
+                self.push_row(&s, RowIcon::Warn, format!("{combo} reached Windows"), "within a minute of a USB device arriving; not blocked by any rule", 1);
+            }
+            Event::HookLate { count, max_ms } => {
+                self.push_row(&s, RowIcon::Danger, "Keyboard hook ran late", format!("{count} keys seen up to {max_ms} ms late; Windows may have let them through"), 2);
+            }
             Event::CodeExhausted => {}
             Event::RunSelfTest | Event::ShowWindow | Event::Tray(_) | Event::Quit => {}
         }

@@ -178,6 +178,12 @@ pub enum Event {
     UnlockCode(u32),
     /// Keys that got through in the seconds before a threat was detected (memory only).
     Slipped(Vec<KeyEvent>),
+    /// A Win / Ctrl+Alt shortcut reached Windows within a minute of a USB arrival (evidence
+    /// for "the Run box opened": which shortcut, never what was typed after it).
+    ShortcutPassed { combo: String },
+    /// The keyboard hook saw keys late (Windows lets a key through unhooked once a hook takes
+    /// too long): how many since the last report and the worst lag.
+    HookLate { count: u32, max_ms: u32 },
     Alert { level: AlertLevel, class: IfaceClass, instance: String },
     KeyboardGone { instance: String },
     Note(String),
@@ -231,6 +237,9 @@ pub struct Shared {
     pub threat: AtomicBool,
     pub reason: AtomicU32,
     pub keys_blocked_total: AtomicU64,
+    /// Keys the hook saw more than 150 ms after they happened, and the worst lag (ms).
+    pub hook_late: AtomicU32,
+    pub hook_late_max: AtomicU32,
     pub mouse_blocked_total: AtomicU64,
     /// Tick of the most recent USB device-instance enumeration (earliest arrival signal).
     pub last_usb_arrival: AtomicU64,
@@ -270,6 +279,8 @@ impl Shared {
             threat: AtomicBool::new(false),
             reason: AtomicU32::new(0),
             keys_blocked_total: AtomicU64::new(0),
+            hook_late: AtomicU32::new(0),
+            hook_late_max: AtomicU32::new(0),
             mouse_blocked_total: AtomicU64::new(0),
             last_usb_arrival: AtomicU64::new(0),
             selftest_seen: AtomicBool::new(false),

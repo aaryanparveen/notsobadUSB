@@ -112,6 +112,8 @@ fn to_json(ev: &Event, record_keys: bool) -> Option<String> {
         Event::Enumerated { .. } => return None,
         // Key content stays in memory; the journal only records that keys slipped through.
         Event::Slipped(keys) => format!("\"event\":\"KEYS_SLIPPED\",\"count\":{}", keys.iter().filter(|k| !k.up).count()),
+        Event::ShortcutPassed { combo } => format!("\"event\":\"SHORTCUT_PASSED\",\"combo\":{}", json_str(combo)),
+        Event::HookLate { count, max_ms } => format!("\"event\":\"HOOK_LATE\",\"count\":{count},\"max_ms\":{max_ms}"),
         Event::GateResult { action, ok, message } => format!("\"event\":\"GATE\",\"action\":{},\"ok\":{ok},\"message\":{}", json_str(action), json_str(message)),
         Event::RunSelfTest | Event::ShowWindow | Event::Tray(_) | Event::Quit => return None,
     })
@@ -151,6 +153,12 @@ pub fn spawn(engine: Engine, rx: Receiver<Event>, ui: Sender<Stamped>, wake: Box
                 wait = wait.min(next_selftest.saturating_sub(now).max(1));
             }
 
+            // Hook lateness is counted in the callback; reported from here (checked at least
+            // once a second while armed).
+            let late = shared.hook_late.swap(0, Relaxed);
+            let late_ev = (late > 0).then(|| Event::HookLate { count: late, max_ms: shared.hook_late_max.swap(0, Relaxed) });
+            let wait = if shared.armed.load(Acquire) { wait.min(1_000) } else { wait };
+
             let mut batch = Vec::new();
             match rx.recv_timeout(Duration::from_millis(wait)) {
                 Ok(ev) => {
@@ -164,6 +172,9 @@ pub fn spawn(engine: Engine, rx: Receiver<Event>, ui: Sender<Stamped>, wake: Box
                 }
                 Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) => break,
+            }
+            if let Some(e) = late_ev {
+                batch.push(e);
             }
 
             let mut quit = false;

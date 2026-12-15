@@ -185,7 +185,17 @@ fn layers(app: &mut App, ctx: &Context, ui: &mut Ui, r: Rect) -> f32 {
                 1 => {
                     // A left-over helper (gate off) is removed by "disable".
                     let action = if app.model.gate.enabled || app.model.gate.installed { "disable" } else { "enable" };
-                    app.gate_run(action, format!("--gate {action}"));
+                    let mut args = format!("--gate {action}");
+                    if action == "enable" {
+                        // Devices you used this session (even if unplugged right now) and keyboards
+                        // you trusted stay known: only devices never seen here are re-checked.
+                        let mut keep: std::collections::BTreeSet<String> = app.model.devices.iter().map(|d| d.id.to_uppercase()).collect();
+                        keep.extend(app.settings.trusted.iter().cloned());
+                        for k in keep.iter().filter(|k| crate::gate::safe_instance_id(k)).take(64) {
+                            args.push_str(&format!(" --keep \"{k}\""));
+                        }
+                    }
+                    app.gate_run(action, args);
                 }
                 3 => {
                     for t in Toggle::ALL {

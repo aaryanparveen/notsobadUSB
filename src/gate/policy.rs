@@ -175,6 +175,16 @@ fn usb_related(id: &str) -> bool {
 }
 
 /// Order for uninstalling: functions and volumes first, interfaces next, device roots last.
+/// "VID_046D&PID_C08B" from any USB/HID instance ID.
+fn vid_pid_of(id: &str) -> Option<String> {
+    let u = id.to_uppercase();
+    let v = u.find("VID_")?;
+    let p = u[v..].find("&PID_")? + v;
+    let vid = u.get(v + 4..v + 8)?;
+    let pid = u.get(p + 5..p + 9)?;
+    (vid.chars().all(|c| c.is_ascii_hexdigit()) && pid.chars().all(|c| c.is_ascii_hexdigit())).then(|| format!("VID_{vid}&PID_{pid}"))
+}
+
 fn uninstall_rank(id: &str) -> u8 {
     let u = id.to_uppercase();
     if u.starts_with("STORAGE\\") || u.starts_with("SWD\\") || u.starts_with("HID\\") {
@@ -377,9 +387,13 @@ pub fn enable(o: &EnableOptions, log: Log) -> Result<String, String> {
         write_policy(&p)?;
         // Forget remembered USB devices: Windows never re-checks an installed devnode.
         let keep: BTreeSet<String> = o.keep_phantoms.iter().map(|s| s.to_uppercase()).collect();
+        // A kept device keeps its functions too (MI_xx / HID children carry the same VID&PID;
+        // forgetting them would leave a kept mouse without its HID driver). Children can only
+        // come back under an installed parent, so this does not admit a different device.
+        let keep_vp: BTreeSet<String> = keep.iter().filter_map(|k| vid_pid_of(k)).collect();
         let mut forgot = 0;
         for id in &p.phantoms {
-            if keep.contains(&id.to_uppercase()) {
+            if keep.contains(&id.to_uppercase()) || vid_pid_of(id).is_some_and(|v| keep_vp.contains(&v)) {
                 continue;
             }
             if let Some(dn) = cfg::locate(id, true) {
@@ -797,5 +811,16 @@ mod tests {
     #[ignore]
     fn system_disk_reports_writable() {
         assert_eq!(super::disk_writable(r"\\.\PhysicalDrive0"), Some(true));
+    }
+}
+
+#[cfg(test)]
+mod vidpid_tests {
+    #[test]
+    fn vid_pid_from_instance_ids() {
+        assert_eq!(super::vid_pid_of(r"USB\VID_046D&PID_C08B\0F7233613531").as_deref(), Some("VID_046D&PID_C08B"));
+        assert_eq!(super::vid_pid_of(r"HID\VID_046d&PID_c08b&MI_01&Col01\7&d1ba0a2&0&0000").as_deref(), Some("VID_046D&PID_C08B"));
+        assert_eq!(super::vid_pid_of(r"USB\ROOT_HUB30\4&1"), None);
+        assert_eq!(super::vid_pid_of(r"USB\VID_04"), None);
     }
 }

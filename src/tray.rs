@@ -169,6 +169,15 @@ fn swap_icon(new: HICON) {
 pub fn install(hwnd: HWND) {
     let m = wide("TaskbarCreated");
     TASKBAR_CREATED.store(unsafe { RegisterWindowMessageW(m.as_ptr()) }, Relaxed);
+    // When the app runs elevated, UIPI drops messages from the (non-elevated) taskbar: allow
+    // exactly the tray callback and TaskbarCreated, nothing else.
+    {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{ChangeWindowMessageFilterEx, MSGFLT_ALLOW};
+        unsafe {
+            ChangeWindowMessageFilterEx(hwnd, WM_TRAY, MSGFLT_ALLOW, std::ptr::null_mut());
+            ChangeWindowMessageFilterEx(hwnd, TASKBAR_CREATED.load(Relaxed), MSGFLT_ALLOW, std::ptr::null_mut());
+        }
+    }
     let s = state_from(STATE.load(Relaxed));
     let icon = make_icon(s);
     let n = nid(hwnd, s, icon);

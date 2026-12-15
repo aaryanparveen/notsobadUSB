@@ -72,7 +72,34 @@ pub fn elevation_for(action: &str, args: &str) -> Result<(std::path::PathBuf, St
     })
 }
 
+/// Starts this exe again elevated with the same arguments (the app's "Run as administrator").
+/// Returns false if the prompt was declined or failed.
+pub fn relaunch_elevated(args: &[String]) -> bool {
+    let Ok(exe) = std::env::current_exe() else { return false };
+    let params: Vec<String> = args.iter().filter(|a| a.starts_with("--") && a.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')).cloned().collect();
+    let file = wide(&exe.display().to_string());
+    let p = wide(&params.join(" "));
+    let verb = wide("runas");
+    let mut sei: SHELLEXECUTEINFOW = unsafe { std::mem::zeroed() };
+    sei.cbSize = std::mem::size_of::<SHELLEXECUTEINFOW>() as u32;
+    sei.fMask = SEE_MASK_NOASYNC;
+    sei.lpVerb = verb.as_ptr();
+    sei.lpFile = file.as_ptr();
+    sei.lpParameters = p.as_ptr();
+    sei.nShow = 1; // SW_SHOWNORMAL
+    unsafe { ShellExecuteExW(&mut sei) != 0 }
+}
+
 pub fn run_elevated(exe: &std::path::Path, args: &str) -> Result<u32, String> {
+    // Already admin (Run as administrator): start the helper directly, no prompt.
+    if super::is_elevated() {
+        use std::os::windows::process::CommandExt;
+        return std::process::Command::new(exe)
+            .raw_arg(args)
+            .status()
+            .map(|s| s.code().unwrap_or(EXIT_ERROR as i32) as u32)
+            .map_err(|e| format!("could not start the helper: {e}"));
+    }
     let file = wide(&exe.display().to_string());
     let params = wide(args);
     let verb = wide("runas");
@@ -153,15 +180,10 @@ fn fail(s: &str) -> u32 {
     EXIT_ERROR
 }
 
-/// Takes the gate lock for a change; refuses while another change runs. A squatted lock
-/// name never blocks (turning the gate off must always work): logged and ignored.
+/// Takes the gate lock for a change; refuses while another change runs.
 fn take_lock() -> Result<super::Lock, u32> {
     match super::lock(120_000) {
         super::Lock::Busy => Err(fail("another gate change is still running; try again in a minute")),
-        l @ super::Lock::Squatted => {
-            log_line("WARNING: the gate lock name is held by a non-admin object; continuing without it");
-            Ok(l)
-        }
         l => Ok(l),
     }
 }
@@ -267,26 +289,38 @@ pub fn cli(args: &[String]) -> u32 {
                     EXIT_ERROR
                 }
             };
-            let _g = super::lock(120_000);
-            if policy::phase() == policy::Phase::On {
-                if let Err(e) = super::service::start() {
-                    show("notsobadUSB gate", &format!("the gate is on, but its service did not start: {e}"), true);
+            let on = {
+                let _g = super::lock(120_000);
+                let on = policy::phase() == policy::Phase::On;
+                if on {
+                    if let Err(e) = super::service::start() {
+                        show("notsobadUSB gate", &format!("the gate is on, but its service did not start: {e}"), true);
+                    }
                 }
-            } else if let Err(e) = cleanup_if_off(&mut log) {
-                show("notsobadUSB gate", &e, true);
+                on
+            };
+            // Off: remove everything (after releasing the lock, whose file lives in the folder).
+            if !on {
+                if let Err(e) = cleanup_if_off(&mut log) {
+                    show("notsobadUSB gate", &e, true);
+                }
             }
             code
         }
         // Off: normally from the installed copy (removes itself after exit); also from the
         // app's exe, so a missing helper never blocks turning the gate off.
         "disable" | "uninstall" => {
-            let _g = match take_lock() {
-                Ok(l) => l,
-                Err(code) => return code,
-            };
             log_line("disable requested");
-            if let Err(e) = policy::disable(&mut log) {
-                return fail(&e);
+            {
+                // Turning the gate off must always be possible: if the lock stays busy, go
+                // ahead (recover() inside makes the restore idempotent) and say so.
+                let _g = super::lock(120_000);
+                if _g.busy() {
+                    log_line("WARNING: another gate change held the lock for 2 minutes; turning off anyway");
+                }
+                if let Err(e) = policy::disable(&mut log) {
+                    return fail(&e);
+                }
             }
             if let Err(e) = cleanup_if_off(&mut log) {
                 return fail(&format!("gate off and previous policy restored, but: {e}"));

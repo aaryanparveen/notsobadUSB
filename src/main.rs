@@ -21,14 +21,34 @@ fn main() -> eframe::Result {
     }
 
     // One instance per user session: a second launch just shows the first one's window.
+    // (An elevated first instance's mutex cannot be opened by a non-elevated launch: access
+    // denied also means "already running".)
+    use windows_sys::Win32::Foundation::{ERROR_ACCESS_DENIED, ERROR_ALREADY_EXISTS, GetLastError};
     let name = notsobadusb::win::wide("Local\\notsobadUSB.single-instance");
-    let mutex = unsafe { windows_sys::Win32::System::Threading::CreateMutexW(std::ptr::null(), 0, name.as_ptr()) };
-    if unsafe { windows_sys::Win32::Foundation::GetLastError() } == windows_sys::Win32::Foundation::ERROR_ALREADY_EXISTS {
+    let show_existing = || {
         let cls = notsobadusb::win::wide("notsobadUSB.watch");
         let h = unsafe { windows_sys::Win32::UI::WindowsAndMessaging::FindWindowW(cls.as_ptr(), std::ptr::null()) };
         if !h.is_null() {
             unsafe { windows_sys::Win32::UI::WindowsAndMessaging::PostMessageW(h, notsobadusb::tray::WM_TRAY, 0, windows_sys::Win32::UI::WindowsAndMessaging::WM_LBUTTONUP as isize) };
         }
+    };
+    let probe = unsafe { windows_sys::Win32::System::Threading::OpenMutexW(windows_sys::Win32::System::Threading::SYNCHRONIZATION_SYNCHRONIZE, 0, name.as_ptr()) };
+    if !probe.is_null() || unsafe { GetLastError() } == ERROR_ACCESS_DENIED {
+        if !probe.is_null() {
+            unsafe { windows_sys::Win32::Foundation::CloseHandle(probe) };
+        }
+        show_existing();
+        return Ok(());
+    }
+    // Run as administrator: relaunch elevated (one UAC prompt) and let that copy run. If the
+    // prompt is declined, carry on without admin rights.
+    if Settings::load().run_as_admin && !notsobadusb::gate::is_elevated() && notsobadusb::gate::elevate::relaunch_elevated(&args) {
+        return Ok(());
+    }
+    let mutex = unsafe { windows_sys::Win32::System::Threading::CreateMutexW(std::ptr::null(), 0, name.as_ptr()) };
+    let e = unsafe { GetLastError() };
+    if e == ERROR_ALREADY_EXISTS || (mutex.is_null() && e == ERROR_ACCESS_DENIED) {
+        show_existing();
         return Ok(());
     }
     let _keep = mutex;
