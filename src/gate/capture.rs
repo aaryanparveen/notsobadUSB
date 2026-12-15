@@ -82,6 +82,18 @@ fn open(instance: &str) -> Result<DevInfo, String> {
 
 const INVALID_HANDLE_VALUE: isize = -1;
 
+/// True if a process with this ID is still running.
+fn process_alive(pid: u32) -> bool {
+    use windows_sys::Win32::System::Threading::{GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
+    let h = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+    if h.is_null() {
+        return false;
+    }
+    let h = crate::win::Handle(h);
+    let mut code = 0u32;
+    unsafe { GetExitCodeProcess(h.0, &mut code) != 0 && code == 259 /* STILL_ACTIVE */ }
+}
+
 fn last() -> u32 {
     unsafe { windows_sys::Win32::Foundation::GetLastError() }
 }
@@ -90,6 +102,10 @@ fn last() -> u32 {
 /// stays persistently disabled, so it never runs; it is uninstalled when found.
 pub fn recover(log: Log) {
     let Some(k) = reg::open(RECORD, false) else { return };
+    // A capture that is running right now is not a leftover: its helper owns it.
+    if k.dword("Pid").is_some_and(process_alive) {
+        return;
+    }
     let Some(instance) = k.sz("Instance") else {
         drop(k);
         reg::delete_tree(RECORD);
@@ -458,6 +474,7 @@ pub fn session(instance: &str, fingerprint: &str, out: &Out, stop: &std::sync::a
     let rec = reg::create(RECORD).map_err(|e| format!("record: error {e}"))?;
     rec.set_sz("Instance", instance).map_err(|e| format!("record: error {e}"))?;
     rec.set_sz("Phase", "Arming").map_err(|e| format!("record: error {e}"))?;
+    let _ = rec.set_dword("Pid", std::process::id());
     rec.flush();
 
     let mut report = Vec::new();
@@ -494,23 +511,20 @@ pub fn session(instance: &str, fingerprint: &str, out: &Out, stop: &std::sync::a
             threads.push(std::thread::spawn(move || {
                 let stop = unsafe { &*(stop_ptr as *const std::sync::atomic::AtomicBool) };
                 let mut buf = vec![0u8; max];
-                let mut errors = 0;
                 while !stop.load(Ordering::Acquire) {
                     let mut got = 0u32;
                     let ok = unsafe { WinUsb_ReadPipe(h as _, pipe, buf.as_mut_ptr(), buf.len() as u32, &mut got, std::ptr::null()) } != 0;
                     if ok {
-                        errors = 0;
                         if got > 0 && tx.send((idx, buf[..got as usize].to_vec())).is_err() {
                             break;
                         }
-                    } else if last() == 121 {
-                        continue; // ERROR_SEM_TIMEOUT: nothing sent in 500 ms
-                    } else {
-                        errors += 1;
-                        if errors > 20 {
-                            break; // unplugged or gone
-                        }
-                        std::thread::sleep(std::time::Duration::from_millis(50));
+                        continue;
+                    }
+                    match last() {
+                        121 => {} // ERROR_SEM_TIMEOUT: nothing sent in 500 ms
+                        // The device itself is gone (unplugged, or it re-enumerated as something else).
+                        1167 | 22 | 995 | 6 => break, // DEVICE_NOT_CONNECTED, BAD_COMMAND, OPERATION_ABORTED, INVALID_HANDLE
+                        _ => std::thread::sleep(std::time::Duration::from_millis(100)), // anything else: keep reading
                     }
                 }
             }));
@@ -518,21 +532,15 @@ pub fn session(instance: &str, fingerprint: &str, out: &Out, stop: &std::sync::a
         drop(tx);
         let mut decoders: Vec<super::hidcap::KeyDecoder> = hids.iter().map(|_| Default::default()).collect();
         let (mut moves, mut mx, mut my, mut last_mouse, mut clicks) = (0u32, 0i32, 0i32, 0u64, 0u32);
-        let (mut keys, mut reports) = (0u32, 0u64);
-        let started = crate::win::tick_ms();
+        let mut keys = 0u32;
+        // Runs until you stop it (the app closes our stdin) or the device is really gone. No time
+        // or volume limit: the app caps what it keeps on screen.
         let end_reason = loop {
             if stop.load(Ordering::Acquire) {
-                break "stopped";
-            }
-            if crate::win::tick_ms() - started > 30 * 60_000 {
-                break "30 minutes passed";
+                break "stopped by you";
             }
             match rx.recv_timeout(std::time::Duration::from_millis(250)) {
                 Ok((idx, data)) => {
-                    reports += 1;
-                    if reports > 200_000 {
-                        break "it sent too much (flood), stopped reading";
-                    }
                     let l = hids[idx].layout;
                     let (id, payload) = if l.uses_ids { (data.first().copied(), &data[1.min(data.len())..]) } else { (None, &data[..]) };
                     let is_kb = if l.uses_ids { id.is_some() && id == l.keyboard_id } else { l.has_keyboard && !l.has_mouse };
@@ -557,7 +565,7 @@ pub fn session(instance: &str, fingerprint: &str, out: &Out, stop: &std::sync::a
                     }
                 }
                 Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
-                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break "the device went away",
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break "the device was unplugged or re-enumerated",
             }
             let now = crate::win::tick_ms();
             if moves > 0 && now - last_mouse > 500 {

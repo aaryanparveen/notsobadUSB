@@ -110,6 +110,8 @@ pub struct App {
     pub dock_collapsed: bool,
     /// The running capture helper (device ID, process), if any. Only one at a time.
     pub capture_proc: Option<(String, std::process::Child)>,
+    /// When each device's last capture ended (tick ms): no automatic restart right after.
+    pub capture_ended: std::collections::HashMap<String, u64>,
     /// The shield as read at the start of this frame.
     pub sh: Shield,
     /// Dev mode (sample data and/or screenshot capture).
@@ -155,6 +157,7 @@ impl App {
             prop_filter: String::new(),
             dock_collapsed: false,
             capture_proc: None,
+            capture_ended: Default::default(),
             sh,
             dev: None,
         }
@@ -186,6 +189,7 @@ impl App {
             prop_filter: String::new(),
             dock_collapsed: dev.fold,
             capture_proc: None,
+            capture_ended: Default::default(),
             sh,
             dev: Some(dev),
         }
@@ -392,10 +396,13 @@ impl App {
                         e.shared.disallow_root(id);
                     }
                 }
-                Event::Capture { kind, .. } if kind == "END" => {
+                Event::Capture { root, kind, .. } if kind == "END" => {
                     if let Some((_, mut c)) = self.capture_proc.take() {
                         let _ = c.wait();
                     }
+                    // Its teardown re-detects the device; don't start another capture of it
+                    // straight away (it would look like a fresh plug-in).
+                    self.capture_ended.insert(root.to_uppercase(), crate::win::tick_ms());
                 }
                 Event::KeyboardsTrusted(ids) => {
                     for id in ids {
@@ -597,7 +604,9 @@ impl eframe::App for App {
             });
             // With a keyboard or mouse in it, start capturing straight away (setting, on by
             // default): it shows what the device tries to type while it stays quarantined.
-            let auto = waiting.and_then(|d| d.report.clone()).filter(|r| self.settings.auto_capture && crate::gate::has_hid(r) && crate::gate::is_elevated());
+            let now = crate::win::tick_ms();
+            let recently = waiting.is_some_and(|d| self.capture_ended.get(&d.id).is_some_and(|t| now.saturating_sub(*t) < 20_000));
+            let auto = waiting.and_then(|d| d.report.clone()).filter(|r| self.settings.auto_capture && crate::gate::has_hid(r) && crate::gate::is_elevated() && !recently);
             if let Some(id) = waiting.map(|d| d.id.clone()) {
                 self.model.gate_announced.insert(id.clone());
                 self.model.selected = Some(id.clone());
