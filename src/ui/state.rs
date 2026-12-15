@@ -1,0 +1,443 @@
+//! UI-side model: devices, holds, key captures and the timeline, fed by engine events.
+//! Device inspection runs on a worker thread; the UI thread never blocks on I/O.
+
+use std::collections::{BTreeSet, VecDeque};
+use std::sync::Arc;
+use std::sync::mpsc::{Receiver, Sender, channel};
+
+use crate::device::{self, DeviceReport, risk::Behaviour};
+use crate::engine::keymap::{self, Token};
+use crate::engine::{AlertLevel, BlockReason, Event, IfaceClass, KeyEvent, Stamped, TimingRule};
+use crate::win::tick_ms;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Origin {
+    /// Present when the shield was armed.
+    Baseline,
+    /// Arrived after arming.
+    New,
+}
+
+pub struct DeviceEntry {
+    pub id: String,
+    pub origin: Origin,
+    pub present: bool,
+    pub first_seen: String,
+    pub surfaces: BTreeSet<IfaceClassKey>,
+    pub report: Option<Arc<DeviceReport>>,
+    pub inspecting: bool,
+    /// Re-inspect once things settle (tick ms of last change).
+    pub dirty_since: Option<u64>,
+    pub keys_while_held: u32,
+    pub burst: Option<(TimingRule, u32)>,
+    pub held_keyboard: bool,
+    pub letters: String,
+}
+
+/// IfaceClass as an orderable key.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+pub struct IfaceClassKey(pub u8);
+
+impl IfaceClassKey {
+    pub fn of(c: IfaceClass) -> Self {
+        IfaceClassKey(c as u8)
+    }
+}
+
+impl DeviceEntry {
+    pub fn title(&self) -> String {
+        self.report.as_ref().map(|r| r.title.clone()).unwrap_or_else(|| short_id(&self.id))
+    }
+    pub fn behaviour(&self) -> Behaviour {
+        Behaviour {
+            is_new: self.origin == Origin::New,
+            keys_while_held: self.keys_while_held,
+            typing_burst: self.burst.is_some(),
+            burst_avg_ms: self.burst.map(|b| b.1),
+        }
+    }
+}
+
+pub fn short_id(id: &str) -> String {
+    let (v, p, _) = device::report::parse_ids(id);
+    match (v, p) {
+        (Some(v), Some(p)) => format!("USB device {v:04X}:{p:04X}"),
+        _ => id.to_string(),
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum RowIcon {
+    Check,
+    Info,
+    Warn,
+    Danger,
+    Lock,
+    ArrowIn,
+    ArrowOut,
+    Volume,
+    Keycap,
+    Shield,
+}
+
+pub struct TimelineRow {
+    pub clock: String,
+    pub stamp: String,
+    pub icon: RowIcon,
+    pub title: String,
+    pub detail: String,
+    pub tone: u8, // 0 normal, 1 caution, 2 danger, 3 good
+}
+
+pub struct Hold {
+    pub reason: BlockReason,
+    pub started_clock: String,
+    pub started_tick: u64,
+    pub ended_clock: Option<String>,
+    pub keys: Vec<KeyEvent>,
+    pub threat: bool,
+    pub released: bool,
+}
+
+impl Hold {
+    pub fn tokens(&self) -> Vec<Token> {
+        keymap::decode(&self.keys)
+    }
+    pub fn keydowns(&self) -> usize {
+        self.keys.iter().filter(|k| !k.up).count()
+    }
+    /// Median gap between key-downs (ms), from the hook's tick stamps.
+    pub fn median_gap_ms(&self) -> Option<u64> {
+        let downs: Vec<u64> = self.keys.iter().filter(|k| !k.up).map(|k| k.tick).collect();
+        if downs.len() < 3 {
+            return None;
+        }
+        let mut gaps: Vec<u64> = downs.windows(2).map(|w| w[1].saturating_sub(w[0])).collect();
+        gaps.sort_unstable();
+        Some(gaps[gaps.len() / 2])
+    }
+}
+
+pub struct Toast {
+    pub title: String,
+    pub body: String,
+    pub tone: u8,
+    pub at: u64,
+    pub show_keys: bool,
+}
+
+pub struct Model {
+    pub devices: Vec<DeviceEntry>,
+    pub selected: Option<String>,
+    pub timeline: VecDeque<TimelineRow>,
+    pub hold: Option<Hold>,
+    pub last_hold: Option<Hold>,
+    pub unlock_code: Option<u32>,
+    pub selftest: Option<(bool, String, bool)>,
+    pub hook_ok: bool,
+    pub watch_ok: bool,
+    pub baseline: usize,
+    pub armed_clock: Option<String>,
+    pub toast: Option<Toast>,
+    pub takeover: bool,
+    pub muted: bool,
+    pub events_total: usize,
+    pub notes: Vec<String>,
+    pub trusted_now: Vec<String>,
+    req_tx: Sender<(String, Behaviour)>,
+    res_rx: Receiver<(String, Arc<DeviceReport>)>,
+}
+
+impl Model {
+    pub fn new(ctx: eframe::egui::Context) -> Model {
+        let (req_tx, req_rx) = channel::<(String, Behaviour)>();
+        let (res_tx, res_rx) = channel::<(String, Arc<DeviceReport>)>();
+        let _ = std::thread::Builder::new().name("goodusb-inspect".into()).spawn(move || {
+            while let Ok((id, b)) = req_rx.recv() {
+                let r = Arc::new(device::inspect(&id, &b));
+                if res_tx.send((id, r)).is_err() {
+                    break;
+                }
+                ctx.request_repaint();
+            }
+        });
+        let mut m = Model {
+            devices: Vec::new(),
+            selected: None,
+            timeline: VecDeque::new(),
+            hold: None,
+            last_hold: None,
+            unlock_code: None,
+            selftest: None,
+            hook_ok: false,
+            watch_ok: false,
+            baseline: 0,
+            armed_clock: None,
+            toast: None,
+            takeover: false,
+            muted: false,
+            events_total: 0,
+            notes: Vec::new(),
+            trusted_now: Vec::new(),
+            req_tx,
+            res_rx,
+        };
+        for id in device::present_usb_devices() {
+            m.devices.push(DeviceEntry {
+                id: id.clone(),
+                origin: Origin::Baseline,
+                present: true,
+                first_seen: crate::win::local_clock()[..5].to_string(),
+                surfaces: BTreeSet::new(),
+                report: None,
+                inspecting: false,
+                dirty_since: Some(0),
+                keys_while_held: 0,
+                burst: None,
+                held_keyboard: false,
+                letters: String::new(),
+            });
+        }
+        m.selected = m.devices.first().map(|d| d.id.clone());
+        m
+    }
+
+    pub fn device(&self, id: &str) -> Option<&DeviceEntry> {
+        self.devices.iter().find(|d| d.id.eq_ignore_ascii_case(id))
+    }
+    fn device_mut(&mut self, id: &str) -> Option<&mut DeviceEntry> {
+        self.devices.iter_mut().find(|d| d.id.eq_ignore_ascii_case(id))
+    }
+    pub fn selected_device(&self) -> Option<&DeviceEntry> {
+        self.selected.as_deref().and_then(|s| self.device(s))
+    }
+
+    fn push_row(&mut self, s: &Stamped, icon: RowIcon, title: impl Into<String>, detail: impl Into<String>, tone: u8) {
+        self.timeline.push_front(TimelineRow { clock: s.clock.clone(), stamp: s.stamp.clone(), icon, title: title.into(), detail: detail.into(), tone });
+        if self.timeline.len() > 500 {
+            self.timeline.pop_back();
+        }
+    }
+
+    /// Re-inspect devices whose state settled; collect finished reports.
+    pub fn pump(&mut self) {
+        while let Ok((id, r)) = self.res_rx.try_recv() {
+            if let Some(d) = self.device_mut(&id) {
+                d.inspecting = false;
+                d.report = Some(r);
+            }
+        }
+        let now = tick_ms();
+        let mut todo = Vec::new();
+        for d in self.devices.iter_mut() {
+            if d.inspecting || !d.present {
+                continue;
+            }
+            if let Some(t) = d.dirty_since {
+                if now.saturating_sub(t) >= 500 {
+                    d.dirty_since = None;
+                    d.inspecting = true;
+                    todo.push((d.id.clone(), d.behaviour()));
+                }
+            }
+        }
+        for t in todo {
+            let _ = self.req_tx.send(t);
+        }
+    }
+
+    pub fn needs_pump(&self) -> bool {
+        self.devices.iter().any(|d| d.inspecting || (d.present && d.dirty_since.is_some()))
+    }
+
+    pub fn reinspect(&mut self, id: &str) {
+        if let Some(d) = self.device_mut(id) {
+            d.dirty_since = Some(0);
+        }
+    }
+
+    pub fn apply(&mut self, s: Stamped) {
+        self.events_total += 1;
+        match &s.ev {
+            Event::Armed { baseline } => {
+                self.baseline = *baseline;
+                self.armed_clock = Some(s.clock[..5].to_string());
+                for d in self.devices.iter_mut() {
+                    if d.present {
+                        d.origin = Origin::Baseline;
+                    }
+                }
+                self.push_row(&s, RowIcon::Shield, "Shield armed", format!("{baseline} devices in the baseline"), 3);
+            }
+            Event::Disarmed => {
+                self.armed_clock = None;
+                self.unlock_code = None;
+                self.takeover = false;
+                self.push_row(&s, RowIcon::Info, "Shield off", "keyboard hook removed", 1);
+            }
+            Event::HookInstalled { ok, err } => {
+                self.hook_ok = *ok;
+                if !ok {
+                    self.push_row(&s, RowIcon::Danger, "Keyboard hook failed", format!("SetWindowsHookEx error {err}"), 2);
+                }
+            }
+            Event::WatchRegistered { ok } => self.watch_ok = *ok,
+            Event::SelfTest { ok, elevated_fg } => {
+                self.selftest = Some((*ok, s.clock[..5].to_string(), *elevated_fg));
+                if !ok {
+                    let why = if *elevated_fg { "an elevated window is in front (UIPI hides keys from the hook)" } else { "hook did not see the test key; re-installing" };
+                    self.push_row(&s, RowIcon::Warn, "Self-test failed", why, 1);
+                }
+            }
+            Event::Iface(i) => {
+                let root = i.usb_root.clone();
+                if let Some(root) = root {
+                    let clock = s.clock[..5].to_string();
+                    let exists = self.device(&root).is_some();
+                    if i.arrival && !exists {
+                        self.devices.insert(
+                            0,
+                            DeviceEntry {
+                                id: root.clone(),
+                                origin: Origin::New,
+                                present: true,
+                                first_seen: clock,
+                                surfaces: BTreeSet::new(),
+                                report: None,
+                                inspecting: false,
+                                dirty_since: Some(tick_ms()),
+                                keys_while_held: 0,
+                                burst: None,
+                                held_keyboard: false,
+                                letters: String::new(),
+                            },
+                        );
+                        self.selected = Some(root.clone());
+                        self.push_row(&s, RowIcon::ArrowIn, "Device connected", format!("{} · {}", short_id(&root), i.class.label().to_lowercase()), 0);
+                    }
+                    if let Some(d) = self.device_mut(&root) {
+                        if i.arrival {
+                            d.present = true;
+                            d.surfaces.insert(IfaceClassKey::of(i.class));
+                            if i.class == IfaceClass::Keyboard && i.is_new {
+                                d.held_keyboard = true;
+                            }
+                            d.dirty_since = Some(tick_ms());
+                        } else if i.class == IfaceClass::UsbDevice && i.instance.eq_ignore_ascii_case(&root) {
+                            d.present = false;
+                            d.held_keyboard = false;
+                        }
+                    }
+                    if !i.arrival && i.class == IfaceClass::UsbDevice && i.instance.eq_ignore_ascii_case(&root) {
+                        self.push_row(&s, RowIcon::ArrowOut, "Device removed", short_id(&root), 0);
+                    }
+                }
+            }
+            Event::Volume { arrival, letters } => {
+                if *arrival {
+                    self.push_row(&s, RowIcon::Volume, format!("Volume mounted · {letters}:"), "Windows assigned a drive letter", 0);
+                    // Attribute to the most recent new storage device.
+                    if let Some(d) = self.devices.iter_mut().find(|d| d.origin == Origin::New && d.present) {
+                        d.letters = letters.clone();
+                        d.dirty_since = Some(tick_ms());
+                    }
+                }
+            }
+            Event::BlockStart { reason, .. } => {
+                self.hold = Some(Hold { reason: *reason, started_clock: s.clock.clone(), started_tick: s.tick, ended_clock: None, keys: Vec::new(), threat: reason.is_threat(), released: false });
+                let tone = if reason.is_threat() { 2 } else { 1 };
+                self.push_row(&s, RowIcon::Lock, "Keyboard held", reason.label(), tone);
+                if reason.is_threat() {
+                    self.takeover = true;
+                }
+            }
+            Event::BlockExtended { reason, .. } => {
+                if let Some(h) = self.hold.as_mut() {
+                    if reason.is_threat() {
+                        h.threat = true;
+                        h.reason = *reason;
+                        self.takeover = true;
+                    }
+                }
+            }
+            Event::BlockEnd { keys, threat, released } => {
+                if let Some(mut h) = self.hold.take() {
+                    h.ended_clock = Some(s.clock.clone());
+                    h.released = *released;
+                    let human = h.median_gap_ms().map(|m| m >= 60).unwrap_or(true);
+                    let (title, tone) = if *threat {
+                        ("Hold ended · threat", 2)
+                    } else if *keys == 0 {
+                        ("Hold ended · looks clean", 3)
+                    } else if human {
+                        ("Hold ended · human-paced keys", 3)
+                    } else {
+                        ("Hold ended · machine-paced keys", 2)
+                    };
+                    let detail = format!("{keys} keys held{}", h.median_gap_ms().map(|m| format!(", median {m} ms")).unwrap_or_default());
+                    self.push_row(&s, if tone == 2 { RowIcon::Danger } else { RowIcon::Check }, title, detail.clone(), tone);
+                    self.toast = Some(Toast {
+                        title: if tone == 2 { "Blocked activity".into() } else { "Looks clean".into() },
+                        body: if *keys == 0 {
+                            "Your keyboard is back. Nothing tried to type during the hold.".into()
+                        } else {
+                            format!("Your keyboard is back; {keys} keys typed during the hold were held, not delivered.")
+                        },
+                        tone,
+                        at: tick_ms(),
+                        show_keys: *keys > 0,
+                    });
+                    self.last_hold = Some(h);
+                }
+                self.takeover = false;
+                self.unlock_code = None;
+            }
+            Event::Key(k) => {
+                if let Some(h) = self.hold.as_mut() {
+                    if h.keys.len() < 20_000 {
+                        h.keys.push(*k);
+                    }
+                }
+                // Attribute to held devices (the hook cannot tell keyboards apart).
+                if !k.up {
+                    for d in self.devices.iter_mut().filter(|d| d.held_keyboard && d.present) {
+                        d.keys_while_held += 1;
+                    }
+                }
+            }
+            Event::Burst { rule, ms } => {
+                self.push_row(&s, RowIcon::Danger, "Typing rule fired", format!("{} · {ms} ms", rule.label()), 2);
+                for d in self.devices.iter_mut().filter(|d| d.origin == Origin::New && d.present && d.surfaces.contains(&IfaceClassKey::of(IfaceClass::Keyboard))) {
+                    d.burst = Some((*rule, *ms));
+                    d.dirty_since = Some(tick_ms());
+                }
+                self.takeover = true;
+            }
+            Event::UnlockCode(c) => self.unlock_code = Some(*c),
+            Event::CodeAccepted(_) => {
+                self.unlock_code = None;
+                self.push_row(&s, RowIcon::Check, "Unlock code accepted", "keyboard trusted by you", 3);
+            }
+            Event::KeyboardsTrusted(ids) => {
+                self.trusted_now.extend(ids.iter().cloned());
+                for d in self.devices.iter_mut() {
+                    d.held_keyboard = false;
+                }
+            }
+            Event::LockWorkstation { why } => self.push_row(&s, RowIcon::Lock, "Workstation locked", *why, 2),
+            Event::Alert { level, class, instance } => {
+                let (tone, icon) = if *level == AlertLevel::Danger { (2, RowIcon::Danger) } else { (1, RowIcon::Warn) };
+                self.push_row(&s, icon, format!("New {}", class.label().to_lowercase()), instance.clone(), tone);
+            }
+            Event::KeyboardGone { instance } => {
+                self.push_row(&s, RowIcon::ArrowOut, "Unknown keyboard removed", instance.clone(), 0);
+                if self.hold.as_ref().map(|h| h.reason == BlockReason::NewKeyboard).unwrap_or(false) {
+                    self.takeover = false;
+                }
+            }
+            Event::Note(n) => self.notes.push(n.clone()),
+            Event::CodeExhausted => {}
+            Event::RunSelfTest | Event::ShowWindow | Event::Tray(_) | Event::Quit => {}
+        }
+    }
+}

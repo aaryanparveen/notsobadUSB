@@ -1,10 +1,49 @@
 #![windows_subsystem = "windows"]
 
+use eframe::egui;
+use goodusb::engine::Engine;
+use goodusb::settings::Settings;
+use goodusb::ui::{App, gfx, theme};
+
 fn main() -> eframe::Result {
-    let options = eframe::NativeOptions::default();
-    eframe::run_simple_native("goodUSB", options, |ctx, _frame| {
-        eframe::egui::CentralPanel::default().show(ctx, |ui| {
-            ui.label("goodUSB");
-        });
-    })
+    // One instance per user session: a second launch just shows the first one's window.
+    let name = goodusb::win::wide("Local\\goodUSB.single-instance");
+    let mutex = unsafe { windows_sys::Win32::System::Threading::CreateMutexW(std::ptr::null(), 0, name.as_ptr()) };
+    if unsafe { windows_sys::Win32::Foundation::GetLastError() } == windows_sys::Win32::Foundation::ERROR_ALREADY_EXISTS {
+        let cls = goodusb::win::wide("goodUSB.watch");
+        let h = unsafe { windows_sys::Win32::UI::WindowsAndMessaging::FindWindowW(cls.as_ptr(), std::ptr::null()) };
+        if !h.is_null() {
+            unsafe { windows_sys::Win32::UI::WindowsAndMessaging::PostMessageW(h, goodusb::tray::WM_TRAY, 0, windows_sys::Win32::UI::WindowsAndMessaging::WM_LBUTTONUP as isize) };
+        }
+        return Ok(());
+    }
+    let _keep = mutex;
+
+    let tray_start = std::env::args().any(|a| a == "--tray");
+    let mut settings = Settings::load();
+    // Testing/inspection only: start without installing the keyboard hook.
+    if std::env::args().any(|a| a == "--disarmed") {
+        settings.start_armed = false;
+    }
+    let options = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default()
+            .with_title("goodUSB")
+            .with_inner_size([1280.0, 800.0])
+            .with_min_inner_size([1024.0, 680.0])
+            .with_decorations(false)
+            .with_resizable(true)
+            .with_visible(!tray_start)
+            .with_icon(gfx::app_icon(48, theme::MINT)),
+        vsync: true,
+        ..Default::default()
+    };
+    eframe::run_native(
+        "goodUSB",
+        options,
+        Box::new(move |cc| {
+            let ctx = cc.egui_ctx.clone();
+            let (engine, rx) = Engine::start(Box::new(move || ctx.request_repaint()));
+            Ok(Box::new(App::new(cc, engine, rx, settings)))
+        }),
+    )
 }

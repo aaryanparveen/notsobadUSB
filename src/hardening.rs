@@ -1,7 +1,11 @@
 //! Storage hardening toggles that work for the current user WITHOUT admin rights.
 //!
-//! - AutoRun off for every drive type (`NoDriveTypeAutoRun = 0xFF`, per-user policy).
 //! - AutoPlay off (`DisableAutoplay = 1`), so inserting a stick never opens a handler.
+//!
+//! `NoDriveTypeAutoRun` lives under a Policies key that is read-only for standard users
+//! on current Windows builds (verified on this machine), so AutoRun and the other machine
+//! policies (deny execute/write, device-install gate) belong to the privileged service.
+//! A toggle only reports "on" after reading the value back.
 //!
 //! The previous values are recorded so turning a toggle off restores them exactly.
 //! Machine-wide controls (deny execute/write on removable disks, device-install policy)
@@ -62,7 +66,8 @@ pub enum Toggle {
 }
 
 impl Toggle {
-    pub const ALL: [Toggle; 2] = [Toggle::AutoRunOff, Toggle::AutoPlayOff];
+    /// Toggles a standard user can actually set. (`AutoRunOff` needs HKLM: service only.)
+    pub const ALL: [Toggle; 1] = [Toggle::AutoPlayOff];
 
     fn loc(self) -> (&'static str, &'static str, u32) {
         match self {
@@ -83,7 +88,13 @@ impl Toggle {
         read_dword(k, n) == Some(want)
     }
 
+    /// Sets the toggle and returns whether the read-back state matches the request.
     pub fn set(self, on: bool) -> bool {
+        self.set_inner(on);
+        self.is_on() == on
+    }
+
+    fn set_inner(self, on: bool) -> bool {
         let (k, n, want) = self.loc();
         let backup_name = format!("{n}");
         if on {

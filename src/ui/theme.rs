@@ -90,7 +90,7 @@ pub fn semibold() -> FontFamily {
     FontFamily::Name("semibold".into())
 }
 
-pub fn ui(size: f32) -> FontId {
+pub fn uif(size: f32) -> FontId {
     FontId::new(size, FontFamily::Proportional)
 }
 pub fn ui_strong(size: f32) -> FontId {
@@ -153,32 +153,17 @@ pub fn install_fonts(ctx: &egui::Context) {
     add("cascadia", "CascadiaMono.ttf", mono(), true);
     add("consolas", "consola.ttf", mono(), false);
     add("segoe-sym", "seguisym.ttf", FontFamily::Proportional, false);
-    // Every named family falls back to the defaults so no glyph renders as tofu.
-    let defaults = egui::FontDefinitions::default();
+    // Every named family falls back to Segoe UI and then egui's defaults (no tofu).
+    let prop = fonts.families.get(&FontFamily::Proportional).cloned().unwrap_or_default();
     for fam in [lb(), mono(), semibold()] {
         let list = fonts.families.entry(fam).or_default();
-        if let Some(def) = defaults.families.get(&FontFamily::Proportional) {
-            for d in def {
-                if !list.contains(d) {
-                    list.push(d.clone());
-                }
-            }
-        }
-        if !fonts.families.get(&FontFamily::Proportional).map(|l| l.is_empty()).unwrap_or(true) {
-            let prop = fonts.families[&FontFamily::Proportional].clone();
-            let list = fonts.families.get_mut(&lb_or(&fam)).unwrap();
-            for d in prop {
-                if !list.contains(&d) {
-                    list.push(d);
-                }
+        for d in &prop {
+            if !list.contains(d) {
+                list.push(d.clone());
             }
         }
     }
     ctx.set_fonts(fonts);
-}
-
-fn lb_or(f: &FontFamily) -> FontFamily {
-    f.clone()
 }
 
 /// egui visuals matched to the palette (for the few stock widgets we use: scroll bars, text edits).
