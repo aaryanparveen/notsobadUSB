@@ -34,7 +34,7 @@ impl Default for Settings {
             lock_s: 180,
             block_known_keyboards: true,
             typing_guard: true,
-            burst_keys: 5,
+            burst_keys: 3,
             burst_avg_ms: 20,
             journal_keys: false,
             selftest_every_s: 120,

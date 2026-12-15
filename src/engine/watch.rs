@@ -149,6 +149,9 @@ fn on_interface(arrival: bool, class_guid: GUID, path: String) {
         if class == IfaceClass::Keyboard {
             if is_new {
                 let code = shared.hold_keyboard(upper.clone());
+                // A keyboard can start typing before Windows announces its interface: show
+                // whatever got through in the last 3 s.
+                super::hook::request_slipped(3_000);
                 announce(BlockReason::NewKeyboard, cfg.lock_ms.load(Relaxed) as u64);
                 let _ = ctx.tx.send(Event::UnlockCode(code));
                 let _ = ctx.tx.send(Event::Alert { level: AlertLevel::Danger, class, instance: instance.clone() });

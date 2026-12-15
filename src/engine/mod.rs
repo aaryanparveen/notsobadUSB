@@ -173,6 +173,8 @@ pub enum Event {
     LockWorkstation { why: &'static str },
     /// A new unlock code for the held keyboard(s).
     UnlockCode(u32),
+    /// Keys that got through in the seconds before a threat was detected (memory only).
+    Slipped(Vec<KeyEvent>),
     Alert { level: AlertLevel, class: IfaceClass, instance: String },
     KeyboardGone { instance: String },
     Note(String),
@@ -266,7 +268,7 @@ impl Shared {
                 lock_ms: AtomicU32::new(180_000),
                 block_known_keyboards: AtomicBool::new(true),
                 typing_guard: AtomicBool::new(true),
-                burst_keys: AtomicU32::new(5),
+                burst_keys: AtomicU32::new(3),
                 burst_avg_ms: AtomicU32::new(20),
                 journal_keys: AtomicBool::new(false),
                 lock_on_burst: AtomicBool::new(true),
@@ -569,6 +571,7 @@ impl Engine {
         let tid = hook::spawn_thread();
         *self.hook_thread.lock().unwrap() = tid;
         self.send(Event::Armed { baseline: n });
+        self.hold_untrusted_keyboards();
         self.send(Event::RunSelfTest);
     }
 
@@ -580,6 +583,40 @@ impl Engine {
     }
 
     /// Turns the shield off. Refused (returns false) while `release_locked()`.
+    /// Zero trust for keyboards: an external USB keyboard that is already plugged in when the
+    /// shield arms is not "known" just because it was first. A BadUSB that enumerated before
+    /// arming (a Flipper switches to keyboard mode as soon as its BadUSB app opens, long before
+    /// Run) would otherwise type freely. Built-in and user-trusted keyboards are exempt.
+    fn hold_untrusted_keyboards(&self) {
+        use windows_sys::Win32::Devices::HumanInterfaceDevice::GUID_DEVINTERFACE_KEYBOARD;
+        let mut held = Vec::new();
+        for path in crate::device::cfg::interfaces_present(&GUID_DEVINTERFACE_KEYBOARD) {
+            let Some(inst) = crate::device::cfg::interface_instance(&path) else { continue };
+            let upper = inst.to_uppercase();
+            let trusted = self.shared.trusted.read().map(|t| t.contains(&upper)).unwrap_or(false);
+            if trusted || crate::device::cfg::is_internal(&inst) || crate::device::cfg::usb_root(&inst).is_none() {
+                continue;
+            }
+            held.push((inst, upper));
+        }
+        if held.is_empty() {
+            return;
+        }
+        let mut code = 0;
+        for (_, upper) in &held {
+            code = self.shared.hold_keyboard(upper.clone());
+        }
+        let lock = self.shared.cfg.lock_ms.load(Relaxed) as u64;
+        if let Some(started) = self.shared.block_for(lock, BlockReason::NewKeyboard) {
+            let until = self.shared.block_until.load(Acquire);
+            self.send(if started { Event::BlockStart { reason: BlockReason::NewKeyboard, until } } else { Event::BlockExtended { reason: BlockReason::NewKeyboard, until } });
+        }
+        self.send(Event::UnlockCode(code));
+        for (inst, _) in held {
+            self.send(Event::Alert { level: AlertLevel::Danger, class: IfaceClass::Keyboard, instance: inst });
+        }
+    }
+
     pub fn disarm(&self) -> bool {
         if !self.is_armed() {
             return true;

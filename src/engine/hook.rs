@@ -25,6 +25,40 @@ use super::{BlockReason, Event, KeyEvent, SELFTEST_MAGIC, SELFTEST_VK, Shared, T
 use crate::win::tick_ms;
 
 const WM_REINSTALL: u32 = WM_APP + 1;
+/// Asks the hook thread to report keys that passed in the last few seconds.
+const WM_SLIPPED: u32 = WM_APP + 2;
+
+/// The last keys that were allowed through, kept only so that when a threat is detected the
+/// user can see what slipped past before the block. Memory only, a few seconds deep.
+struct Recent {
+    keys: [Option<KeyEvent>; 48],
+    head: usize,
+}
+
+impl Recent {
+    const fn new() -> Self {
+        Recent { keys: [None; 48], head: 0 }
+    }
+    fn push(&mut self, k: KeyEvent) {
+        self.keys[self.head] = Some(k);
+        self.head = (self.head + 1) % self.keys.len();
+    }
+    /// Keys newer than `ms` milliseconds, oldest first; clears what it returns.
+    fn take_since(&mut self, ms: u64) -> Vec<KeyEvent> {
+        let now = tick_ms();
+        let n = self.keys.len();
+        let mut out = Vec::new();
+        for i in 0..n {
+            let idx = (self.head + i) % n;
+            if let Some(k) = self.keys[idx].take() {
+                if now.saturating_sub(k.tick) <= ms {
+                    out.push(k);
+                }
+            }
+        }
+        out
+    }
+}
 
 static SHARED: OnceLock<Arc<Shared>> = OnceLock::new();
 static TX: OnceLock<Sender<Event>> = OnceLock::new();
@@ -140,6 +174,7 @@ impl Detector {
 
 thread_local! {
     static DET: RefCell<Detector> = const { RefCell::new(Detector::new()) };
+    static RECENT: RefCell<Recent> = const { RefCell::new(Recent::new()) };
 }
 
 fn digit(vk: u32) -> Option<u8> {
@@ -260,6 +295,11 @@ unsafe extern "system" fn hook_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -
         });
         if let Some((rule, ms)) = hit {
             DET.with(|d| d.borrow_mut().reset_timing());
+            // What got through before the rule could fire (the first few machine keys).
+            let slipped = RECENT.with(|r| r.borrow_mut().take_since(3_000));
+            if !slipped.is_empty() {
+                send(Event::Slipped(slipped));
+            }
             let lock = shared.cfg.lock_ms.load(Relaxed) as u64;
             if let Some(started) = shared.block_for(lock, BlockReason::TypingBurst) {
                 let until = shared.block_until.load(Acquire);
@@ -277,6 +317,9 @@ unsafe extern "system" fn hook_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -
             send(Event::Key(ev));
             return 1;
         }
+    }
+    if !injected {
+        RECENT.with(|r| r.borrow_mut().push(ev));
     }
     unsafe { CallNextHookEx(hook, code, wparam, lparam) }
 }
@@ -334,6 +377,13 @@ pub fn spawn_thread() -> Option<u32> {
                 if r == 0 || r == -1 {
                     break;
                 }
+                if msg.hwnd.is_null() && msg.message == WM_SLIPPED {
+                    let slipped = RECENT.with(|r| r.borrow_mut().take_since(msg.wParam as u64));
+                    if !slipped.is_empty() {
+                        send(Event::Slipped(slipped));
+                    }
+                    continue;
+                }
                 if msg.hwnd.is_null() && msg.message == WM_REINSTALL {
                     let (ok, err) = reinstall();
                     if msg.wParam == 1 {
@@ -362,6 +412,14 @@ pub fn request_reinstall(announce: bool) {
     let tid = HOOK_TID.load(Acquire);
     if tid != 0 {
         unsafe { PostThreadMessageW(tid, WM_REINSTALL, announce as usize, 0) };
+    }
+}
+
+/// Asks the hook thread to report the keys that passed in the last `ms` milliseconds.
+pub fn request_slipped(ms: u64) {
+    let tid = HOOK_TID.load(Acquire);
+    if tid != 0 {
+        unsafe { PostThreadMessageW(tid, WM_SLIPPED, ms as usize, 0) };
     }
 }
 

@@ -90,6 +90,8 @@ pub struct TimelineRow {
 }
 
 pub struct Hold {
+    /// Keys that got through just before the hold (memory only).
+    pub slipped: Vec<KeyEvent>,
     pub reason: BlockReason,
     pub started_clock: String,
     pub started_tick: u64,
@@ -145,6 +147,8 @@ pub struct Model {
     pub notes: Vec<String>,
     pub trusted_now: Vec<String>,
     pub gate: crate::gate::GateState,
+    /// Slipped keys that arrived before their hold's BlockStart event.
+    pub pending_slipped: Vec<KeyEvent>,
     pub gate_busy: bool,
     req_tx: Sender<(String, Behaviour)>,
     res_rx: Receiver<(String, Arc<DeviceReport>)>,
@@ -182,6 +186,7 @@ impl Model {
             notes: Vec::new(),
             trusted_now: Vec::new(),
             gate: crate::gate::state(),
+            pending_slipped: Vec::new(),
             gate_busy: false,
             req_tx,
             res_rx,
@@ -348,7 +353,7 @@ impl Model {
                 }
             }
             Event::BlockStart { reason, .. } => {
-                self.hold = Some(Hold { reason: *reason, started_clock: s.clock.clone(), started_tick: s.tick, ended_clock: None, keys: Vec::new(), threat: reason.is_threat(), released: false });
+                self.hold = Some(Hold { slipped: std::mem::take(&mut self.pending_slipped), reason: *reason, started_clock: s.clock.clone(), started_tick: s.tick, ended_clock: None, keys: Vec::new(), threat: reason.is_threat(), released: false });
                 let tone = if reason.is_threat() { 2 } else { 1 };
                 self.push_row(&s, RowIcon::Lock, "Keyboard held", reason.label(), tone);
                 if reason.is_threat() {
@@ -418,6 +423,16 @@ impl Model {
                 self.takeover = true;
             }
             Event::UnlockCode(c) => self.unlock_code = Some(*c),
+            Event::Slipped(keys) => {
+                let n = keys.iter().filter(|k| !k.up).count();
+                let text = keymap::to_plain(&keymap::decode(keys));
+                self.push_row(&s, RowIcon::Danger, format!("{n} keys got through first"), text.replace('\n', " "), 2);
+                match self.hold.as_mut() {
+                    Some(h) => h.slipped.extend(keys.iter().copied()),
+                    // The rule fired before its BlockStart reached us: attach to that hold.
+                    None => self.pending_slipped.extend(keys.iter().copied()),
+                }
+            }
             Event::CodeAccepted(_) => {
                 self.unlock_code = None;
                 self.push_row(&s, RowIcon::Check, "Unlock code accepted", "keyboard trusted by you", 3);

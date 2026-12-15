@@ -336,3 +336,25 @@ pub fn is_internal(instance: &str) -> bool {
     let Some(dn) = locate(instance, false) else { return false };
     matches!(prop(dn, &DEVPKEY_Device_InLocalMachineContainer), Some(PropValue::Bool(true)))
 }
+
+/// Every present interface path of class `guid` on the machine.
+pub fn interfaces_present(guid: &GUID) -> Vec<String> {
+    use windows_sys::Win32::Devices::DeviceAndDriverInstallation::{
+        CM_GET_DEVICE_INTERFACE_LIST_PRESENT, CM_Get_Device_Interface_ListW, CM_Get_Device_Interface_List_SizeW,
+    };
+    for _ in 0..3 {
+        let mut len = 0u32;
+        if unsafe { CM_Get_Device_Interface_List_SizeW(&mut len, guid, std::ptr::null(), CM_GET_DEVICE_INTERFACE_LIST_PRESENT) } != CR_SUCCESS || len <= 1 {
+            return Vec::new();
+        }
+        let mut buf = vec![0u16; len as usize];
+        let r = unsafe { CM_Get_Device_Interface_ListW(guid, std::ptr::null(), buf.as_mut_ptr(), len, CM_GET_DEVICE_INTERFACE_LIST_PRESENT) };
+        if r == CR_SUCCESS {
+            return multi_sz(&buf);
+        }
+        if r != CR_BUFFER_SMALL {
+            break;
+        }
+    }
+    Vec::new()
+}
