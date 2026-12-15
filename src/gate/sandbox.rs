@@ -29,14 +29,27 @@ pub const AGENT_NAME: &str = "nsbu-agent";
 pub const MSI_NAME: &str = "usbipd-win_5.3.0_x64.msi";
 pub const MSI_SHA256: &str = "1c984914aec944de19b64eff232421439629699f8138e3ddc29301175bc6d938";
 const RECORD: &str = r"SOFTWARE\notsobadUSB\Gate\Sandbox";
-const USBIPD: &str = r"C:\Program Files\usbipd-win\usbipd.exe";
+/// The admin-only folder's security: SYSTEM and Administrators full, Users read (Hyper-V's
+/// worker reads the ISOs through the VM's own access entry, added when they are attached).
+pub const DIR_SDDL: &str = "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1200a9;;;BU)";
+
+fn usbipd() -> PathBuf {
+    crate::win::program_files().join(r"usbipd-win\usbipd.exe")
+}
 
 /// Where the sandbox keeps what it needs between runs (admin-writable, readable by Hyper-V).
+/// From the known-folder API, never an environment variable. Separate from the gate's own
+/// `%ProgramData%\notsobadUSB`, which turning the gate off removes.
 pub fn dir() -> PathBuf {
-    let base = std::env::var_os("ProgramData")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from(r"C:\ProgramData"));
-    base.join("notsobadUSB").join("sandbox")
+    crate::win::program_data().join("notsobadUSB-sandbox")
+}
+
+/// Creates the sandbox folder locked down, or checks that the existing one is ours (owned by
+/// Administrators or SYSTEM, not a link).
+pub fn secure_dir() -> Result<PathBuf, String> {
+    let d = dir();
+    crate::win::secure_dir(&d, DIR_SDDL)?;
+    Ok(d)
 }
 
 /// Why the sandbox can't run yet, or `None` when it can.
@@ -48,7 +61,7 @@ pub fn missing() -> Option<String> {
     if !d.join(AGENT_NAME).is_file() {
         return Some(format!("the sandbox agent is not in {}", d.display()));
     }
-    if !Path::new(USBIPD).is_file() {
+    if !usbipd().is_file() {
         return Some("usbipd-win is not installed".into());
     }
     None
@@ -65,7 +78,8 @@ fn ps(script: &str) -> Result<String, String> {
         .flat_map(|u| u.to_le_bytes())
         .collect();
     let enc = base64(&wide);
-    let out = std::process::Command::new("powershell.exe")
+    let exe = crate::win::system32().join(r"WindowsPowerShell\v1.0\powershell.exe");
+    let out = std::process::Command::new(exe)
         .args([
             "-NoProfile",
             "-NonInteractive",
@@ -338,13 +352,11 @@ pub fn overlay_iso(agent: &[u8]) -> Vec<u8> {
 /// LAN-wide firewall rule disabled), the Alpine ISO (hash checked) and the agent, into
 /// `dir()` (admins write, users read).
 pub fn setup(iso: &Path, agent: &Path, msi: Option<&Path>, log: Log) -> Result<String, String> {
-    let d = dir();
+    let d = secure_dir()?;
     let script = format!(
         r#"
 $ErrorActionPreference = 'Stop'
 $d = {d}
-New-Item -ItemType Directory -Force -Path $d | Out-Null
-icacls $d /inheritance:r /grant:r 'SYSTEM:(OI)(CI)F' 'Administrators:(OI)(CI)F' 'Users:(OI)(CI)RX' | Out-Null
 $h = (Get-FileHash -Algorithm SHA256 -Path {iso}).Hash.ToLower()
 if ($h -ne {sha}) {{ throw "Alpine ISO hash mismatch: $h" }}
 Copy-Item -Force {iso} (Join-Path $d {iso_name})
@@ -379,7 +391,7 @@ Get-NetFirewallRule -ErrorAction SilentlyContinue | Where-Object {{ $_.DisplayNa
             .unwrap_or_else(|| "$null".into()),
         msi_name = q(MSI_NAME),
         msi_sha = q(MSI_SHA256),
-        usbipd = q(USBIPD),
+        usbipd = q(&usbipd().to_string_lossy()),
     );
     log("sandbox setup: installing usbipd-win, the Alpine ISO and the agent");
     ps(&script)
@@ -420,7 +432,7 @@ if (-not (Get-VM -ErrorAction SilentlyContinue | Where-Object {{ $_.Name -like '
 "#,
         vm = q(vm),
         busid = busid.map(q).unwrap_or_else(|| "$null".into()),
-        usbipd = q(USBIPD),
+        usbipd = q(&usbipd().to_string_lossy()),
         rule = q(FIREWALL_RULE),
         switch = q(SWITCH),
     )
@@ -464,7 +476,7 @@ $dev.BusId
         guest_ip = q(GUEST_IP),
         rule = q(FIREWALL_RULE),
         instance = q(instance),
-        usbipd = q(USBIPD),
+        usbipd = q(&usbipd().to_string_lossy()),
         iso = q(&dir().join(ISO_NAME).to_string_lossy()),
         overlay = q(&overlay.to_string_lossy()),
         pipe = q(pipe),
@@ -562,8 +574,9 @@ fn random_tag() -> String {
 /// switch and gate exception are removed. Runs whose helper is still alive are left alone.
 pub fn recover(log: Log) {
     // Defender scan folders a crashed capture left behind (a live scan takes minutes at most).
-    if let Some(base) = dir().parent() {
-        for e in std::fs::read_dir(base).into_iter().flatten().flatten() {
+    {
+        let base = dir();
+        for e in std::fs::read_dir(&base).into_iter().flatten().flatten() {
             let name = e.file_name().to_string_lossy().to_string();
             let old = e
                 .metadata()
@@ -648,7 +661,7 @@ pub fn session(
     let pipe = format!(r"\\.\pipe\nsbu-sbx-{tag}");
     // In the admin-only sandbox folder, under a name nobody can guess, never over a file
     // that is already there.
-    let overlay = dir().join(format!("nsbu-overlay-{tag}.iso"));
+    let overlay = secure_dir()?.join(format!("nsbu-overlay-{tag}.iso"));
 
     // The record first: whatever happens next, recover() can undo it.
     let rec_path = record_path(instance);

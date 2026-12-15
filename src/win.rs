@@ -412,3 +412,141 @@ mod tests {
         assert_eq!(sanitize("  Logitech  "), "Logitech");
     }
 }
+
+/// A known folder as Windows itself resolves it (never from environment variables, which the
+/// user, or malware running as the user, can point anywhere before an elevated run).
+pub fn known_folder(id: &GUID) -> Option<std::path::PathBuf> {
+    use windows_sys::Win32::System::Com::CoTaskMemFree;
+    use windows_sys::Win32::UI::Shell::SHGetKnownFolderPath;
+    let mut p: windows_sys::core::PWSTR = std::ptr::null_mut();
+    let hr = unsafe { SHGetKnownFolderPath(id, 0, std::ptr::null_mut(), &mut p) };
+    let path = (hr >= 0 && !p.is_null()).then(|| unsafe { from_wide_ptr(p, 1024) });
+    if !p.is_null() {
+        unsafe { CoTaskMemFree(p as *const core::ffi::c_void) };
+    }
+    path.filter(|s| !s.is_empty()).map(std::path::PathBuf::from)
+}
+
+/// %SystemRoot%\System32, from the API.
+pub fn system32() -> std::path::PathBuf {
+    use windows_sys::Win32::System::SystemInformation::GetSystemDirectoryW;
+    let mut buf = [0u16; 260];
+    let n = unsafe { GetSystemDirectoryW(buf.as_mut_ptr(), buf.len() as u32) } as usize;
+    if n == 0 || n >= buf.len() {
+        return std::path::PathBuf::from(r"C:\Windows\System32");
+    }
+    std::path::PathBuf::from(String::from_utf16_lossy(&buf[..n]))
+}
+
+/// Program Files and ProgramData, from the known-folder API.
+pub fn program_files() -> std::path::PathBuf {
+    known_folder(&windows_sys::Win32::UI::Shell::FOLDERID_ProgramFiles)
+        .unwrap_or_else(|| std::path::PathBuf::from(r"C:\Program Files"))
+}
+
+pub fn program_data() -> std::path::PathBuf {
+    known_folder(&windows_sys::Win32::UI::Shell::FOLDERID_ProgramData)
+        .unwrap_or_else(|| std::path::PathBuf::from(r"C:\ProgramData"))
+}
+
+/// Makes sure `path` is a real directory only administrators control. A missing one is created
+/// with `sddl` as its security descriptor from the start (no window with looser rights). An
+/// existing one must not be a reparse point and must be owned by Administrators or SYSTEM
+/// (anyone may create folders in ProgramData; one a user made first is refused).
+pub fn secure_dir(path: &std::path::Path, sddl: &str) -> Result<(), String> {
+    use windows_sys::Win32::Foundation::{ERROR_ALREADY_EXISTS, GetLastError, LocalFree};
+    use windows_sys::Win32::Security::Authorization::{
+        ConvertStringSecurityDescriptorToSecurityDescriptorW, GetNamedSecurityInfoW,
+        SDDL_REVISION_1, SE_FILE_OBJECT,
+    };
+    use windows_sys::Win32::Security::{
+        IsWellKnownSid, OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID,
+        SECURITY_ATTRIBUTES, WinBuiltinAdministratorsSid, WinLocalSystemSid,
+    };
+    use windows_sys::Win32::Storage::FileSystem::{
+        CreateDirectoryW, FILE_ATTRIBUTE_REPARSE_POINT, GetFileAttributesW, INVALID_FILE_ATTRIBUTES,
+    };
+    let w = wide(&path.to_string_lossy());
+    let mut sd: PSECURITY_DESCRIPTOR = std::ptr::null_mut();
+    let sw = wide(sddl);
+    if unsafe {
+        ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            sw.as_ptr(),
+            SDDL_REVISION_1,
+            &mut sd,
+            std::ptr::null_mut(),
+        )
+    } == 0
+    {
+        return Err("bad security descriptor".into());
+    }
+    let sa = SECURITY_ATTRIBUTES {
+        nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
+        lpSecurityDescriptor: sd,
+        bInheritHandle: 0,
+    };
+    let created = unsafe { CreateDirectoryW(w.as_ptr(), &sa) } != 0;
+    let err = unsafe { GetLastError() };
+    unsafe { LocalFree(sd as _) };
+    if created {
+        return Ok(());
+    }
+    if err != ERROR_ALREADY_EXISTS {
+        return Err(format!("could not create {}: error {err}", path.display()));
+    }
+    let attrs = unsafe { GetFileAttributesW(w.as_ptr()) };
+    if attrs == INVALID_FILE_ATTRIBUTES
+        || attrs & FILE_ATTRIBUTE_REPARSE_POINT != 0
+        || attrs & 0x10 == 0
+    {
+        return Err(format!("{} is not a plain directory", path.display()));
+    }
+    let mut owner: PSID = std::ptr::null_mut();
+    let mut psd: PSECURITY_DESCRIPTOR = std::ptr::null_mut();
+    let rc = unsafe {
+        GetNamedSecurityInfoW(
+            w.as_ptr(),
+            SE_FILE_OBJECT,
+            OWNER_SECURITY_INFORMATION,
+            &mut owner,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            &mut psd,
+        )
+    };
+    let ok = rc == 0
+        && !owner.is_null()
+        && unsafe {
+            IsWellKnownSid(owner, WinBuiltinAdministratorsSid) != 0
+                || IsWellKnownSid(owner, WinLocalSystemSid) != 0
+        };
+    if !psd.is_null() {
+        unsafe { LocalFree(psd as _) };
+    }
+    if ok {
+        Ok(())
+    } else {
+        Err(format!(
+            "{} is not owned by Administrators or SYSTEM",
+            path.display()
+        ))
+    }
+}
+
+#[cfg(test)]
+mod secure_dir_tests {
+    #[test]
+    fn a_folder_a_user_owns_is_refused() {
+        // Created by this (non-elevated) test process: owned by the user, so refused.
+        let d = std::env::temp_dir().join(format!("nsbu-sd-{}", std::process::id()));
+        let _ = std::fs::create_dir(&d);
+        let r = super::secure_dir(&d, "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)");
+        let _ = std::fs::remove_dir(&d);
+        if !crate::gate::is_elevated() {
+            assert!(r.is_err(), "{r:?}");
+        }
+        assert!(super::system32().join("kernel32.dll").is_file());
+        assert!(super::program_files().is_dir());
+    }
+}

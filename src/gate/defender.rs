@@ -92,10 +92,8 @@ fn neutral_name(n: usize, original: &str) -> String {
 /// Extracts the unit's files and has Defender scan them. Lines: AV (one per detection, with
 /// the stick's path), AVDONE (files scanned, detections, summary), NOTE.
 pub fn scan_unit(d: &mut dyn Blocks, lun: u8, out: &Out, stop: &AtomicBool) {
-    let mpcmd = std::env::var_os("ProgramFiles")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from(r"C:\Program Files"))
-        .join(r"Windows Defender\MpCmdRun.exe");
+    // From the known-folder API, never an environment variable (this runs elevated).
+    let mpcmd = crate::win::program_files().join(r"Windows Defender\MpCmdRun.exe");
     if !mpcmd.is_file() {
         out.fields(
             "NOTE",
@@ -105,29 +103,22 @@ pub fn scan_unit(d: &mut dyn Blocks, lun: u8, out: &Out, stop: &AtomicBool) {
         );
         return;
     }
-    let base = super::sandbox::dir()
-        .parent()
-        .map(Path::to_path_buf)
-        .unwrap_or_else(|| PathBuf::from(r"C:\ProgramData\notsobadUSB"));
-    let dir = base.join(format!("scan-{}", random_hex()));
-    if std::fs::create_dir_all(&base).is_err() || std::fs::create_dir(&dir).is_err() {
-        out.fields(
-            "NOTE",
-            &[format!("unit {lun}: Defender scan skipped: no scan folder")],
-        );
-        return;
-    }
+    // A new folder under the admin-owned sandbox folder, created with SYSTEM and Administrators
+    // as its only entries from the start; an existing name is refused (CSPRNG name).
+    let dir = match super::sandbox::secure_dir().and_then(|base| {
+        let d = base.join(format!("scan-{}", random_hex()));
+        if d.exists() {
+            return Err("scan folder name taken".into());
+        }
+        crate::win::secure_dir(&d, "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)").map(|_| d)
+    }) {
+        Ok(d) => d,
+        Err(e) => {
+            out.fields("NOTE", &[format!("unit {lun}: Defender scan skipped: {e}")]);
+            return;
+        }
+    };
     let ds = dir.to_string_lossy().to_string();
-    let _ = hidden(
-        "icacls",
-        &[
-            &ds,
-            "/inheritance:r",
-            "/grant:r",
-            "SYSTEM:(OI)(CI)F",
-            "Administrators:(OI)(CI)F",
-        ],
-    );
     out.line(
         "STATUS",
         &format!("unit {lun}: copying its files out for Microsoft Defender (read-only)"),
