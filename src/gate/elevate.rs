@@ -237,6 +237,39 @@ fn fail(s: &str) -> u32 {
     EXIT_ERROR
 }
 
+/// Reads our stdin as lines of at most 4 KiB until EOF; a longer line is thrown away whole.
+fn commands(on_line: &mut dyn FnMut(&str)) {
+    use std::io::{BufRead, Read};
+    let stdin = std::io::stdin();
+    let mut r = stdin.lock();
+    let mut buf = Vec::new();
+    loop {
+        buf.clear();
+        match (&mut r).take(4097).read_until(b'\n', &mut buf) {
+            Ok(0) | Err(_) => return,
+            Ok(_) => {}
+        }
+        if !buf.ends_with(b"\n") {
+            if buf.len() <= 4096 {
+                return; // EOF inside a line
+            }
+            // Over-long: drop the rest of it.
+            loop {
+                buf.clear();
+                match (&mut r).take(4096).read_until(b'\n', &mut buf) {
+                    Ok(0) | Err(_) => return,
+                    Ok(_) if buf.ends_with(b"\n") => break,
+                    Ok(_) => {}
+                }
+            }
+            continue;
+        }
+        if let Ok(line) = std::str::from_utf8(&buf) {
+            on_line(line.trim_end_matches(['\r', '\n']));
+        }
+    }
+}
+
 /// Takes the gate lock for a change; refuses while another change runs.
 fn take_lock() -> Result<super::Lock, u32> {
     match super::lock(120_000) {
@@ -558,14 +591,7 @@ pub fn cli(args: &[String]) -> u32 {
             {
                 let stop = stop.clone();
                 std::thread::spawn(move || {
-                    let mut sink = String::new();
-                    while std::io::stdin()
-                        .read_line(&mut sink)
-                        .map(|n| n > 0)
-                        .unwrap_or(false)
-                    {
-                        sink.clear();
-                    }
+                    commands(&mut |_| {}); // a sandbox run takes no commands
                     stop.store(true, std::sync::atomic::Ordering::Release);
                 });
             }
@@ -606,22 +632,23 @@ pub fn cli(args: &[String]) -> u32 {
             let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
             {
                 let stop = stop.clone();
+                // Our stdin is an anonymous pipe only the elevated app holds: EOF means stop,
+                // and the one command it may send is a confirmed FORMAT (bounded lines, strict
+                // grammar; anything else is ignored).
                 std::thread::spawn(move || {
-                    let mut sink = String::new();
-                    while std::io::stdin()
-                        .read_line(&mut sink)
-                        .map(|n| n > 0)
-                        .unwrap_or(false)
-                    {
-                        sink.clear();
-                    }
+                    commands(&mut |line| {
+                        if let Some(req) = super::msc::parse_request(line) {
+                            log_line("capture: a confirmed format was requested");
+                            super::msc::submit(req);
+                        }
+                    });
                     stop.store(true, std::sync::atomic::Ordering::Release);
                 });
             }
             let out = super::capture::Out(std::io::stdout());
             let mut quiet = |s: &str| log_line(s); // the gate log never gets captured content
             log_line(&format!("capture requested for {id}"));
-            match super::capture::session(id, fp, &out, &stop, defender, &mut quiet) {
+            match super::capture::session(id, fp, &out, &stop, defender, true, &mut quiet) {
                 Ok(m) => {
                     out.line("DONE", &m);
                     log_line(&format!(

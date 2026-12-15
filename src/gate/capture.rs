@@ -1388,6 +1388,7 @@ pub fn session(
     out: &Out,
     stop: &std::sync::atomic::AtomicBool,
     defender: bool,
+    offer_format: bool,
     log: Log,
 ) -> Result<String, String> {
     use std::sync::atomic::Ordering;
@@ -1523,7 +1524,7 @@ pub fn session(
                 std::thread::spawn(move || {
                     let stop = unsafe { &*(stop_ptr as *const std::sync::atomic::AtomicBool) };
                     let out = Out(std::io::stdout());
-                    super::msc::scan(m, &out, stop, defender);
+                    super::msc::scan(m, &out, stop, defender, offer_format);
                 }),
             ));
         }

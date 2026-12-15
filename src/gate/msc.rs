@@ -1225,8 +1225,7 @@ fn list_cd(d: &mut Disk, unit: u16, out: &Out) -> Vec<String> {
 /// INCOMPLETE, STATUS; with `defender`, for every unit either the scan's lines (AV, AVOK,
 /// AVDONE) or AVSKIP saying why it was not scanned. Every line names its unit by [`unit_id`],
 /// and every unit that could not be read in full gets an INCOMPLETE line.
-pub fn scan(m: Msc, out: &Out, stop: &AtomicBool, defender: bool) {
-    use super::diskfs::{Found, Limits};
+pub fn scan(m: Msc, out: &Out, stop: &AtomicBool, defender: bool, offer_format: bool) {
     // GET MAX LUN (class request, control IN); a stall means one unit. A CBW addresses 16.
     let reported = control(out, m.h(), 0x08, 0xA1, 0xFE, 0, m.iface as u16, 1)
         .and_then(|b| b.first().copied())
@@ -1250,205 +1249,539 @@ pub fn scan(m: Msc, out: &Out, stop: &AtomicBool, defender: bool) {
             )],
         );
     }
+    for lun in 0..=max_lun {
+        if !read_unit(m, lun, max_lun, out, stop, defender, offer_format) {
+            return;
+        }
+    }
+    // Then wait for a confirmed format of one of this interface's units (capture only); this
+    // thread owns the interface's pipes, so nothing else talks to the device meanwhile.
+    if offer_format {
+        serve_formats(m, out, stop, defender);
+    }
+}
+
+// ---------------------------------------------------------------- format (capture only)
+//
+// A unit is offered for formatting with a one-time code once it has been read; the app sends
+// "FORMAT <code> <unit> <blocks> <block size> <label hex> <wipe|quick>" on the helper's stdin
+// (an anonymous pipe only the elevated app holds) after you confirmed it. The thread that owns
+// the interface's pipes runs it, at most once per capture, after re-reading the unit's identity.
+
+/// What was read when a unit was offered, kept by its code.
+struct Offer {
+    code: String,
+    unit: u16,
+    blocks: u64,
+    block_size: u32,
+    vendor: String,
+    product: String,
+}
+
+/// A confirmed request, as the app sent it.
+pub struct FormatRequest {
+    code: String,
+    unit: u16,
+    blocks: u64,
+    block_size: u32,
+    label: String,
+    wipe: bool,
+}
+
+static OFFERS: std::sync::Mutex<Vec<Offer>> = std::sync::Mutex::new(Vec::new());
+static REQUESTS: std::sync::Mutex<Vec<FormatRequest>> = std::sync::Mutex::new(Vec::new());
+static FORMAT_USED: AtomicBool = AtomicBool::new(false);
+
+fn random_code() -> String {
+    use windows_sys::Win32::Security::Cryptography::{
+        BCRYPT_USE_SYSTEM_PREFERRED_RNG, BCryptGenRandom,
+    };
+    let mut b = [0u8; 16];
+    unsafe {
+        BCryptGenRandom(
+            std::ptr::null_mut(),
+            b.as_mut_ptr(),
+            16,
+            BCRYPT_USE_SYSTEM_PREFERRED_RNG,
+        )
+    };
+    b.iter().map(|x| format!("{x:02x}")).collect()
+}
+
+/// Offers a unit that was read as a disk: FORMATREADY <unit> <code> <blocks> <block size>.
+fn offer(u: &Unit, unit: u16, out: &Out) {
+    if u.blocks == 0 || !is_disk_type(u.device_type) || FORMAT_USED.load(Ordering::Acquire) {
+        return;
+    }
+    let code = random_code();
+    if let Ok(mut o) = OFFERS.lock() {
+        o.retain(|x| x.unit != unit);
+        o.push(Offer {
+            code: code.clone(),
+            unit,
+            blocks: u.blocks,
+            block_size: u.block_size,
+            vendor: u.vendor.clone(),
+            product: u.product.clone(),
+        });
+    }
+    out.fields(
+        "FORMATREADY",
+        &[
+            unit.to_string(),
+            code,
+            u.blocks.to_string(),
+            u.block_size.to_string(),
+        ],
+    );
+}
+
+/// Parses one stdin line strictly. Anything else is ignored by the caller.
+pub fn parse_request(line: &str) -> Option<FormatRequest> {
+    let f: Vec<&str> = line.split(' ').collect();
+    let ["FORMAT", code, unit, blocks, bs, label_hex, mode] = f.as_slice() else {
+        return None;
+    };
+    if code.len() != 32 || !code.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    let label = if *label_hex == "-" {
+        String::new()
+    } else {
+        if label_hex.len() > 22 || label_hex.len() % 2 != 0 {
+            return None;
+        }
+        let bytes: Option<Vec<u8>> = (0..label_hex.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&label_hex[i..i + 2], 16).ok())
+            .collect();
+        String::from_utf8(bytes?).ok()?
+    };
+    Some(FormatRequest {
+        code: code.to_ascii_lowercase(),
+        unit: unit.parse().ok()?,
+        blocks: blocks.parse().ok()?,
+        block_size: bs.parse().ok()?,
+        label,
+        wipe: match *mode {
+            "wipe" => true,
+            "quick" => false,
+            _ => return None,
+        },
+    })
+}
+
+/// Queues a confirmed request for the thread that owns its interface (one per capture).
+pub fn submit(req: FormatRequest) {
+    if FORMAT_USED.load(Ordering::Acquire) {
+        return;
+    }
+    if let Ok(mut q) = REQUESTS.lock() {
+        if q.is_empty() {
+            q.push(req);
+        }
+    }
+}
+
+/// Waits for this interface's confirmed request until the capture stops; runs it, then lists
+/// the unit again so the app shows what is on it now.
+fn serve_formats(m: Msc, out: &Out, stop: &AtomicBool, defender: bool) {
+    let _ = defender; // a freshly formatted unit is listed without a Defender pass
+    while !stop.load(Ordering::Acquire) {
+        let req = REQUESTS.lock().ok().and_then(|mut q| {
+            let i = q.iter().position(|r| (r.unit >> 8) as u8 == m.iface)?;
+            Some(q.remove(i))
+        });
+        if let Some(req) = req {
+            let lun = (req.unit & 0xFF) as u8;
+            run_format(m, req, out, stop);
+            if !stop.load(Ordering::Acquire) {
+                read_unit(m, lun, lun, out, stop, false, false);
+            }
+        }
+        std::thread::sleep(std::time::Duration::from_millis(200));
+    }
+}
+
+/// One format: the code must be the one offered for that unit, the size must be what you
+/// confirmed, and the unit must still identify and measure as it did; then format.rs writes
+/// and verifies. FORMATDONE <unit> <outcome> <verified> <bytes written> <notes>.
+fn run_format(m: Msc, req: FormatRequest, out: &Out, stop: &AtomicBool) {
+    let unit = req.unit;
+    let name = unit_name(unit);
+    let done = |outcome: &str, verified: bool, bytes: u64, notes: String| {
+        out.fields(
+            "FORMATDONE",
+            &[
+                unit.to_string(),
+                outcome.into(),
+                verified.to_string(),
+                bytes.to_string(),
+                notes,
+            ],
+        )
+    };
+    if FORMAT_USED.swap(true, Ordering::AcqRel) {
+        return done("refused", false, 0, "one format per capture".into());
+    }
+    let offer = OFFERS.lock().ok().and_then(|mut o| {
+        let i = o.iter().position(|x| x.code == req.code)?;
+        Some(o.remove(i))
+    });
+    let Some(offer) = offer else {
+        return done(
+            "refused",
+            false,
+            0,
+            "the confirmation code is unknown or used".into(),
+        );
+    };
+    if offer.unit != unit || offer.blocks != req.blocks || offer.block_size != req.block_size {
+        return done(
+            "refused",
+            false,
+            0,
+            "the confirmation doesn't match what was read".into(),
+        );
+    }
+    if (unit >> 8) as u8 != m.iface {
+        return done("refused", false, 0, "wrong interface".into());
+    }
+    let label = match super::format::check_label(&req.label) {
+        Ok(l) => l,
+        Err(e) => return done("refused", false, 0, e),
+    };
+    if let Err(e) = super::format::layout(offer.blocks, offer.block_size) {
+        return done("refused", false, 0, e);
+    }
+    let lun = (unit & 0xFF) as u8;
+    let mut d = Disk::new(m, lun, out, stop);
+    if let Err(e) = d.open() {
+        return done(
+            "refused",
+            false,
+            0,
+            format!("it could not be read again: {e}"),
+        );
+    }
+    let u = d.unit.clone();
+    if (
+        u.vendor.as_str(),
+        u.product.as_str(),
+        u.blocks,
+        u.block_size,
+    ) != (
+        offer.vendor.as_str(),
+        offer.product.as_str(),
+        offer.blocks,
+        offer.block_size,
+    ) {
+        return done(
+            "refused",
+            false,
+            0,
+            "it identifies or measures differently than when you confirmed".into(),
+        );
+    }
+    let consent = WriteConsent {
+        blocks: offer.blocks,
+        block_size: offer.block_size,
+        vendor: offer.vendor.clone(),
+        product: offer.product.clone(),
+    };
+    let mut w = match d.writer(&consent) {
+        Ok(w) => w,
+        Err(e) => return done("refused", false, 0, e),
+    };
+    let serial = u32::from_str_radix(&random_code()[..8], 16).unwrap_or(0x4E53_4255);
+    let plan = super::format::Plan {
+        label,
+        serial,
+        wipe: req.wipe,
+    };
+    out.line(
+        "STATUS",
+        &format!(
+            "{name}: formatting (FAT32{})",
+            if req.wipe { ", wiping first" } else { "" }
+        ),
+    );
+    let result = super::format::format(&mut w, &plan, stop, &mut |s| {
+        out.line("STATUS", &format!("{name}: {s}"))
+    });
+    let written = w.written_bytes;
+    let mut extra = Vec::new();
+    if w.sync_unsupported {
+        extra.push(
+            "it does not support SYNCHRONIZE CACHE; data may not have reached the medium"
+                .to_string(),
+        );
+    }
+    match result {
+        Ok(r) => {
+            let mut notes = r.notes.clone();
+            notes.extend(extra);
+            done(
+                if r.verified { "verified" } else { "unverified" },
+                r.verified,
+                r.bytes_written,
+                notes.join(" | "),
+            )
+        }
+        Err(e) => done(
+            if written == 0 {
+                "nothing written"
+            } else {
+                "interrupted"
+            },
+            false,
+            written,
+            e,
+        ),
+    }
+}
+
+#[cfg(test)]
+mod format_request_tests {
+    use super::*;
+
+    #[test]
+    fn requests_parse_strictly() {
+        let code = "0123456789abcdef0123456789abcdef";
+        let r = parse_request(&format!("FORMAT {code} 0 15138816 512 555342 quick")).unwrap();
+        assert_eq!(
+            (r.unit, r.blocks, r.block_size, r.label.as_str(), r.wipe),
+            (0, 15138816, 512, "USB", false)
+        );
+        assert!(
+            parse_request(&format!("FORMAT {code} 0 1 512 - wipe"))
+                .unwrap()
+                .wipe
+        );
+        assert!(parse_request(&format!("FORMAT {code} 0 1 512 - erase")).is_none());
+        assert!(parse_request(&format!("FORMAT {code} 0 1 512 - quick extra")).is_none());
+        assert!(parse_request("FORMAT short 0 1 512 - quick").is_none());
+        assert!(
+            parse_request(&format!("FORMAT {code} 0 1 512 5 quick")).is_none(),
+            "odd hex"
+        );
+        assert!(parse_request(&format!("format {code} 0 1 512 - quick")).is_none());
+    }
+}
+
+/// Reads one unit: identity, size, then its listing (and Defender's scan). False when the scan
+/// was stopped and the units after it should not be read.
+fn read_unit(
+    m: Msc,
+    lun: u8,
+    max_lun: u8,
+    out: &Out,
+    stop: &AtomicBool,
+    defender: bool,
+    offer_format: bool,
+) -> bool {
+    use super::diskfs::{Found, Limits};
     let skip_av = |unit: u16, why: &str| {
         if defender {
             out.fields("AVSKIP", &[unit.to_string(), why.to_string()]);
         }
     };
-    for lun in 0..=max_lun {
-        let unit = unit_id(m.iface, lun);
-        let name = unit_name(unit);
-        if stop.load(Ordering::Acquire) {
-            out.fields(
-                "INCOMPLETE",
-                &[format!(
-                    "{name}{}: not read: stopped first",
-                    if lun < max_lun {
-                        " and the units after it"
-                    } else {
-                        ""
-                    }
-                )],
-            );
-            for l in lun..=max_lun {
-                skip_av(unit_id(m.iface, l), "stopped before it was read");
-            }
-            return;
-        }
-        let mut d = Disk::new(m, lun, out, stop);
-        let opened = d.open();
-        let u = d.unit.clone();
+    let unit = unit_id(m.iface, lun);
+    let name = unit_name(unit);
+    if stop.load(Ordering::Acquire) {
         out.fields(
-            "DISK",
-            &[
-                unit.to_string(),
-                u.vendor.clone(),
-                u.product.clone(),
-                u.revision.clone(),
-                u.blocks.to_string(),
-                u.block_size.to_string(),
-                u.device_type.to_string(),
-                u.removable.to_string(),
-                opened.as_ref().err().cloned().unwrap_or_default(),
-            ],
+            "INCOMPLETE",
+            &[format!(
+                "{name}{}: not read: stopped first",
+                if lun < max_lun {
+                    " and the units after it"
+                } else {
+                    ""
+                }
+            )],
         );
-        if let Err(e) = &opened {
-            out.fields("INCOMPLETE", &[format!("{name}: not read: {e}")]);
-            skip_av(unit, "the unit could not be read");
-            continue;
+        for l in lun..=max_lun {
+            skip_av(unit_id(m.iface, l), "stopped before it was read");
         }
-        if u.device_type == 0x05 {
-            // An emulated CD-ROM: the classic way to put an autorun launcher in front of the
-            // user. Listed with the ISO 9660 / Joliet reader, same read-only READ commands.
-            scan_cd(&mut d, unit, out);
-            skip_av(unit, "CD contents are not copied out for scanning");
-            continue;
-        }
-        if !is_disk_type(u.device_type) {
+        return false;
+    }
+    let mut d = Disk::new(m, lun, out, stop);
+    let opened = d.open();
+    let u = d.unit.clone();
+    out.fields(
+        "DISK",
+        &[
+            unit.to_string(),
+            u.vendor.clone(),
+            u.product.clone(),
+            u.revision.clone(),
+            u.blocks.to_string(),
+            u.block_size.to_string(),
+            u.device_type.to_string(),
+            u.removable.to_string(),
+            opened.as_ref().err().cloned().unwrap_or_default(),
+        ],
+    );
+    if let Err(e) = &opened {
+        out.fields("INCOMPLETE", &[format!("{name}: not read: {e}")]);
+        skip_av(unit, "the unit could not be read");
+        return true;
+    }
+    if u.device_type == 0x05 {
+        // An emulated CD-ROM: the classic way to put an autorun launcher in front of the
+        // user. Listed with the ISO 9660 / Joliet reader, same read-only READ commands.
+        scan_cd(&mut d, unit, out);
+        skip_av(unit, "CD contents are not copied out for scanning");
+        return true;
+    }
+    if !is_disk_type(u.device_type) {
+        out.fields(
+            "NOTE",
+            &[format!(
+                "{name} is not a disk (SCSI type {:#04x}); its contents are not read",
+                u.device_type
+            )],
+        );
+        out.fields(
+            "INCOMPLETE",
+            &[format!(
+                "{name}: not read: SCSI type {:#04x} is not one this reader lists",
+                u.device_type
+            )],
+        );
+        skip_av(unit, "not a disk; its contents were not read");
+        return true;
+    }
+    let limits = Limits {
+        max_entries: 5_000,
+        max_depth: 16,
+        max_read_bytes: 64 << 20,
+        // Times more than a day in the future are flagged as forged.
+        now_unix: std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .ok()
+            .map(|d| d.as_secs() as i64),
+    };
+    // Whether the listing was cut short, from facts this side can count, not only from the
+    // parser's note text.
+    let mut entries = 0usize;
+    let mut cut_short: Option<String> = None;
+    let mut emit = |f: Found| match f {
+        Found::Volume(v) => {
             out.fields(
-                "NOTE",
-                &[format!(
-                    "{name} is not a disk (SCSI type {:#04x}); its contents are not read",
-                    u.device_type
-                )],
+                "VOL",
+                &[
+                    unit.to_string(),
+                    v.index.to_string(),
+                    v.scheme.to_string(),
+                    v.part_type.clone(),
+                    v.fs.to_string(),
+                    v.start_lba.to_string(),
+                    v.sectors.to_string(),
+                    v.label.clone().unwrap_or_default(),
+                    v.hidden.to_string(),
+                    v.part_name.clone().unwrap_or_default(),
+                ],
             );
-            out.fields(
-                "INCOMPLETE",
-                &[format!(
-                    "{name}: not read: SCSI type {:#04x} is not one this reader lists",
-                    u.device_type
-                )],
-            );
-            skip_av(unit, "not a disk; its contents were not read");
-            continue;
-        }
-        let limits = Limits {
-            max_entries: 5_000,
-            max_depth: 16,
-            max_read_bytes: 64 << 20,
-            // Times more than a day in the future are flagged as forged.
-            now_unix: std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .ok()
-                .map(|d| d.as_secs() as i64),
-        };
-        // Whether the listing was cut short, from facts this side can count, not only from the
-        // parser's note text.
-        let mut entries = 0usize;
-        let mut cut_short: Option<String> = None;
-        let mut emit = |f: Found| match f {
-            Found::Volume(v) => {
+            // What the partition table and the file system say about it, in order.
+            for (k, val) in v.meta.iter().take(64) {
                 out.fields(
-                    "VOL",
+                    "VMETA",
                     &[
                         unit.to_string(),
                         v.index.to_string(),
-                        v.scheme.to_string(),
-                        v.part_type.clone(),
-                        v.fs.to_string(),
-                        v.start_lba.to_string(),
-                        v.sectors.to_string(),
-                        v.label.clone().unwrap_or_default(),
-                        v.hidden.to_string(),
-                        v.part_name.clone().unwrap_or_default(),
+                        k.to_string(),
+                        val.clone(),
                     ],
                 );
-                // What the partition table and the file system say about it, in order.
-                for (k, val) in v.meta.iter().take(64) {
-                    out.fields(
-                        "VMETA",
-                        &[
-                            unit.to_string(),
-                            v.index.to_string(),
-                            k.to_string(),
-                            val.clone(),
-                        ],
-                    );
-                }
             }
-            Found::Gap(g) => out.fields(
-                "GAP",
+        }
+        Found::Gap(g) => out.fields(
+            "GAP",
+            &[
+                unit.to_string(),
+                g.start_lba.to_string(),
+                g.sectors.to_string(),
+                g.kind.to_string(),
+                g.nonzero.to_string(),
+                g.sampled_bytes.to_string(),
+            ],
+        ),
+        Found::Entry(e) => {
+            // Deleted entries have their own cap; only live ones count toward the limit.
+            if !e.deleted {
+                entries += 1;
+            }
+            out.fields(
+                "FILE",
                 &[
                     unit.to_string(),
-                    g.start_lba.to_string(),
-                    g.sectors.to_string(),
-                    g.kind.to_string(),
-                    g.nonzero.to_string(),
-                    g.sampled_bytes.to_string(),
+                    e.volume.to_string(),
+                    e.path.clone(),
+                    e.dir.to_string(),
+                    e.size.to_string(),
+                    e.hidden.to_string(),
+                    e.system.to_string(),
+                    e.modified.clone().unwrap_or_default(),
+                    e.flags.join(","),
+                    e.created.clone().unwrap_or_default(),
+                    e.accessed.clone().unwrap_or_default(),
+                    e.attrs.clone(),
+                    e.deleted.to_string(),
                 ],
-            ),
-            Found::Entry(e) => {
-                // Deleted entries have their own cap; only live ones count toward the limit.
-                if !e.deleted {
-                    entries += 1;
-                }
-                out.fields(
-                    "FILE",
-                    &[
-                        unit.to_string(),
-                        e.volume.to_string(),
-                        e.path.clone(),
-                        e.dir.to_string(),
-                        e.size.to_string(),
-                        e.hidden.to_string(),
-                        e.system.to_string(),
-                        e.modified.clone().unwrap_or_default(),
-                        e.flags.join(","),
-                        e.created.clone().unwrap_or_default(),
-                        e.accessed.clone().unwrap_or_default(),
-                        e.attrs.clone(),
-                        e.deleted.to_string(),
-                    ],
-                )
+            )
+        }
+        // The parser's structured signal: every early exit or skip, never capped.
+        Found::Incomplete(reason) => {
+            if cut_short.is_none() {
+                cut_short = Some(reason);
             }
-            // The parser's structured signal: every early exit or skip, never capped.
-            Found::Incomplete(reason) => {
-                if cut_short.is_none() {
-                    cut_short = Some(reason);
-                }
-            }
-            Found::Note(n) => out.fields("NOTE", &[format!("{name}: {n}")]),
-        };
-        // Hostile data parsed in an elevated process: safe Rust, and a panic only ends this scan.
-        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            super::diskfs::scan(&mut d, &limits, &mut emit)
-        }));
-        drop(emit);
-        let mut why = cut_short;
-        if r.is_err() {
-            out.fields(
-                "NOTE",
-                &[format!("{name}: the file system could not be parsed")],
-            );
-            why.get_or_insert_with(|| "the parser stopped on malformed data".into());
         }
-        if d.read_errors > 0 {
-            why.get_or_insert_with(|| format!("{} read(s) failed", d.read_errors));
-        }
-        if stop.load(Ordering::Acquire) {
-            why.get_or_insert_with(|| "stopped before the listing finished".into());
-        }
-        if entries >= limits.max_entries {
-            why.get_or_insert_with(|| format!("stopped at the {}-entry limit", limits.max_entries));
-        }
-        if d.read_bytes + super::diskfs::READ_CHUNK_BYTES >= limits.max_read_bytes {
-            why.get_or_insert_with(|| "the read budget ran out".into());
-        }
-        if let Some(why) = why {
-            out.fields("INCOMPLETE", &[format!("{name}: listing cut short: {why}")]);
-        }
-        out.line(
-            "STATUS",
-            &format!("{name}: listing done, {} KiB read", d.read_bytes / 1024),
+        Found::Note(n) => out.fields("NOTE", &[format!("{name}: {n}")]),
+    };
+    // Hostile data parsed in an elevated process: safe Rust, and a panic only ends this scan.
+    let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        super::diskfs::scan(&mut d, &limits, &mut emit)
+    }));
+    drop(emit);
+    let mut why = cut_short;
+    if r.is_err() {
+        out.fields(
+            "NOTE",
+            &[format!("{name}: the file system could not be parsed")],
         );
-        if defender {
-            if stop.load(Ordering::Acquire) {
-                skip_av(unit, "stopped before the scan");
-            } else {
-                super::defender::scan_unit(&mut d, unit, out, stop);
-            }
+        why.get_or_insert_with(|| "the parser stopped on malformed data".into());
+    }
+    if d.read_errors > 0 {
+        why.get_or_insert_with(|| format!("{} read(s) failed", d.read_errors));
+    }
+    if stop.load(Ordering::Acquire) {
+        why.get_or_insert_with(|| "stopped before the listing finished".into());
+    }
+    if entries >= limits.max_entries {
+        why.get_or_insert_with(|| format!("stopped at the {}-entry limit", limits.max_entries));
+    }
+    if d.read_bytes + super::diskfs::READ_CHUNK_BYTES >= limits.max_read_bytes {
+        why.get_or_insert_with(|| "the read budget ran out".into());
+    }
+    if let Some(why) = why {
+        out.fields("INCOMPLETE", &[format!("{name}: listing cut short: {why}")]);
+    }
+    out.line(
+        "STATUS",
+        &format!("{name}: listing done, {} KiB read", d.read_bytes / 1024),
+    );
+    if offer_format {
+        offer(&d.unit, unit, out);
+    }
+    if defender {
+        if stop.load(Ordering::Acquire) {
+            skip_av(unit, "stopped before the scan");
+        } else {
+            super::defender::scan_unit(&mut d, unit, out, stop);
         }
     }
+    true
 }
 
 #[cfg(test)]

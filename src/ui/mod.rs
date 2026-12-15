@@ -33,6 +33,18 @@ use gfx::{Gfx, Pattern};
 use state::Model;
 use theme::*;
 
+/// The Format confirmation: what you typed, and whether you confirmed.
+#[derive(Clone, Debug, Default)]
+pub struct FormatDialog {
+    pub device: String,
+    pub unit: u16,
+    pub label: String,
+    pub wipe: bool,
+    pub typed: String,
+    pub confirmed: bool,
+    pub error: Option<String>,
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Tab {
     Overview,
@@ -120,6 +132,8 @@ pub struct App {
     pub dump_focus: bool,
     /// The Files tab's folder, selection, search and switches.
     pub files_view: files::FilesView,
+    /// The Format confirmation, while it is open.
+    pub format_dialog: Option<FormatDialog>,
     pub new_only: bool,
     pub show_settings: bool,
     quitting: bool,
@@ -161,7 +175,7 @@ const MAX_CAPTURE_LINES_PER_FRAME: usize = 20_000;
 /// few hundred bytes, a packet at most about 8 KiB).
 const MAX_HELPER_LINE: usize = 64 * 1024;
 /// The helper line kinds the app takes.
-const HELPER_KINDS: [&str; 22] = [
+const HELPER_KINDS: [&str; 24] = [
     "STATUS",
     "KEY",
     "MOUSE",
@@ -184,6 +198,8 @@ const HELPER_KINDS: [&str; 22] = [
     "AVSKIP",
     "VMETA",
     "GAP",
+    "FORMATREADY",
+    "FORMATDONE",
 ];
 
 fn capture_queue(ctx: &Context) -> (crate::engine::CaptureTx, Receiver<crate::engine::Stamped>) {
@@ -336,6 +352,7 @@ impl App {
             dump_query: String::new(),
             dump_focus: false,
             files_view: Default::default(),
+            format_dialog: None,
             new_only: false,
             show_settings: false,
             quitting: false,
@@ -394,6 +411,13 @@ impl App {
             dump_query: dev.find.clone(),
             dump_focus: false,
             files_view: Default::default(),
+            format_dialog: (dev.view == shot::View::Format).then(|| FormatDialog {
+                device: demo::STICK_ID.to_string(),
+                unit: 0,
+                label: "USB".into(),
+                typed: "ERASE".into(),
+                ..Default::default()
+            }),
             new_only: false,
             show_settings: dev.view == shot::View::Settings,
             show_packets: dev.view == shot::View::Packets,
@@ -471,6 +495,43 @@ impl App {
     /// Starts a live capture of a device the gate is holding: the installed helper binds
     /// WinUSB in place of its real driver and streams what it sends back over a pipe. Needs the
     /// app to run elevated (the helper is started without a prompt).
+    /// Sends a confirmed FORMAT to the capture helper of `id` (its stdin pipe, which only this
+    /// elevated app holds). The helper checks the code, the size and the unit again.
+    pub fn send_format(
+        &mut self,
+        id: &str,
+        unit: u16,
+        label: &str,
+        wipe: bool,
+    ) -> Result<(), String> {
+        use std::io::Write;
+        let (code, blocks, bs) = self
+            .model
+            .device(id)
+            .and_then(|d| d.capture.as_ref())
+            .and_then(|c| c.format_offers.get(&unit).cloned())
+            .ok_or("this unit is not offered for formatting (any more)")?;
+        let label = crate::gate::format::check_label(label)?;
+        let label_hex = if label.is_empty() {
+            "-".to_string()
+        } else {
+            label.bytes().map(|b| format!("{b:02X}")).collect()
+        };
+        let child = self
+            .capture_procs
+            .get_mut(id)
+            .ok_or("the capture is no longer running")?;
+        let stdin = child.stdin.as_mut().ok_or("no channel to the helper")?;
+        let line = format!(
+            "FORMAT {code} {unit} {blocks} {bs} {label_hex} {}\n",
+            if wipe { "wipe" } else { "quick" }
+        );
+        stdin
+            .write_all(line.as_bytes())
+            .and_then(|_| stdin.flush())
+            .map_err(|e| format!("the helper did not take it: {e}"))
+    }
+
     pub fn capture_start(&mut self, id: &str, fingerprint: &str) {
         self.helper_start(id, fingerprint, "capture");
     }

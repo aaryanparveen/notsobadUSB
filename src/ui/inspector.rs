@@ -950,7 +950,9 @@ pub fn show(app: &mut App, ctx: &Context, ui: &mut Ui, r: Rect) {
                 Tab::Descriptors => descriptors(&mut cx, ui, &p, area, &rep),
                 Tab::Interfaces => interfaces(&mut cx, ui, &p, area, &rep),
                 Tab::Driver => driver(&mut cx, ui, &p, area, &rep),
-                Tab::Storage => storage_tab(&mut cx, ui, &p, area, &rep, cap),
+                Tab::Storage => {
+                    storage_tab(&mut cx, ui, &p, area, &rep, cap, &mut app.format_dialog)
+                }
                 Tab::Files => super::files::tab(
                     &mut cx,
                     ui,
@@ -977,6 +979,24 @@ pub fn show(app: &mut App, ctx: &Context, ui: &mut Ui, r: Rect) {
                 ctx.request_repaint();
             }
         });
+    // The Format card: closed by Cancel; a confirmed one goes to the helper (which checks the
+    // code, size and unit again); an error stays on the card.
+    if let Some(d) = app.format_dialog.clone() {
+        if d.unit == u16::MAX {
+            app.format_dialog = None;
+        } else if d.confirmed {
+            match app.send_format(&d.device, d.unit, &d.label, d.wipe) {
+                Ok(()) => app.format_dialog = None,
+                Err(e) => {
+                    if let Some(x) = app.format_dialog.as_mut() {
+                        x.confirmed = false;
+                        x.typed.clear();
+                        x.error = Some(e);
+                    }
+                }
+            }
+        }
+    }
 }
 
 fn empty(app: &mut App, ctx: &Context, p: &Painter, r: Rect) {
@@ -2136,6 +2156,177 @@ fn driver(cx: &mut Cx, ui: &Ui, p: &Painter, a: Rect, r: &DeviceReport) -> f32 {
     cols[0].y.max(cols[1].y) - a.min.y
 }
 
+/// The Format confirmation: what will be erased, what a format can't do, a label, wipe or
+/// not, and typing ERASE. Cancel is the default; nothing is sent until Format is clicked.
+fn format_card(
+    cx: &mut Cx,
+    ui: &mut Ui,
+    p: &Painter,
+    c: &mut Col,
+    cap: &CaptureView,
+    d: &mut super::FormatDialog,
+) {
+    let unit = d.unit;
+    let disk = cap.disks.iter().find(|x| x.unit == unit);
+    let vols = cap.volumes.iter().filter(|v| v.unit == unit).count();
+    let files = cap
+        .files
+        .iter()
+        .filter(|f| f.unit == unit && !f.dir && !f.deleted)
+        .count();
+    let labels: Vec<String> = cap
+        .volumes
+        .iter()
+        .filter(|v| v.unit == unit && !v.label.is_empty())
+        .map(|v| format!("\"{}\"", v.label))
+        .collect();
+    let top = c.y;
+    c.y += 12.0;
+    let saved = (c.x, c.w);
+    c.x += 16.0;
+    c.w -= 32.0;
+    wrap_text(
+        cx,
+        p,
+        c,
+        &format!("Format {}?", unit_label(unit)),
+        ui_strong(15.0),
+        T1,
+        20.0,
+    );
+    if let Some(dk) = disk {
+        let size = crate::win::human_bytes(dk.blocks.saturating_mul(dk.block_size as u64));
+        wrap_text(
+            cx,
+            p,
+            c,
+            &format!(
+                "\"{} {}\", {size}: {vols} partition(s), {files} file(s){}. All of it is erased.",
+                dk.vendor,
+                dk.product,
+                if labels.is_empty() {
+                    String::new()
+                } else {
+                    format!(", labelled {}", labels.join(", "))
+                }
+            ),
+            ui_f(13.0),
+            T1,
+            18.0,
+        );
+    }
+    c.y += 4.0;
+    wrap_text(
+        cx,
+        p,
+        c,
+        "Formatting erases what the device shows. A malicious device's firmware can ignore writes, keep hidden storage, show the old contents or a CD drive again later, or come back as a keyboard: formatting does not make it trustworthy. The app writes a fresh FAT32 through the capture driver, reads every written block back and lists the unit again; it says whether that verified. The device stays held at the gate, and nothing is mounted.",
+        ui_f(12.5),
+        AMBER,
+        17.0,
+    );
+    c.y += 8.0;
+    // Label, wipe, and the typed confirmation.
+    p.text(
+        pos2(c.x, c.y + 13.0),
+        Align2::LEFT_CENTER,
+        "New label",
+        ui_f(12.5),
+        T2,
+    );
+    ui.put(
+        Rect::from_min_size(pos2(c.x + 110.0, c.y), vec2(160.0, 26.0)),
+        egui::TextEdit::singleline(&mut d.label)
+            .char_limit(11)
+            .font(monof(12.5)),
+    );
+    let wr = Rect::from_min_size(pos2(c.x + 290.0, c.y + 4.0), vec2(c.w - 290.0, 18.0));
+    let wresp = ui.interact(wr, ui.id().with(("fmt-wipe", unit)), Sense::click());
+    p.text(
+        wr.left_center(),
+        Align2::LEFT_CENTER,
+        format!(
+            "{} wipe every block first (slow; clears old data everywhere)",
+            if d.wipe { "■" } else { "□" }
+        ),
+        ui_f(12.5),
+        if wresp.hovered() { T1 } else { T2 },
+    );
+    if wresp.clicked() {
+        d.wipe = !d.wipe;
+    }
+    c.y += 34.0;
+    p.text(
+        pos2(c.x, c.y + 13.0),
+        Align2::LEFT_CENTER,
+        "Type ERASE",
+        ui_f(12.5),
+        T2,
+    );
+    ui.put(
+        Rect::from_min_size(pos2(c.x + 110.0, c.y), vec2(160.0, 26.0)),
+        egui::TextEdit::singleline(&mut d.typed)
+            .char_limit(8)
+            .font(monof(12.5)),
+    );
+    let label_ok = crate::gate::format::check_label(&d.label);
+    let ready = d.typed == "ERASE" && label_ok.is_ok();
+    let cw = widgets::button_w(cx.ctx, "Cancel", false, true);
+    let fw = widgets::button_w(cx.ctx, "Format", false, true);
+    let cr = Rect::from_min_size(pos2(c.x + c.w - cw - fw - 8.0, c.y), vec2(cw, 26.0));
+    let fr = Rect::from_min_size(pos2(c.x + c.w - fw, c.y), vec2(fw, 26.0));
+    let cancel = widgets::button(
+        cx,
+        ui,
+        p,
+        cr,
+        "Cancel",
+        None,
+        Btn::Primary,
+        ("fmt-cancel", unit),
+    )
+    .clicked();
+    let go = widgets::button(
+        cx,
+        ui,
+        p,
+        fr,
+        "Format",
+        None,
+        if ready { Btn::Danger } else { Btn::Ghost },
+        ("fmt-go", unit),
+    )
+    .on_hover_text(if ready {
+        "Erase it and write FAT32"
+    } else {
+        "Type ERASE and a valid label first"
+    })
+    .clicked();
+    c.y += 34.0;
+    if let Err(e) = &label_ok {
+        wrap_text(cx, p, c, &format!("Label: {e}"), ui_f(12.0), VERM, 16.0);
+    }
+    if let Some(e) = &d.error {
+        wrap_text(cx, p, c, e, ui_f(12.0), VERM, 16.0);
+    }
+    if cancel {
+        d.typed.clear();
+        d.unit = u16::MAX; // closed below
+    } else if go && ready {
+        d.confirmed = true;
+    }
+    c.y += 8.0;
+    (c.x, c.w) = saved;
+    let card = Rect::from_min_max(pos2(c.x - 8.0, top), pos2(c.x + c.w + 8.0, c.y));
+    p.rect_stroke(
+        card,
+        0.0,
+        egui::Stroke::new(1.0, VERM),
+        egui::StrokeKind::Inside,
+    );
+    c.y += 12.0;
+}
+
 /// The capture panel's text for a stick: what it is, what's on it, what to look at.
 fn storage_summary(c: &CaptureView) -> String {
     let mut out = Vec::new();
@@ -2223,7 +2414,48 @@ fn storage_summary(c: &CaptureView) -> String {
 
 /// A stick read through the capture driver: what it says it is, its partitions and every
 /// file, risky ones first. Nothing was mounted; only read commands were sent.
-fn captured_storage(cx: &mut Cx, ui: &Ui, p: &Painter, c: &mut Col, cap: &CaptureView) {
+fn captured_storage(
+    cx: &mut Cx,
+    ui: &mut Ui,
+    p: &Painter,
+    c: &mut Col,
+    cap: &CaptureView,
+    device: &str,
+    dlg: &mut Option<super::FormatDialog>,
+) {
+    // How formats ended, first: a unit's old listing is gone after one.
+    for (unit, r) in &cap.format_results {
+        let (color, head) = match r.outcome.as_str() {
+            "verified" => (MINT, "Formatted and verified"),
+            "unverified" => (
+                VERM,
+                "Written, but NOT verified: the device does not reliably hold what was written",
+            ),
+            "interrupted" => (VERM, "Interrupted: the device is partly written"),
+            "nothing written" => (AMBER, "Not formatted: nothing was written"),
+            _ => (AMBER, "Not formatted (refused)"),
+        };
+        wrap_text(
+            cx,
+            p,
+            c,
+            &format!(
+                "{}: {head} ({} written)",
+                super::state::unit_label(*unit),
+                crate::win::human_bytes(r.bytes)
+            ),
+            ui_strong(13.0),
+            color,
+            18.0,
+        );
+        for n in &r.notes {
+            wrap_text(cx, p, c, n, ui_f(12.0), T2, 16.0);
+        }
+        c.y += 8.0;
+    }
+    if let Some(d) = dlg.as_mut().filter(|d| d.device == device) {
+        format_card(cx, ui, p, c, cap, d);
+    }
     wrap_text(
         cx,
         p,
@@ -2237,6 +2469,23 @@ fn captured_storage(cx: &mut Cx, ui: &Ui, p: &Painter, c: &mut Col, cap: &Captur
     c.y += 14.0;
     for d in &cap.disks {
         sec(cx, p, c, &unit_label(d.unit).to_uppercase(), None);
+        // Format: offered by the helper for a unit it read as a disk (capture only).
+        if cap.live && !cap.sandbox && cap.format_offers.contains_key(&d.unit) && dlg.is_none() {
+            let label = "Format…";
+            let w = widgets::button_w(cx.ctx, label, false, true);
+            let br = Rect::from_min_size(pos2(c.x + c.w - w, c.y - 30.0), vec2(w, 26.0));
+            if widgets::button(cx, ui, p, br, label, None, Btn::Ghost, ("fmt", d.unit))
+                .on_hover_text("Erase this unit and write a fresh FAT32 file system, through the capture driver. Asks first.")
+                .clicked()
+            {
+                *dlg = Some(super::FormatDialog {
+                    device: device.to_string(),
+                    unit: d.unit,
+                    label: "USB".into(),
+                    ..Default::default()
+                });
+            }
+        }
         kv(cx, ui, p, c, "Vendor", &format!("\"{}\"", d.vendor));
         kv(cx, ui, p, c, "Product", &format!("\"{}\"", d.product));
         kv(cx, ui, p, c, "Revision", &format!("\"{}\"", d.revision));
@@ -2647,11 +2896,12 @@ fn file_row(cx: &mut Cx, ui: &Ui, p: &Painter, c: &mut Col, f: &CapFile) {
 
 fn storage_tab(
     cx: &mut Cx,
-    ui: &Ui,
+    ui: &mut Ui,
     p: &Painter,
     a: Rect,
     r: &DeviceReport,
     cap: Option<&CaptureView>,
+    dlg: &mut Option<super::FormatDialog>,
 ) -> f32 {
     let mut c = Col {
         x: a.min.x + 24.0,
@@ -2659,7 +2909,7 @@ fn storage_tab(
         w: (a.width() - 48.0).min(720.0),
     };
     if let Some(cap) = cap.filter(|v| !v.disks.is_empty()) {
-        captured_storage(cx, ui, p, &mut c, cap);
+        captured_storage(cx, ui, p, &mut c, cap, &r.instance, dlg);
         return c.y - a.min.y;
     }
     if r.disks.is_empty() {

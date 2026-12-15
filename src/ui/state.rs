@@ -278,6 +278,20 @@ pub struct CaptureView {
     pub incomplete_units: BTreeSet<u16>,
     /// Something was incomplete that no unit can be named for: every unit is in doubt.
     pub incomplete_unattributed: bool,
+    /// Units the helper offered for formatting: unit -> (one-time code, blocks, block size).
+    pub format_offers: std::collections::BTreeMap<u16, (String, u64, u32)>,
+    /// How a format ended, per unit.
+    pub format_results: std::collections::BTreeMap<u16, FormatResult>,
+}
+
+/// A FORMATDONE line.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct FormatResult {
+    /// verified, unverified, interrupted, nothing written, refused
+    pub outcome: String,
+    pub verified: bool,
+    pub bytes: u64,
+    pub notes: Vec<String>,
 }
 
 /// What Defender's scan of one unit came to (an AVDONE line).
@@ -420,6 +434,20 @@ pub struct CapFile {
 }
 
 impl CaptureView {
+    /// Drops what was listed for one unit (after a format the helper lists it again).
+    pub fn forget_unit(&mut self, unit: u16) {
+        self.disks.retain(|d| d.unit != unit);
+        self.volumes.retain(|v| v.unit != unit);
+        self.gaps.retain(|g| g.unit != unit);
+        std::sync::Arc::make_mut(&mut self.files).retain(|f| f.unit != unit);
+        self.av.retain(|a| a.0 != unit);
+        self.av_hits.remove(&unit);
+        self.av_ok.retain(|a| a.0 != unit);
+        self.av_done.remove(&unit);
+        self.av_skip.remove(&unit);
+        self.incomplete_units.remove(&unit);
+    }
+
     /// An empty view for a capture that was asked to have Defender scan what it reads.
     pub fn with_defender_scan() -> CaptureView {
         CaptureView {
@@ -589,6 +617,44 @@ impl CaptureView {
                     if self.av_done.len() < MAX_AV_UNITS || self.av_done.contains_key(&u) {
                         self.av_done.insert(u, d);
                     }
+                }
+            }
+            "FORMATREADY" => {
+                let f: Vec<&str> = text.split('\t').collect();
+                if let (Some(u), Some(code), Some(b), Some(bs)) = (
+                    f.first().and_then(|x| x.parse::<u16>().ok()),
+                    f.get(1)
+                        .filter(|c| c.len() == 32 && c.bytes().all(|b| b.is_ascii_hexdigit())),
+                    f.get(2).and_then(|x| x.parse::<u64>().ok()),
+                    f.get(3).and_then(|x| x.parse::<u32>().ok()),
+                ) {
+                    if self.format_offers.len() < 64 {
+                        self.format_offers.insert(u, (code.to_string(), b, bs));
+                    }
+                }
+            }
+            "FORMATDONE" => {
+                let f: Vec<&str> = text.splitn(5, '\t').collect();
+                if let Some(u) = f.first().and_then(|x| x.parse::<u16>().ok()) {
+                    let r = FormatResult {
+                        outcome: clean_text(f.get(1).copied().unwrap_or(""), 40),
+                        verified: f.get(2) == Some(&"true"),
+                        bytes: f.get(3).and_then(|x| x.parse().ok()).unwrap_or(0),
+                        notes: f
+                            .get(4)
+                            .map(|n| {
+                                n.split(" | ")
+                                    .take(32)
+                                    .map(|x| clean_text(x, MAX_NOTE_CHARS))
+                                    .collect()
+                            })
+                            .unwrap_or_default(),
+                    };
+                    // What the unit held before is gone (or in doubt): its old listing goes;
+                    // the helper lists it again right after.
+                    self.forget_unit(u);
+                    self.format_offers.remove(&u);
+                    self.format_results.insert(u, r);
                 }
             }
             "AVSKIP" => {

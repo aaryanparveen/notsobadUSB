@@ -19,6 +19,7 @@ use crate::engine::{BlockReason, Event, IfaceClass, KeyEvent, Stamped};
 
 const FLIPPER: &str = "USB\\VID_1234&PID_ABCD\\DEMO0000F1";
 const STICK: &str = "USB\\VID_090C&PID_1000\\DEMO0000A7";
+pub const STICK_ID: &str = STICK;
 const MOUSE: &str = "USB\\VID_046D&PID_C08B\\DEMO0000M1";
 const RECEIVER: &str = "USB\\VID_046D&PID_C52B\\DEMO0000R1";
 const CAMERA: &str = "USB\\VID_04F2&PID_B71A\\DEMO0000C1";
@@ -44,7 +45,7 @@ pub fn build(ctx: Context, view: View) -> (Model, Shield) {
     if view == View::Capture {
         return capture(m);
     }
-    if view == View::Stick {
+    if view == View::Stick || view == View::Format {
         return stick_capture(m);
     }
     let held = matches!(view, View::Held | View::RailHeld);
@@ -524,6 +525,10 @@ fn stick_capture(mut m: Model) -> (Model, Shield) {
             ),
         ),
         ("STATUS", "unit 0: listing done, 412 KiB read".into()),
+        (
+            "FORMATREADY",
+            "0\t0123456789abcdef0123456789abcdef\t15138816\t512".into(),
+        ),
     ];
     for (kind, text) in lines {
         m.apply(Stamped {
