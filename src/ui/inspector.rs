@@ -23,19 +23,22 @@ pub fn show(app: &mut App, ctx: &Context, ui: &mut Ui, r: Rect) {
     let id = dev.id.clone();
     let title = dev.title();
     let surfaces = dev.surfaces.clone();
-    let status = super::rail::status_badge(app, dev);
-    let mut meta: Vec<String> = Vec::new();
-    if let Some(t) = &dev.gone_at {
-        meta.push(format!("at {t}"));
-    }
-    let kinds = super::rail::surface_words(report.as_deref());
-    if !kinds.is_empty() {
-        meta.push(kinds);
-    }
-    if !dev.letters.is_empty() && present {
-        meta.push(format!("{}:", dev.letters));
-    }
-    meta.push(format!("first seen {}", dev.first_seen));
+    // Header status, only when it is not plain "connected" and no card below says it already
+    // (switched off and waiting at the gate have their own cards).
+    let gone_at = dev.gone_at.clone();
+    let allowed_kb = app.sh.armed
+        && present
+        && !held
+        && !dev.switched_off
+        && dev.origin == super::state::Origin::New
+        && dev.surfaces.contains(&super::state::IfaceClassKey::of(IfaceClass::Keyboard))
+        && !report.as_ref().is_some_and(|r| r.driverless);
+    let status: Option<(Badge, &str)> = match super::rail::status_badge(app, dev) {
+        Badge::Disconnected => Some((Badge::Disconnected, "DISCONNECTED")),
+        Badge::Held => Some((Badge::Held, "HELD")),
+        _ if allowed_kb => Some((Badge::Clean, "ALLOWED")),
+        _ => None,
+    };
 
     // ---- header: what it is, whether it is here, its ID; the verdict on the right
     let hx = r.min.x + 24.0;
@@ -53,17 +56,18 @@ pub fn show(app: &mut App, ctx: &Context, ui: &mut Ui, r: Rect) {
     let vw = app.gfx.ptext_size(kind.label(), 3.0, false).x + 46.0;
     let text_w = (r.max.x - 24.0 - vw - 24.0 - (hx + 72.0)).max(120.0);
     widgets::clip(ctx, &p, pos2(hx + 72.0, hy - 2.0), &title, ui_strong(22.0), if present { T1 } else { T2 }, text_w);
-    // Status first, plainly: CONNECTED / DISCONNECTED / HELD / SWITCHED OFF / WAITING.
-    let (slabel, skind) = match status {
-        Badge::Disconnected | Badge::SwitchedOff | Badge::Held | Badge::Waiting => (status.label(), status),
-        _ => ("CONNECTED", Badge::Clean),
-    };
-    let bw = widgets::job_w(ctx, caps(slabel, T1)) + 24.0;
-    let mut cx = Cx { ctx, gfx: &mut app.gfx };
-    let br = widgets::badge(&mut cx, &p, pos2(hx + 72.0 + bw, hy + 30.0), skind, Some(slabel));
-    widgets::clip(ctx, &p, pos2(br.max.x + 10.0, hy + 30.0), &meta.join(" · "), uif(13.0), T2, text_w - bw - 10.0);
-    let pr = widgets::clip(ctx, &p, pos2(hx + 72.0, hy + 54.0), &id, monof(12.0), T3, text_w - 24.0);
-    let cr = Rect::from_min_size(pos2(pr.max.x + 6.0, hy + 54.0), vec2(14.0, 14.0));
+    let mut idy = hy + 32.0;
+    if let Some((skind, slabel)) = status {
+        let bw = widgets::job_w(ctx, caps(slabel, T1)) + 24.0;
+        let mut cx = Cx { ctx, gfx: &mut app.gfx };
+        let br = widgets::badge(&mut cx, &p, pos2(hx + 72.0 + bw, hy + 30.0), skind, Some(slabel));
+        if let Some(t) = gone_at.as_deref().filter(|_| skind == Badge::Disconnected) {
+            p.text(pos2(br.max.x + 8.0, br.center().y), Align2::LEFT_CENTER, t, monof(12.0), T2);
+        }
+        idy = hy + 54.0;
+    }
+    let pr = widgets::clip(ctx, &p, pos2(hx + 72.0, idy), &id, monof(12.0), T3, text_w - 24.0);
+    let cr = Rect::from_min_size(pos2(pr.max.x + 6.0, idy), vec2(14.0, 14.0));
     let cresp = widgets::hit(ui, cr.expand(3.0), ("copyid", &id)).on_hover_text("Copy instance ID");
     app.gfx.icon(ctx, &p, cr.min, "copy", 1.0, if cresp.hovered() { T1 } else { T3 }, 2);
     if cresp.clicked() {
@@ -118,21 +122,22 @@ pub fn show(app: &mut App, ctx: &Context, ui: &mut Ui, r: Rect) {
     // off, so it cannot click this for itself)
     let sel_id = app.model.selected.clone();
     if let Some(id) = sel_id.filter(|id| app.model.device(id).is_some_and(|d| d.switched_off)) {
-        let bar = Rect::from_min_size(pos2(r.min.x, content_top), vec2(r.width(), 64.0));
+        let bar = Rect::from_min_size(pos2(r.min.x, content_top), vec2(r.width(), 44.0));
         p.rect_filled(bar, 0.0, VERM_FIELD);
         p.rect_filled(Rect::from_min_size(bar.min, vec2(3.0, bar.height())), 0.0, VERM);
-        app.gfx.icon(ctx, &p, pos2(bar.min.x + 24.0, bar.min.y + 12.0), "lock", 1.0, VERM, 2);
-        p.text(pos2(bar.min.x + 44.0, bar.min.y + 18.0), Align2::LEFT_CENTER, "Switched off: it can't type or click. Your own keyboard and mouse work as normal.", uif(13.0), T1);
+        app.gfx.icon(ctx, &p, pos2(bar.min.x + 24.0, bar.center().y - 6.0), "lock", 1.0, VERM, 2);
+        let t = p.text(pos2(bar.min.x + 44.0, bar.center().y), Align2::LEFT_CENTER, "Switched off", ui_strong(14.0), T1);
         let mut cx = Cx { ctx, gfx: &mut app.gfx };
         let w = widgets::button_w(ctx, "Allow it", false, true);
-        let br = Rect::from_min_size(pos2(bar.min.x + 44.0, bar.min.y + 30.0), vec2(w, 28.0));
-        if widgets::button(&mut cx, ui, &p, br, "Allow it", None, Btn::Primary, "allow-off").clicked() {
+        let br = Rect::from_min_size(pos2(t.max.x + 16.0, bar.min.y + 8.0), vec2(w, 28.0));
+        let resp = widgets::button(&mut cx, ui, &p, br, "Allow it", None, Btn::Primary, "allow-off")
+            .on_hover_text("Until you unplug it. Your own keyboard and mouse are not affected either way.");
+        if resp.clicked() {
             if let Some(e) = &app.engine {
                 e.allow_switched_off(&id);
             }
         }
-        p.text(pos2(br.max.x + 12.0, br.center().y), Align2::LEFT_CENTER, "until you unplug it · or leave it off", uif(12.0), T3);
-        content_top += 64.0;
+        content_top += 44.0;
     }
     // ---- approval card for devices the quarantine gate is holding
     let sel_off = app.model.selected.as_deref().and_then(|id| app.model.device(id)).is_some_and(|d| d.switched_off);
@@ -145,7 +150,7 @@ pub fn show(app: &mut App, ctx: &Context, ui: &mut Ui, r: Rect) {
             let bar = Rect::from_min_size(pos2(r.min.x, content_top), vec2(r.width(), 40.0));
             p.rect_filled(bar, 0.0, ASH_FIELD);
             app.gfx.icon(ctx, &p, pos2(bar.min.x + 24.0, bar.min.y + 12.0), "lock", 1.0, T3, 2);
-            p.text(pos2(bar.min.x + 44.0, bar.center().y), Align2::LEFT_CENTER, "Kept blocked: no driver, nothing can reach this device.", uif(13.0), T2);
+            p.text(pos2(bar.min.x + 44.0, bar.center().y), Align2::LEFT_CENTER, "Kept blocked", uif(13.0), T2);
             let w = widgets::button_w(ctx, "Decide again", false, true);
             let br = Rect::from_min_size(pos2(bar.max.x - 16.0 - w, bar.min.y + 6.0), vec2(w, 28.0));
             let mut cx = Cx { ctx, gfx: &mut app.gfx };
@@ -160,36 +165,15 @@ pub fn show(app: &mut App, ctx: &Context, ui: &mut Ui, r: Rect) {
                 crate::device::risk::Level::Clean => (AMBER_FIELD, AMBER),
                 _ => (AMBER_FIELD, AMBER),
             };
-            const CARD_H: f32 = 124.0;
+            // One line: what it is waiting for, then the choices. Everything else about the
+            // device (functions, IDs, names, verdict) is shown once, elsewhere on this page.
+            const CARD_H: f32 = 48.0;
             let bar = Rect::from_min_size(pos2(r.min.x, content_top), vec2(r.width(), CARD_H));
             p.rect_filled(bar, 0.0, field);
             p.rect_filled(Rect::from_min_size(bar.min, vec2(3.0, bar.height())), 0.0, accent);
-            let x0 = bar.min.x + 44.0;
-            app.gfx.icon(ctx, &p, pos2(bar.min.x + 24.0, bar.min.y + 14.0), "lock", 1.0, accent, 2);
-            let mut j = egui::text::LayoutJob::default();
-            j.append("Waiting for your OK", 0.0, egui::TextFormat { font_id: ui_strong(14.0), color: T1, ..Default::default() });
-            j.append("  ·  no driver loaded", 0.0, egui::TextFormat { font_id: uif(13.0), color: T2, ..Default::default() });
-            let head = widgets::job_at(ctx, &p, pos2(x0, bar.min.y + 10.0), j, 400.0);
-            let vk = Badge::of(level);
-            let vr = {
-                let mut cx = Cx { ctx, gfx: &mut app.gfx };
-                widgets::badge(&mut cx, &p, pos2(head.max.x + 16.0 + widgets::badge_w(ctx, vk), bar.min.y + 11.0), vk, None)
-            };
-            let _ = vr;
-            // Our own facts first: functions from the descriptors, vendor from the ID list.
-            // Names the device gives itself come after, quoted, capped and marked unverified.
-            let mut j = egui::text::LayoutJob::default();
-            j.append("Functions  ", 0.0, egui::TextFormat { font_id: uif(13.0), color: T3, ..Default::default() });
-            j.append(&crate::gate::functions_summary(rep), 0.0, egui::TextFormat { font_id: uif(13.0), color: T1, ..Default::default() });
-            widgets::job_at(ctx, &p, pos2(x0, bar.min.y + 36.0), j, bar.width() - 60.0);
-            let names = format!(
-                "{} · {} · calls itself {} by {} (unverified)",
-                rep.vid_pid(),
-                rep.vendor_label,
-                crate::gate::untrusted_label(rep.claimed_product.as_deref()),
-                crate::gate::untrusted_label(rep.claimed_manufacturer.as_deref())
-            );
-            widgets::clip(ctx, &p, pos2(x0, bar.min.y + 56.0), &names, uif(12.0), T3, bar.width() - 60.0);
+            app.gfx.icon(ctx, &p, pos2(bar.min.x + 24.0, bar.center().y - 6.0), "lock", 1.0, accent, 2);
+            let head = p.text(pos2(bar.min.x + 44.0, bar.center().y), Align2::LEFT_CENTER, "Waiting for your OK", ui_strong(14.0), T1);
+            let _ = level;
             let ifs: Vec<u8> = rep.usb.as_ref().and_then(|u| u.config.as_ref()).map(|c| c.interfaces.iter().map(|i| i.class).collect()).unwrap_or_default();
             let dev_class = rep.usb.as_ref().map(|u| u.device.class).unwrap_or(0);
             let has = |c: u8| ifs.contains(&c) || dev_class == c;
@@ -200,21 +184,16 @@ pub fn show(app: &mut App, ctx: &Context, ui: &mut Ui, r: Rect) {
                 btns.push(("Allow storage, read-only", Some(crate::gate::Mode::StorageReadOnly), false, "Files can be read, not changed. Everything else stays blocked."));
             }
             if has(0x03) {
-                btns.push(("Allow keyboard/mouse only", Some(crate::gate::Mode::HidOnly), false, "Only its keyboard and mouse get drivers. A new keyboard still waits for its code."));
+                btns.push(("Allow keyboard/mouse", Some(crate::gate::Mode::HidOnly), false, "Only its keyboard and mouse. Storage, network and serial stay blocked."));
             }
-            btns.push((
-                if hid { "Allow everything once, incl. keyboard" } else { "Allow everything once" },
-                Some(crate::gate::Mode::Full),
-                false,
-                "Every function gets a driver until you unplug it.",
-            ));
+            btns.push(("Allow all once", Some(crate::gate::Mode::Full), false, if hid { "Everything, its keyboard included, until you unplug it." } else { "Everything, until you unplug it." }));
             if rep.serial_is_unique {
-                btns.push((if hid { "Always, incl. keyboard" } else { "Allow always" }, Some(crate::gate::Mode::Full), true, "Every function, every time this exact device (same serial) is plugged in."));
+                btns.push(("Allow all always", Some(crate::gate::Mode::Full), true, if hid { "Everything, its keyboard included, whenever this exact device is plugged in." } else { "Everything, whenever this exact device is plugged in." }));
             }
-            btns.push(("Keep blocked", None, false, "Hide this card. It stays blocked."));
-            let mut x = x0;
+            btns.push(("Keep blocked", None, false, "Hides this card."));
+            let mut x = head.max.x + 20.0;
             let mut clicked = None;
-            let by = bar.min.y + 82.0;
+            let by = bar.min.y + 10.0;
             for (i, (label, mode, always, tip)) in btns.iter().enumerate() {
                 let w = widgets::button_w(ctx, label, false, true);
                 let br = Rect::from_min_size(pos2(x, by), vec2(w, 28.0));
@@ -230,14 +209,15 @@ pub fn show(app: &mut App, ctx: &Context, ui: &mut Ui, r: Rect) {
                 }
                 x = br.max.x + 8.0;
             }
-            let status: (String, Color32) = if busy && app.model.gate_inflight.as_deref() == Some(dev_id.as_str()) {
-                ("Answer the admin prompt…".into(), T2)
-            } else if let Some((_, ok, msg)) = outcome {
-                (if ok { format!("Done: {msg}") } else { format!("Not allowed: {msg}") }, if ok { MINT } else { VERM })
+            // A status only while busy or after a result.
+            let status: Option<(String, Color32)> = if busy && app.model.gate_inflight.as_deref() == Some(dev_id.as_str()) {
+                Some(("Answer the admin prompt…".into(), T2))
             } else {
-                ("Doing nothing keeps it blocked.".into(), T3)
+                outcome.map(|(_, ok, msg)| (if ok { format!("Done: {msg}") } else { format!("Not allowed: {msg}") }, if ok { MINT } else { VERM }))
             };
-            widgets::clip(ctx, &p, pos2(x + 8.0, by + 6.0), &status.0, uif(12.0), status.1, (bar.max.x - x - 24.0).max(40.0));
+            if let Some((t, c)) = status {
+                widgets::clip(ctx, &p, pos2(x + 8.0, by + 6.0), &t, uif(12.0), c, (bar.max.x - x - 24.0).max(40.0));
+            }
             match clicked {
                 Some((Some(mode), always)) => {
                     // Allowing it here is final (no hold afterwards); the shield is armed so its
@@ -265,29 +245,6 @@ pub fn show(app: &mut App, ctx: &Context, ui: &mut Ui, r: Rect) {
         pc.text(content.min + vec2(24.0, 60.0), Align2::LEFT_TOP, "Reading its details…", uif(13.0), T3);
         return;
     };
-    let situation = {
-        let e = app.model.selected.as_deref().and_then(|id| app.model.device(id));
-        let held = e.map(|e| e.held_keyboard && e.present).unwrap_or(false);
-        // What the held keyboard tried to type (the hook cannot tell keyboards apart, so this is
-        // everything typed during the hold, which is what the hold screen shows too).
-        let typed = if held {
-            app.model.hold.as_ref().map(|h| crate::engine::keymap::to_plain(&h.tokens()).replace('\n', " ")).unwrap_or_default()
-        } else {
-            String::new()
-        };
-        Situation {
-            gate_on: app.model.gate.enabled,
-            armed: app.sh.armed,
-            present: e.map(|e| e.present).unwrap_or(rep.present),
-            held,
-            keys_blocked: e.map(|e| e.keys_while_held).unwrap_or(0),
-            typed: crate::win::sanitize(&typed).chars().take(80).collect(),
-            burst: e.and_then(|e| e.burst.map(|(r, n)| (super::rule_words(r), n))),
-            arrived_after_arming: e.map(|e| e.origin == super::state::Origin::New).unwrap_or(false),
-            gone_at: e.and_then(|e| e.gone_at.clone()),
-            switched_off: e.map(|e| e.switched_off).unwrap_or(false),
-        }
-    };
     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(content).layout(egui::Layout::top_down(egui::Align::Min)));
     let key = format!("insp:{:?}:{}", app.tab as u8, rep.instance);
     let prev_h = ctx.data(|d| d.get_temp::<f32>(egui::Id::new(&key))).unwrap_or(content.height());
@@ -296,7 +253,7 @@ pub fn show(app: &mut App, ctx: &Context, ui: &mut Ui, r: Rect) {
         let p = ui.painter().clone();
         let mut cx = Cx { ctx, gfx: &mut app.gfx };
         let h = match app.tab {
-            Tab::Overview => overview(&mut cx, ui, &p, area, &rep, &situation),
+            Tab::Overview => overview(&mut cx, ui, &p, area, &rep),
             Tab::Descriptors => descriptors(&mut cx, ui, &p, area, &rep),
             Tab::Interfaces => interfaces(&mut cx, ui, &p, area, &rep),
             Tab::Driver => driver(&mut cx, ui, &p, area, &rep),
@@ -326,18 +283,50 @@ struct Col {
     w: f32,
 }
 
-fn reason_row(cx: &mut Cx, p: &Painter, c: &mut Col, icon: &str, color: Color32, text: &str, ev: &str) {
-    cx.gfx.icon(cx.ctx, p, pos2(c.x, c.y + 7.0), icon, 1.0, color, 2);
+/// A finding: icon, sentence, evidence at the right. A sentence that does not fit ends in
+/// "…"; clicking the row shows all of it (click again to fold).
+#[allow(clippy::too_many_arguments)]
+fn reason_row(cx: &mut Cx, ui: &Ui, p: &Painter, c: &mut Col, icon: &str, color: Color32, text: &str, ev: &str) {
     let ew = if ev.is_empty() { 0.0 } else { widgets::text_w(cx.ctx, ev, monof(12.0)) + 12.0 };
-    widgets::clip(cx.ctx, p, pos2(c.x + 22.0, c.y + 4.0), text, uif(13.0), T1, c.w - 22.0 - ew);
+    let tw = c.w - 22.0 - ew;
+    let fits = widgets::text_w(cx.ctx, text, uif(13.0)) <= tw;
+    let key = egui::Id::new(("reason-open", text));
+    let open = !fits && cx.ctx.data(|d| d.get_temp::<bool>(key)).unwrap_or(false);
+    let full = open.then(|| {
+        let mut j = job(text, uif(13.0), T1, 0.0, Some(18.0));
+        j.wrap.max_width = tw;
+        cx.ctx.fonts(|f| f.layout_job(j))
+    });
+    let h = full.as_ref().map(|g| g.size().y + 8.0).unwrap_or(26.0);
+    if !fits {
+        let row = Rect::from_min_size(pos2(c.x, c.y), vec2(c.w, h));
+        let resp = ui.interact(row, ui.id().with(key), Sense::click());
+        if resp.hovered() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+            p.rect_filled(row.expand2(vec2(8.0, 0.0)), 0.0, RAISED);
+        }
+        if resp.clicked() {
+            cx.ctx.data_mut(|d| d.insert_temp(key, !open));
+            cx.ctx.request_repaint();
+        }
+    }
+    cx.gfx.icon(cx.ctx, p, pos2(c.x, c.y + 7.0), icon, 1.0, color, 2);
+    match full {
+        Some(g) => p.galley(pos2(c.x + 22.0, c.y + 4.0), g, T1),
+        None => {
+            widgets::clip(cx.ctx, p, pos2(c.x + 22.0, c.y + 4.0), text, uif(13.0), T1, tw);
+        }
+    }
     if !ev.is_empty() {
         p.text(pos2(c.x + c.w, c.y + 13.0), Align2::RIGHT_CENTER, ev, monof(12.0), T2);
     }
-    c.y += 26.0;
+    c.y += h;
 }
 
-fn kv(cx: &mut Cx, ui: &Ui, p: &Painter, c: &mut Col, k: &str, v: &str, aside: Option<&str>) {
-    let resp = widgets::kv(cx, ui, p, pos2(c.x, c.y), c.w, k, v, aside, T1, ("kv", k, c.x as i32, c.y as i32));
+/// A key/value row: label and value, nothing beside them (a fact worth keeping goes into the
+/// value). Click copies the value.
+fn kv(cx: &mut Cx, ui: &Ui, p: &Painter, c: &mut Col, k: &str, v: &str) {
+    let resp = widgets::kv(cx, ui, p, pos2(c.x, c.y), c.w, k, v, None, T1, ("kv", k, c.x as i32, c.y as i32));
     if resp.clicked() {
         widgets::copy(cx.ctx, v.to_string());
     }
@@ -361,173 +350,92 @@ fn hex(v: u16) -> String {
     format!("0x{v:04X}")
 }
 
+/// USB speed: its short name and its rate ("FS · 12 Mb/s").
+fn rate(s: crate::device::usb::Speed) -> String {
+    use crate::device::usb::Speed::*;
+    let r = match s {
+        Low => "1.5 Mb/s",
+        Full => "12 Mb/s",
+        High => "480 Mb/s",
+        Super => "5 Gb/s",
+        SuperPlus => "10 Gb/s",
+        Unknown(_) => return s.label(),
+    };
+    format!("{} · {r}", s.short())
+}
+
+/// A BCD version field (bcdUSB, bcdDevice): 0x0210 -> "2.10".
+fn bcd(v: u16) -> String {
+    format!("{:x}.{:02x}", v >> 8, v & 0xFF)
+}
+
+/// The descriptor field that points at string `i` (iManufacturer, iProduct, ...).
+fn string_field(u: &UsbInfo, i: u8) -> &'static str {
+    let d = &u.device;
+    if i == d.i_manufacturer {
+        "iManufacturer"
+    } else if i == d.i_product {
+        "iProduct"
+    } else if i == d.i_serial {
+        "iSerialNumber"
+    } else if u.config.as_ref().is_some_and(|c| c.i_config == i) {
+        "iConfiguration"
+    } else if u.config.as_ref().is_some_and(|c| c.interfaces.iter().any(|x| x.i_interface == i)) {
+        "iInterface"
+    } else {
+        "string"
+    }
+}
+
 // ------------------------------------------------------------------ overview
 
-/// What the app knows about this device right now, beyond its report.
-pub struct Situation {
-    gate_on: bool,
-    armed: bool,
-    present: bool,
-    held: bool,
-    keys_blocked: u32,
-    /// Decoded keys from the current hold (sanitised, capped).
-    typed: String,
-    burst: Option<(&'static str, u32)>,
-    arrived_after_arming: bool,
-    gone_at: Option<String>,
-    switched_off: bool,
-}
-
-/// Plain-language account of what this device is, what it is doing and what the app is
-/// doing about it: (label, accent, short sentence, explanation for the tooltip). Facts first;
-/// names it gives itself are quoted claims. The verdict is not repeated here: it heads the
-/// VERDICT section below.
-fn story(r: &DeviceReport, s: &Situation) -> Vec<(&'static str, Color32, String, &'static str)> {
-    let mut out: Vec<(&'static str, Color32, String, &'static str)> = Vec::new();
-    let has = |c: IfaceClass| r.nodes.iter().any(|n| n.interface_paths.iter().any(|(k, _)| *k == c));
-    let kbd_fn = crate::gate::has_hid(r);
-    let mut first = crate::gate::functions_summary(r);
-    if let Some(c) = first.get(..1).map(str::to_uppercase) {
-        first.replace_range(..1, &c);
-    }
-    let owner = match r.vid.and_then(ids::vendor_name) {
-        Some(v) => format!("by {v} ({})", r.vid_pid()),
-        None => format!("unregistered vendor ({})", r.vid_pid()),
-    };
-    out.push((
-        "WHAT",
-        T3,
-        format!("{first}, {owner}. Calls itself {}.", crate::gate::untrusted_label(r.claimed_product.as_deref())),
-        "Functions come from its descriptors and the vendor from the official ID list. The name is whatever the device says: any device can claim any name.",
-    ));
-    if !s.present {
-        let t = match &s.gone_at {
-            Some(t) => format!("Disconnected at {t}."),
-            None => "Disconnected.".into(),
-        };
-        out.push(("NOW", T3, t, "It stays in the list until you remove it: right-click it on the left."));
-    } else if s.switched_off {
-        out.push(("NOW", VERM, "Switched off by the shield. It can't type or click.".into(), "It has a keyboard or mouse you haven't trusted, so Windows has it turned off. Your own keyboard and mouse are not affected. Allow it on the card above if it's yours."));
-    } else if r.driverless && s.gate_on {
-        out.push(("NOW", AMBER, "Waiting at the gate. No driver, so it can't do anything yet.".into(), "Windows loaded no driver for it: it can't type, click, use the network or show files until you decide on the card above."));
-    } else if r.driverless {
-        out.push(("NOW", T3, "No driver, so it can't do anything here.".into(), "Windows didn't install a driver for it."));
-    } else {
-        let mut acts: Vec<&str> = Vec::new();
-        if has(IfaceClass::Keyboard) { acts.push("type"); }
-        if has(IfaceClass::Mouse) { acts.push("click"); }
-        if has(IfaceClass::Network) { acts.push("use the network"); }
-        if has(IfaceClass::SerialPort) { acts.push("open a serial port"); }
-        if has(IfaceClass::Disk) || has(IfaceClass::Volume) { acts.push("store files"); }
-        let t = if acts.is_empty() { "Connected. It can't type, click, network or store files.".to_string() } else { format!("Connected. It can {}.", list_words(&acts)) };
-        out.push(("NOW", T3, t, "What Windows set up for it, from its drivers."));
-    }
-    if s.held {
-        let mut t = format!("Blocked. {} keys, none delivered.", s.keys_blocked);
-        if !s.typed.is_empty() {
-            t.push_str(&format!(" It tried to type \"{}\".", s.typed));
-        }
-        out.push(("SHIELD", VERM, t, "Type the code on the hold screen to let it type, or unplug it."));
-    } else if let Some((rule, n)) = s.burst {
-        out.push(("SHIELD", VERM, format!("Typed like a machine ({rule}). {n} keys blocked."), "A person can't type this fast or this evenly."));
-    } else if (has(IfaceClass::Keyboard) || kbd_fn) && s.present && !r.driverless {
-        out.push(if !s.armed {
-            ("SHIELD", AMBER, "Off, so nothing stops this keyboard.".to_string(), "Turn on KEYBOARD SHIELD on the left.")
-        } else if s.arrived_after_arming {
-            ("SHIELD", T3, "Allowed with its code.".to_string(), "Typing faster than a person still gets blocked.")
-        } else {
-            ("SHIELD", T3, "Was here when the shield came on.".to_string(), "Typing faster than a person still gets blocked.")
-        });
-    }
-    out
-}
-
-/// "a, b and c".
-fn list_words(v: &[&str]) -> String {
-    match v {
-        [] => String::new(),
-        [a] => a.to_string(),
-        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
-    }
-}
-
-fn overview(cx: &mut Cx, ui: &Ui, p: &Painter, a: Rect, r: &DeviceReport, s: &Situation) -> f32 {
-    // WHAT'S HAPPENING: full width, plain sentences, before any detail. A label column on the
-    // left; lines that need attention get a bar in their colour.
-    let mut top = Col { x: a.min.x + 24.0, y: a.min.y + 20.0, w: a.width() - 48.0 };
-    sec(cx, p, &mut top, "WHAT'S HAPPENING", None);
-    top.y += 2.0;
-    for (label, accent, line, tip) in story(r, s) {
-        let mut c = Col { x: top.x + 72.0, y: top.y, w: top.w - 72.0 };
-        let y0 = top.y;
-        wrap_text(cx, p, &mut c, &line, uif(13.0), T1, 19.0);
-        let h = c.y - y0;
-        ui.interact(Rect::from_min_size(pos2(top.x, y0), vec2(top.w, h)), ui.id().with(("story", label)), Sense::hover()).on_hover_text(tip);
-        if accent != T3 {
-            p.rect_filled(Rect::from_min_size(pos2(top.x, y0 + 1.0), vec2(2.0, h - 2.0)), 0.0, accent);
-        }
-        widgets::job_at(cx.ctx, p, pos2(top.x + if accent != T3 { 10.0 } else { 0.0 }, y0 + 4.0), micro(label, if accent != T3 { accent } else { T3 }), 60.0);
-        top.y = c.y + 8.0;
-    }
-    top.y += 14.0;
-
+fn overview(cx: &mut Cx, ui: &Ui, p: &Painter, a: Rect, r: &DeviceReport) -> f32 {
+    // Every fact once: state is in the header and cards, what it is in IDENTITY and
+    // CONFIGURATION, what it did in the verdict's findings. Only real findings are listed.
+    let top = Col { x: a.min.x + 24.0, y: a.min.y + 20.0, w: a.width() - 48.0 };
     let colw = ((a.width() - 72.0) / 2.0).max(300.0);
     let mut l = Col { x: a.min.x + 24.0, y: top.y, w: colw };
     let mut rc = Col { x: a.min.x + 48.0 + colw, y: top.y, w: colw };
 
     // VERDICT
     sec(cx, p, &mut l, "VERDICT", Some(&format!("score {}", r.risk.score)));
-    wrap_text(cx, p, &mut l, &r.risk.summary, ui_strong(13.0), T1, 18.0);
+    // The verdict's first sentence; the advice that follows it is in the tooltip.
+    let summary = &r.risk.summary;
+    let first = summary.find(". ").map(|i| &summary[..=i]).unwrap_or(summary);
+    let y0 = l.y;
+    wrap_text(cx, p, &mut l, first, ui_strong(13.0), T1, 18.0);
+    if first.len() < summary.len() {
+        ui.interact(Rect::from_min_size(pos2(l.x, y0), vec2(l.w, l.y - y0)), ui.id().with("verdict-tip"), Sense::hover()).on_hover_text(summary.as_str());
+    }
     l.y += 6.0;
     if let Some(e) = &r.error {
-        reason_row(cx, p, &mut l, "danger", VERM, e, "");
+        reason_row(cx, ui, p, &mut l, "danger", VERM, e, "");
     }
-    for reason in &r.risk.reasons {
+    for reason in r.risk.reasons.iter().filter(|x| x.weight > 0) {
         let (icon, c) = if reason.weight >= 20 { ("danger", VERM) } else if reason.weight >= 8 { ("warn", AMBER) } else { ("info", T3) };
-        reason_row(cx, p, &mut l, icon, c, &reason.text, &format!("+{}", reason.weight));
-    }
-    for (text, ev) in positives(r) {
-        reason_row(cx, p, &mut l, "check", MINT, &text, &ev);
+        reason_row(cx, ui, p, &mut l, icon, c, &reason.text, &format!("+{}", reason.weight));
     }
     l.y += 20.0;
 
-    // IDENTITY
-    sec(cx, p, &mut l, "IDENTITY", Some("quoted = what it says"));
+    // IDENTITY: what is not already on screen (the name is the title; USB version, class
+    // and EP0 are in the configuration tree; the rest is in the other tabs). Quoted values are
+    // what the device says about itself.
+    sec(cx, p, &mut l, "IDENTITY", None);
     let vendor = r.vid.and_then(ids::vendor_name);
-    kv(cx, ui, p, &mut l, "Vendor ID", &r.vid.map(hex).unwrap_or("-".into()), Some(vendor.unwrap_or("no registered vendor name")));
-    kv(cx, ui, p, &mut l, "Product ID", &r.pid.map(hex).unwrap_or("-".into()), None);
-    let serial_note = if r.serial.is_some() {
-        if r.serial_is_unique { "unique per device" } else { "from descriptor" }
-    } else {
-        "none: Windows tracks it by port"
-    };
-    kv(cx, ui, p, &mut l, "Serial number", r.serial.as_deref().unwrap_or("-"), Some(serial_note));
+    let vid = r.vid.map(|v| format!("{} {}", hex(v), vendor.unwrap_or("unregistered"))).unwrap_or("-".into());
+    kv(cx, ui, p, &mut l, "idVendor", &vid);
+    kv(cx, ui, p, &mut l, "idProduct", &r.pid.map(hex).unwrap_or("-".into()));
+    kv(cx, ui, p, &mut l, "iSerialNumber", r.serial.as_deref().unwrap_or("none"));
+    if let Some(m) = &r.claimed_manufacturer {
+        kv(cx, ui, p, &mut l, "iManufacturer", &format!("\"{m}\""));
+    }
     if let Some(u) = &r.usb {
-        let d = &u.device;
-        kv(cx, ui, p, &mut l, "Manufacturer", &r.claimed_manufacturer.as_ref().map(|s| format!("\"{s}\"")).unwrap_or("-".into()), Some(&format!("iManufacturer · string {}", d.i_manufacturer)));
-        kv(cx, ui, p, &mut l, "Product", &r.claimed_product.as_ref().map(|s| format!("\"{s}\"")).unwrap_or("-".into()), Some(&format!("iProduct · string {}", d.i_product)));
-        kv(cx, ui, p, &mut l, "USB version", &hex(d.bcd_usb), Some(&format!("bcdUSB · USB {}", ids::bcd(d.bcd_usb))));
-        kv(cx, ui, p, &mut l, "Device release", &hex(d.bcd_device), Some(&format!("bcdDevice · {}", ids::bcd(d.bcd_device))));
-        kv(cx, ui, p, &mut l, "Class", &format!("{:02X} / {:02X} / {:02X}", d.class, d.subclass, d.protocol), Some(ids::class_name(d.class)));
-        kv(cx, ui, p, &mut l, "Speed", u.speed.short(), Some(&u.speed.label()));
-        kv(cx, ui, p, &mut l, "EP0 max packet", &format!("{} B", d.max_packet0), None);
-        kv(cx, ui, p, &mut l, "Port", &format!("{} · address {}", u.port, u.address), r.location.as_deref());
-    } else if let Some(c) = &r.claimed_product {
-        kv(cx, ui, p, &mut l, "Product", &format!("\"{c}\""), Some("bus-reported"));
+        kv(cx, ui, p, &mut l, "bcdDevice", &bcd(u.device.bcd_device));
+        kv(cx, ui, p, &mut l, "Speed", &rate(u.speed));
+        kv(cx, ui, p, &mut l, "Port", &u.port.to_string());
     }
-    if let Some(n) = r.nodes.first() {
-        for key in ["Container ID", "First install date", "Last arrival", "Last removal"] {
-            if let Some(pr) = n.props.iter().find(|x| x.name == key) {
-                kv(cx, ui, p, &mut l, key, &pr.value, None);
-            }
-        }
-    }
-    kv(cx, ui, p, &mut l, "Inspected in", &format!("{} ms", r.inspect_ms), None);
 
-    // INTERFACES (chips)
-    sec(cx, p, &mut rc, "INTERFACES", None);
-    let mut x = rc.x;
-    let mut y = rc.y;
+    // INTERFACES (chips), only when Windows made any.
     let mut chips: Vec<(&str, String, String, bool)> = Vec::new();
     let mut counts: std::collections::BTreeMap<String, (usize, &str, bool, String)> = Default::default();
     for n in &r.nodes {
@@ -542,8 +450,8 @@ fn overview(cx: &mut Cx, ui: &Ui, p: &Painter, a: Rect, r: &DeviceReport, s: &Si
                 IfaceClass::Volume => ("volume", false),
                 _ => ("chip", false),
             };
-            let short = path.rsplit('#').nth(1).map(|g| g.chars().take(8).collect::<String>()).unwrap_or_default();
-            let e = counts.entry(c.label().to_string()).or_insert((0, icon, risk, short));
+            let _ = path;
+            let e = counts.entry(c.label().to_string()).or_insert((0, icon, risk, String::new()));
             e.0 += 1;
         }
     }
@@ -556,9 +464,11 @@ fn overview(cx: &mut Cx, ui: &Ui, p: &Painter, a: Rect, r: &DeviceReport, s: &Si
     for (label, (n, icon, risk, aside)) in counts {
         chips.push((icon, label, if n > 1 { format!("×{n}") } else { aside }, risk));
     }
-    if chips.is_empty() {
-        wrap_text(cx, p, &mut rc, "None that can type, click, network or store files.", uif(12.0), T3, 16.0);
+    if !chips.is_empty() {
+        sec(cx, p, &mut rc, "INTERFACES", None);
     }
+    let mut x = rc.x;
+    let mut y = rc.y;
     for (icon, label, aside, risk) in &chips {
         let w = widgets::job_w(cx.ctx, caps(label, T1)) + 40.0 + widgets::text_w(cx.ctx, aside, monof(11.0));
         if x + w > rc.x + rc.w {
@@ -569,9 +479,8 @@ fn overview(cx: &mut Cx, ui: &Ui, p: &Painter, a: Rect, r: &DeviceReport, s: &Si
         x = cr.max.x + 6.0;
     }
     if !chips.is_empty() {
-        rc.y = y + 26.0;
+        rc.y = y + 26.0 + 20.0;
     }
-    rc.y += 20.0;
 
     // CONFIGURATION tree
     if let Some(u) = &r.usb {
@@ -582,33 +491,39 @@ fn overview(cx: &mut Cx, ui: &Ui, p: &Painter, a: Rect, r: &DeviceReport, s: &Si
 
     // STORAGE
     for d in &r.disks {
-        sec(cx, p, &mut rc, "STORAGE", Some("files never opened"));
+        sec(cx, p, &mut rc, "STORAGE", None);
         let ident = [d.vendor.clone(), d.product.clone(), d.revision.clone()].into_iter().flatten().collect::<Vec<_>>().join(" · ");
-        kv(cx, ui, p, &mut rc, "SCSI identity", &ident, None);
-        kv(cx, ui, p, &mut rc, "Disk serial", d.serial.as_deref().unwrap_or("-"), None);
-        kv(cx, ui, p, &mut rc, "Capacity", &d.size.map(crate::win::human_bytes).unwrap_or("-".into()), d.bytes_per_sector.map(|b| format!("{b} B sectors")).as_deref());
-        kv(cx, ui, p, &mut rc, "Partitions", &format!("{} · {}", d.partition_style.clone().unwrap_or("-".into()), d.partitions.len()), d.disk_id.as_deref());
+        kv(cx, ui, p, &mut rc, "SCSI identity", &ident);
+        if d.serial.is_some() && d.serial != r.serial {
+            kv(cx, ui, p, &mut rc, "Disk serial", d.serial.as_deref().unwrap_or("-"));
+        }
+        kv(cx, ui, p, &mut rc, "Capacity", &d.size.map(crate::win::human_bytes).unwrap_or("-".into()));
+        kv(cx, ui, p, &mut rc, "Partitions", &format!("{} · {}", d.partition_style.clone().unwrap_or("-".into()), d.partitions.len()));
         for v in &d.volumes {
             let m = v.mount_points.join(" ");
-            let fsl = format!("{} {}", v.filesystem.clone().unwrap_or("not mounted".into()), v.label.clone().map(|l| format!("\"{l}\"")).unwrap_or_default());
-            kv(cx, ui, p, &mut rc, "Volume", if m.is_empty() { "no drive letter" } else { &m }, Some(&fsl));
+            let mut val = if m.is_empty() { "no drive letter".to_string() } else { m };
+            for x in [v.filesystem.clone(), v.label.clone().map(|l| format!("\"{l}\""))].into_iter().flatten() {
+                val.push_str(" · ");
+                val.push_str(&x);
+            }
+            kv(cx, ui, p, &mut rc, "Volume", &val);
         }
         rc.y += 20.0;
     }
     // NETWORK
     for n in &r.nets {
         sec(cx, p, &mut rc, "NETWORK", None);
-        kv(cx, ui, p, &mut rc, "Adapter", &n.friendly, Some(&n.description));
-        kv(cx, ui, p, &mut rc, "MAC", &n.mac, Some(crate::device::net::if_type_name(n.if_type)));
-        kv(cx, ui, p, &mut rc, "Status", if n.oper_up { "up" } else { "down" }, None);
-        kv(cx, ui, p, &mut rc, "IPv4", &n.ipv4.join(", "), None);
-        kv(cx, ui, p, &mut rc, "Gateway", &n.gateways.join(", "), None);
+        kv(cx, ui, p, &mut rc, "Adapter", &format!("{} · {}", n.friendly, n.description));
+        kv(cx, ui, p, &mut rc, "MAC", &format!("{} · {}", n.mac, crate::device::net::if_type_name(n.if_type)));
+        kv(cx, ui, p, &mut rc, "Status", if n.oper_up { "up" } else { "down" });
+        kv(cx, ui, p, &mut rc, "IPv4", &n.ipv4.join(", "));
+        kv(cx, ui, p, &mut rc, "Gateway", &n.gateways.join(", "));
         rc.y += 20.0;
     }
     if !r.ports.is_empty() {
         sec(cx, p, &mut rc, "SERIAL", None);
         for (inst, port) in &r.ports {
-            kv(cx, ui, p, &mut rc, port, inst, None);
+            kv(cx, ui, p, &mut rc, port, inst);
         }
         rc.y += 20.0;
     }
@@ -616,40 +531,11 @@ fn overview(cx: &mut Cx, ui: &Ui, p: &Painter, a: Rect, r: &DeviceReport, s: &Si
     if !r.hid.is_empty() {
         sec(cx, p, &mut rc, "HID", Some(&format!("{} collections", r.hid.len())));
         for h in &r.hid {
-            let aside = format!("in {} · out {} · feat {}{}", h.input_len, h.output_len, h.feature_len, if h.is_keyboard() { if h.has_led_output { " · LEDs" } else { " · no LEDs" } } else { "" });
-            kv(cx, ui, p, &mut rc, &format!("{:04X}:{:04X}", h.usage_page, h.usage), &h.usage_name(), Some(&aside));
+            let v = format!("{} · in {} · out {} · feat {}{}", h.usage_name(), h.input_len, h.output_len, h.feature_len, if h.is_keyboard() { if h.has_led_output { " · LEDs" } else { " · no LEDs" } } else { "" });
+            kv(cx, ui, p, &mut rc, &format!("{:04X}:{:04X}", h.usage_page, h.usage), &v);
         }
     }
     l.y.max(rc.y) - a.min.y
-}
-
-fn positives(r: &DeviceReport) -> Vec<(String, String)> {
-    let mut v = Vec::new();
-    let kb = r.has(IfaceClass::Keyboard);
-    let att = [IfaceClass::Keyboard, IfaceClass::Mouse, IfaceClass::Network, IfaceClass::SerialPort, IfaceClass::CdRom];
-    let n_att = att.iter().filter(|c| r.has(**c)).count();
-    if r.usb.is_some() || !r.nodes.is_empty() {
-        // "Only storage" / "no keyboard…" are left out: the verdict line and WHAT'S HAPPENING
-        // already say so.
-        let _ = n_att;
-        if r.attack_match.is_none() && r.vid.is_some() {
-            v.push(("VID:PID is not on the attack-platform list".into(), r.vid_pid()));
-        }
-        if let Some(c) = r.usb.as_ref().and_then(|u| u.config.as_ref()) {
-            if c.anomalies.is_empty() {
-                v.push(("Descriptors are well-formed".into(), format!("{} B", c.total_len)));
-            }
-        }
-        if kb && r.hid.iter().any(|h| h.is_keyboard() && h.has_led_output) {
-            v.push(("Keyboard has an LED output report".into(), "Caps/Num".into()));
-        }
-        if let (Some(s), Some(d)) = (&r.serial, r.disks.first().and_then(|d| d.serial.as_ref())) {
-            if d.contains(s.as_str()) || s.contains(d.as_str()) {
-                v.push(("Serial number present, matches disk serial".into(), s.clone()));
-            }
-        }
-    }
-    v
 }
 
 // ------------------------------------------------------------------ descriptor tree
@@ -673,7 +559,7 @@ fn tree(cx: &mut Cx, p: &Painter, c: &mut Col, u: &UsbInfo, detailed: bool) {
         widgets::job_at(cx.ctx, p, pos2(t.max.x + 8.0, c.y + 3.0), j, c.x + c.w - t.max.x - 8.0);
         c.y += 22.0;
     };
-    row(cx, p, c, 0, "DEVICE", false, &format!("USB {} · {} configuration{} · EP0 {} B", ids::bcd(d.bcd_usb), d.num_configs, if d.num_configs == 1 { "" } else { "s" }, d.max_packet0), &format!("{:02X}/{:02X}/{:02X}", d.class, d.subclass, d.protocol));
+    row(cx, p, c, 0, "DEVICE", false, &format!("USB {} · {} configuration{} · EP0 {} B", bcd(d.bcd_usb), d.num_configs, if d.num_configs == 1 { "" } else { "s" }, d.max_packet0), &format!("{:02X}/{:02X}/{:02X}", d.class, d.subclass, d.protocol));
     let Some(cfg) = &u.config else {
         row(cx, p, c, 1, "CONFIG", false, "not readable", "");
         return;
@@ -700,7 +586,7 @@ fn tree(cx: &mut Cx, p: &Painter, c: &mut Col, u: &UsbInfo, detailed: bool) {
         row(cx, p, c, 2, &tg, risky, &format!("{:02X}/{:02X}/{:02X}", i.class, i.subclass, i.protocol), &format!("{desc} {name}"));
         if let Some(h) = &i.hid {
             let rd = i.report_descriptor.as_ref().map(|r| format!("· got {} B", r.len())).unwrap_or_default();
-            row(cx, p, c, 3, "HID", false, &format!("{} · report descriptor {} B", ids::bcd(h.bcd_hid), h.report_len), &rd);
+            row(cx, p, c, 3, "HID", false, &format!("{} · report descriptor {} B", bcd(h.bcd_hid), h.report_len), &rd);
         }
         if detailed && !i.class_specific.is_empty() {
             row(cx, p, c, 3, "CS", false, &format!("{} class-specific descriptors", i.class_specific.len()), "");
@@ -722,22 +608,21 @@ fn descriptors(cx: &mut Cx, ui: &Ui, p: &Painter, a: Rect, r: &DeviceReport) -> 
     let mut l = Col { x: a.min.x + 24.0, y: a.min.y + 20.0, w: colw };
     let mut rc = Col { x: a.min.x + 48.0 + colw, y: a.min.y + 20.0, w: colw };
     let Some(u) = &r.usb else {
-        wrap_text(cx, p, &mut l, "The hub did not return descriptors for this device (it may sit behind a non-standard hub or be gone).", ui_f(13.0), T3, 18.0);
+        wrap_text(cx, p, &mut l, "No descriptors from the hub.", ui_f(13.0), T3, 18.0);
         return l.y - a.min.y;
     };
-    sec(cx, p, &mut l, "CONFIGURATION", Some("every alternate setting"));
+    sec(cx, p, &mut l, "CONFIGURATION", None);
     tree(cx, p, &mut l, u, true);
     l.y += 20.0;
-    sec(cx, p, &mut l, "STRINGS", Some(&format!("langs {}", u.languages.iter().map(|x| format!("{x:04X}")).collect::<Vec<_>>().join(" "))));
-    for (i, s) in &u.strings {
-        kv(cx, ui, p, &mut l, &format!("string #{i}"), &format!("\"{s}\""), None);
+    if !u.strings.is_empty() {
+        sec(cx, p, &mut l, "STRINGS", Some(&format!("langs {}", u.languages.iter().map(|x| format!("{x:04X}")).collect::<Vec<_>>().join(" "))));
+        for (i, s) in &u.strings {
+            kv(cx, ui, p, &mut l, string_field(u, *i), &format!("\"{s}\""));
+        }
+        l.y += 20.0;
     }
-    if u.strings.is_empty() {
-        wrap_text(cx, p, &mut l, "No string descriptors (device suspended, or it has none).", ui_f(12.0), T3, 16.0);
-    }
-    l.y += 20.0;
     if !u.bos.is_empty() {
-        sec(cx, p, &mut l, "BOS", Some("device capabilities"));
+        sec(cx, p, &mut l, "BOS", None);
         for b in &u.bos {
             let name = match b.kind {
                 0x02 => "USB 2.0 extension (LPM)",
@@ -747,20 +632,20 @@ fn descriptors(cx: &mut Cx, ui: &Ui, p: &Painter, a: Rect, r: &DeviceReport) -> 
                 0x0A => "SuperSpeedPlus",
                 _ => "capability",
             };
-            kv(cx, ui, p, &mut l, &format!("0x{:02X}", b.kind), name, Some(&hexbytes(&b.raw, 12)));
+            kv(cx, ui, p, &mut l, name, &hexbytes(&b.raw, 12));
         }
         l.y += 20.0;
     }
     if !u.errors.is_empty() {
         sec(cx, p, &mut l, "NOTES", None);
         for e in &u.errors {
-            reason_row(cx, p, &mut l, "info", T3, e, "");
+            reason_row(cx, ui, p, &mut l, "info", T3, e, "");
         }
     }
 
     // RAW
     sec(cx, p, &mut rc, "RAW DESCRIPTORS", Some(&format!("{} bytes", u.device_raw.len() + u.config_raw.len())));
-    hexline(cx, p, &mut rc, "DEV", &u.device_raw, &format!("USB {} · EP0 {} B", ids::bcd(u.device.bcd_usb), u.device.max_packet0));
+    hexline(cx, p, &mut rc, "DEV", &u.device_raw, &format!("USB {} · EP0 {} B", bcd(u.device.bcd_usb), u.device.max_packet0));
     let mut off = 0usize;
     let cfg = &u.config_raw;
     let mut guard = 0;
@@ -830,7 +715,7 @@ fn hexline(cx: &mut Cx, p: &Painter, c: &mut Col, tag: &str, bytes: &[u8], note:
 
 fn interfaces(cx: &mut Cx, ui: &Ui, p: &Painter, a: Rect, r: &DeviceReport) -> f32 {
     let mut c = Col { x: a.min.x + 24.0, y: a.min.y + 20.0, w: a.width() - 48.0 };
-    sec(cx, p, &mut c, "DEVICE TREE", Some("every node Windows created for this device"));
+    sec(cx, p, &mut c, "DEVICE TREE", None);
     for n in &r.nodes {
         let x = c.x + n.depth as f32 * 20.0;
         let risky = n.surfaces.iter().any(|s| s.is_attack_surface());
@@ -865,20 +750,21 @@ fn driver(cx: &mut Cx, ui: &Ui, p: &Painter, a: Rect, r: &DeviceReport) -> f32 {
         let c = if cols[0].y <= cols[1].y { &mut cols[0] } else { &mut cols[1] };
         let _ = i;
         sec(cx, p, c, "NODE", Some(&n.description.chars().take(36).collect::<String>()));
-        kv(cx, ui, p, c, "Service", n.service.as_deref().unwrap_or("none"), None);
-        kv(cx, ui, p, c, "Stack", &n.stack.iter().map(|s| s.trim_start_matches("\\Driver\\")).collect::<Vec<_>>().join(" › "), None);
-        kv(cx, ui, p, c, "Provider", n.driver_provider.as_deref().unwrap_or("-"), n.driver_version.as_deref());
-        kv(cx, ui, p, c, "Driver date", n.driver_date.as_deref().unwrap_or("-"), None);
-        kv(cx, ui, p, c, "INF", n.driver_inf.as_deref().unwrap_or("-"), None);
+        kv(cx, ui, p, c, "Service", n.service.as_deref().unwrap_or("none"));
+        kv(cx, ui, p, c, "Stack", &n.stack.iter().map(|s| s.trim_start_matches("\\Driver\\")).collect::<Vec<_>>().join(" › "));
+        let provider = [n.driver_provider.as_deref(), n.driver_version.as_deref()].into_iter().flatten().collect::<Vec<_>>().join(" ");
+        kv(cx, ui, p, c, "Provider", if provider.is_empty() { "-" } else { &provider });
+        kv(cx, ui, p, c, "Driver date", n.driver_date.as_deref().unwrap_or("-"));
+        kv(cx, ui, p, c, "INF", n.driver_inf.as_deref().unwrap_or("-"));
         for f in ["Upper filters", "Lower filters"] {
             if let Some(pr) = n.props.iter().find(|x| x.name == f) {
-                kv(cx, ui, p, c, f, &pr.value.replace('\n', ", "), None);
+                kv(cx, ui, p, c, f, &pr.value.replace('\n', ", "));
             }
         }
         let st = n.status.map(crate::device::props::devnode_status).unwrap_or("-".into());
-        kv(cx, ui, p, c, "Status", &st, None);
+        kv(cx, ui, p, c, "Status", &st);
         let prob = n.problem.map(|p| format!("{p} · {}", crate::device::props::problem_name(p))).unwrap_or("-".into());
-        kv(cx, ui, p, c, "Problem", &prob, None);
+        kv(cx, ui, p, c, "Problem", &prob);
         c.y += 20.0;
     }
     cols[0].y.max(cols[1].y) - a.min.y
@@ -887,37 +773,53 @@ fn driver(cx: &mut Cx, ui: &Ui, p: &Painter, a: Rect, r: &DeviceReport) -> f32 {
 fn storage_tab(cx: &mut Cx, ui: &Ui, p: &Painter, a: Rect, r: &DeviceReport) -> f32 {
     let mut c = Col { x: a.min.x + 24.0, y: a.min.y + 20.0, w: (a.width() - 48.0).min(720.0) };
     if r.disks.is_empty() {
-        wrap_text(cx, p, &mut c, "This device exposes no disk.", ui_f(13.0), T3, 18.0);
+        wrap_text(cx, p, &mut c, "No disk.", ui_f(13.0), T3, 18.0);
         return c.y - a.min.y;
     }
     for d in &r.disks {
-        sec(cx, p, &mut c, "DISK", Some("metadata only · no file is ever opened"));
-        kv(cx, ui, p, &mut c, "Vendor", d.vendor.as_deref().unwrap_or("-"), Some("SCSI inquiry (device-supplied)"));
-        kv(cx, ui, p, &mut c, "Product", d.product.as_deref().unwrap_or("-"), None);
-        kv(cx, ui, p, &mut c, "Revision", d.revision.as_deref().unwrap_or("-"), None);
-        kv(cx, ui, p, &mut c, "Serial", d.serial.as_deref().unwrap_or("-"), None);
-        kv(cx, ui, p, &mut c, "Bus", d.bus_type.map(crate::device::storage::bus_type_name).unwrap_or("-"), None);
-        kv(cx, ui, p, &mut c, "Removable media", &d.removable.map(|b| b.to_string()).unwrap_or("-".into()), d.hotplug.map(|h| format!("hotplug device={}", h.2)).as_deref());
-        kv(cx, ui, p, &mut c, "Disk number", &d.disk_number.map(|n| format!("\\\\.\\PhysicalDrive{n}")).unwrap_or("-".into()), None);
-        kv(cx, ui, p, &mut c, "Capacity", &d.size.map(|s| format!("{} ({s} bytes)", crate::win::human_bytes(s))).unwrap_or("-".into()), None);
-        kv(cx, ui, p, &mut c, "Layout", d.partition_style.as_deref().unwrap_or("-"), d.disk_id.as_deref());
+        sec(cx, p, &mut c, "DISK", None);
+        // SCSI inquiry strings are what the device says: quoted.
+        let q = |x: &Option<String>| x.as_ref().map(|v| format!("\"{v}\"")).unwrap_or("-".into());
+        kv(cx, ui, p, &mut c, "Vendor", &q(&d.vendor));
+        kv(cx, ui, p, &mut c, "Product", &q(&d.product));
+        kv(cx, ui, p, &mut c, "Revision", &q(&d.revision));
+        kv(cx, ui, p, &mut c, "Serial", d.serial.as_deref().unwrap_or("-"));
+        kv(cx, ui, p, &mut c, "Bus", d.bus_type.map(crate::device::storage::bus_type_name).unwrap_or("-"));
+        let removable = match (d.removable, d.hotplug.map(|h| h.2)) {
+            (Some(r), Some(true)) => format!("{} · hotplug", if r { "yes" } else { "no" }),
+            (Some(r), _) => (if r { "yes" } else { "no" }).to_string(),
+            _ => "-".into(),
+        };
+        kv(cx, ui, p, &mut c, "Removable", &removable);
+        kv(cx, ui, p, &mut c, "Disk", &d.disk_number.map(|n| format!("\\\\.\\PhysicalDrive{n}")).unwrap_or("-".into()));
+        kv(cx, ui, p, &mut c, "Capacity", &d.size.map(|s| format!("{} ({s} bytes)", crate::win::human_bytes(s))).unwrap_or("-".into()));
+        let layout = [d.partition_style.clone(), d.disk_id.clone()].into_iter().flatten().collect::<Vec<_>>().join(" · ");
+        kv(cx, ui, p, &mut c, "Layout", if layout.is_empty() { "-" } else { &layout });
         for pt in &d.partitions {
-            kv(cx, ui, p, &mut c, &format!("Partition {}", pt.number), &format!("{} · {}", crate::win::human_bytes(pt.length), pt.kind), Some(&format!("@ {} {}", pt.offset, pt.name)));
+            let mut v = format!("{} · {} · offset {}", crate::win::human_bytes(pt.length), pt.kind, pt.offset);
+            if !pt.name.is_empty() {
+                v.push_str(&format!(" · {}", pt.name));
+            }
+            kv(cx, ui, p, &mut c, &format!("Partition {}", pt.number), &v);
         }
         for v in &d.volumes {
-            kv(cx, ui, p, &mut c, "Volume", &v.guid_path, None);
-            kv(cx, ui, p, &mut c, "  mounted at", &v.mount_points.join(" "), None);
-            kv(cx, ui, p, &mut c, "  filesystem", &v.filesystem.clone().unwrap_or("(not queried: would mount it)".into()), v.label.as_deref());
-            kv(cx, ui, p, &mut c, "  volume serial", &v.serial.map(|s| format!("{:04X}-{:04X}", s >> 16, s & 0xFFFF)).unwrap_or("-".into()), None);
+            kv(cx, ui, p, &mut c, "Volume", &v.guid_path);
+            kv(cx, ui, p, &mut c, "  mounted at", &v.mount_points.join(" "));
+            let mut fs = v.filesystem.clone().unwrap_or("not read (would mount it)".into());
+            if let Some(l) = &v.label {
+                fs.push_str(&format!(" · \"{l}\""));
+            }
+            kv(cx, ui, p, &mut c, "  filesystem", &fs);
+            kv(cx, ui, p, &mut c, "  volume serial", &v.serial.map(|s| format!("{:04X}-{:04X}", s >> 16, s & 0xFFFF)).unwrap_or("-".into()));
             if let (Some(t), Some(f)) = (v.total, v.free) {
-                kv(cx, ui, p, &mut c, "  space", &format!("{} free of {}", crate::win::human_bytes(f), crate::win::human_bytes(t)), None);
+                kv(cx, ui, p, &mut c, "  space", &format!("{} free of {}", crate::win::human_bytes(f), crate::win::human_bytes(t)));
             }
             if let Some(fl) = v.flags {
-                kv(cx, ui, p, &mut c, "  flags", &crate::device::storage::volume_flag_names(fl).join(" · "), None);
+                kv(cx, ui, p, &mut c, "  flags", &crate::device::storage::volume_flag_names(fl).join(" · "));
             }
         }
         for e in &d.errors {
-            reason_row(cx, p, &mut c, "info", T3, e, "");
+            reason_row(cx, ui, p, &mut c, "info", T3, e, "");
         }
         c.y += 20.0;
     }
@@ -960,7 +862,7 @@ pub fn report_text(r: &DeviceReport) -> String {
     }
     if let Some(u) = &r.usb {
         let d = &u.device;
-        let _ = writeln!(s, "usb        {} · bcdUSB {} · class {:02X}/{:02X}/{:02X} · bcdDevice {} · port {} addr {}", u.speed.label(), ids::bcd(d.bcd_usb), d.class, d.subclass, d.protocol, ids::bcd(d.bcd_device), u.port, u.address);
+        let _ = writeln!(s, "usb        {} · bcdUSB {} · class {:02X}/{:02X}/{:02X} · bcdDevice {} · port {} addr {}", u.speed.label(), bcd(d.bcd_usb), d.class, d.subclass, d.protocol, bcd(d.bcd_device), u.port, u.address);
         let _ = writeln!(s, "strings    {:?}", u.strings);
         let _ = writeln!(s, "device     {}", hexbytes(&u.device_raw, 64));
         let _ = writeln!(s, "config     {}", hexbytes(&u.config_raw, 4096));

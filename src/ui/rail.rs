@@ -14,8 +14,10 @@ pub fn show(app: &mut App, ctx: &Context, ui: &mut Ui, r: Rect) {
     p.rect_filled(r, 0.0, PANEL);
     let mut y = r.min.y;
     y += hero(app, ctx, ui, Rect::from_min_size(pos2(r.min.x, y), vec2(r.width() - 1.0, 0.0)));
-    y += layers(app, ctx, ui, Rect::from_min_size(pos2(r.min.x, y), vec2(r.width() - 1.0, 156.0)));
-    let foot = Rect::from_min_max(pos2(r.min.x, r.max.y - 36.0), pos2(r.max.x - 1.0, r.max.y));
+    y += layers(app, ctx, ui, Rect::from_min_size(pos2(r.min.x, y), vec2(r.width() - 1.0, 0.0)));
+    // The self-test only takes room when it has something to say.
+    let foot_h = if selftest_problem(app).is_some() { 36.0 } else { 0.0 };
+    let foot = Rect::from_min_max(pos2(r.min.x, r.max.y - foot_h), pos2(r.max.x - 1.0, r.max.y));
     devices(app, ctx, ui, Rect::from_min_max(pos2(r.min.x, y), pos2(r.max.x - 1.0, foot.min.y)));
     footer(app, ctx, ui, foot);
 }
@@ -38,7 +40,7 @@ fn hero(app: &mut App, ctx: &Context, ui: &mut Ui, top: Rect) -> f32 {
     let h = if code != 0 {
         208.0
     } else if timed {
-        176.0
+        150.0
     } else {
         96.0
     };
@@ -61,12 +63,9 @@ fn hero(app: &mut App, ctx: &Context, ui: &mut Ui, top: Rect) -> f32 {
     let lx = r.min.x + 96.0;
     let ly = wr.max.y + 8.0;
     if !timed {
-        let line = match (tone, &app.model.armed_clock) {
-            (Tone::Off, _) => "Nothing is held".to_string(),
-            (_, Some(a)) => format!("Since {a} · {} devices known", app.model.baseline),
-            (_, None) => format!("{} devices known", app.model.baseline),
-        };
-        widgets::clip(ctx, &p, pos2(lx, ly), &line, uif(12.0), T2, 200.0);
+        if let (true, Some(a)) = (sh.armed, &app.model.armed_clock) {
+            widgets::clip(ctx, &p, pos2(lx, ly), &format!("since {a}"), uif(12.0), T2, 200.0);
+        }
         let tip = if sh.armed {
             format!("New USB devices can't type for {} s. A keyboard you haven't allowed stays blocked until you type its code or unplug it.", sh.settle_ms / 1000)
         } else {
@@ -77,12 +76,9 @@ fn hero(app: &mut App, ctx: &Context, ui: &mut Ui, top: Rect) -> f32 {
     }
 
     let held_kb = sh.keyboard_held;
-    let line = if held_kb {
-        "A new keyboard is blocked.".to_string()
-    } else {
-        super::reason_words(sh.reason).to_string()
-    };
-    widgets::clip(ctx, &p, pos2(lx, ly), &line, uif(12.0), T1, 200.0);
+    if !held_kb {
+        widgets::clip(ctx, &p, pos2(lx, ly), super::reason_words(sh.reason), uif(12.0), T1, 200.0);
+    }
 
     let left = if held_kb { sh.held_ms } else { sh.remaining_ms };
     let total = if held_kb { sh.lock_ms } else { sh.settle_ms } as f32;
@@ -94,7 +90,7 @@ fn hero(app: &mut App, ctx: &Context, ui: &mut Ui, top: Rect) -> f32 {
         let cr = super::dock::code_digits(app, ctx, &p, pos2(x0, r.min.y + 114.0), code, sh.code_typed, 4.0, false);
         let who = format!("to let {} type.", held_name(app));
         widgets::clip(ctx, &p, pos2(x0, cr.max.y + 10.0), &who, uif(12.0), T1, 280.0);
-        (r.min.y + 174.0, format!("Or unplug it. Windows locks in {}.", fmt_mmss(left)))
+        (r.min.y + 174.0, format!("Or unplug it · Windows locks in {}", fmt_mmss(left)))
     } else {
         let digits = if left >= 60_000 { fmt_mmss(left) } else { format!("{}", left.div_ceil(1000)) };
         let d = app.gfx.ptext(ctx, &p, pos2(x0, r.min.y + 94.0), &digits, 5.0, tone.ink(), Pt { shadow: Some((tone.dim(), 8)), ..Default::default() });
@@ -104,13 +100,15 @@ fn hero(app: &mut App, ctx: &Context, ui: &mut Ui, top: Rect) -> f32 {
         let keys = app.model.hold.as_ref().map(|h| h.keydowns()).unwrap_or(0);
         widgets::job_at(ctx, &p, pos2(r.min.x + 206.0, r.min.y + 98.0), micro("keys held", T3), 100.0);
         p.text(pos2(r.min.x + 206.0, r.min.y + 112.0), Align2::LEFT_TOP, keys.to_string(), lbf(20.0), T1);
-        (r.min.y + 142.0, "Held, not delivered.".to_string())
+        (r.min.y + 142.0, String::new())
     };
     let bar = Rect::from_min_size(pos2(x0, bar_y), vec2(280.0, 6.0));
     app.gfx.field(ctx, &p, bar, Pattern::Bayer { m: 4, k: 2 }, tone.dim(), None, 1.0);
     let k = (2.0 + 14.0 * frac).round() as u8;
     app.gfx.field(ctx, &p, Rect::from_min_size(bar.min, vec2(bar.width() * frac, 6.0)), Pattern::Bayer { m: 4, k }, tone.ink(), None, 1.0);
-    widgets::clip(ctx, &p, pos2(x0, bar.max.y + 8.0), &foot, uif(12.0), T2, 280.0);
+    if !foot.is_empty() {
+        widgets::clip(ctx, &p, pos2(x0, bar.max.y + 8.0), &foot, uif(12.0), T2, 280.0);
+    }
     h + 12.0
 }
 
@@ -136,7 +134,7 @@ fn layers(app: &mut App, ctx: &Context, ui: &mut Ui, r: Rect) -> f32 {
     let rows = [
         L {
             name: "KEYBOARD SHIELD",
-            sub: if sh.armed { "on · switches off unknown keyboards".into() } else { "off · new keyboards can type".into() },
+            sub: String::new(),
             admin: false,
             on: sh.armed,
             enabled: !sh.release_locked,
@@ -144,22 +142,29 @@ fn layers(app: &mut App, ctx: &Context, ui: &mut Ui, r: Rect) -> f32 {
         L {
             name: "QUARANTINE GATE",
             sub: if app.model.gate_busy {
-                "admin helper running · see its prompts…".into()
+                "answer the admin prompt".into()
             } else if app.model.gate.enabled {
-                format!("on · {} allowed, new ones wait", app.model.gate.allow_count)
+                format!("{} allowed", app.model.gate.allow_count)
             } else if app.model.gate.installed {
-                "off · helper left over · switch to remove".into()
+                "helper left over".into()
             } else {
-                "off · new devices get drivers".into()
+                String::new()
             },
             admin: true,
             on: app.model.gate.enabled,
             enabled: !app.model.gate_busy,
         },
-        L { name: "STORAGE HARDENING", sub: if hardening_on { "AutoPlay off".into() } else { "AutoPlay is on".into() }, admin: false, on: hardening_on, enabled: true },
+        L { name: "STORAGE HARDENING", sub: String::new(), admin: false, on: hardening_on, enabled: true },
     ];
+    let selftest = match &app.model.selftest {
+        Some((true, at, _)) if sh.armed => format!("\nSelf-test passed {at}."),
+        _ => String::new(),
+    };
+    let mut y = r.min.y + 30.0;
     for (i, l) in rows.iter().enumerate() {
-        let lr = Rect::from_min_size(pos2(r.min.x, r.min.y + 30.0 + 40.0 * i as f32), vec2(r.width(), 40.0));
+        let rh = if l.sub.is_empty() { 30.0 } else { 40.0 };
+        let lr = Rect::from_min_size(pos2(r.min.x, y), vec2(r.width(), rh));
+        y += rh;
         let sw = Rect::from_min_size(lr.min + vec2(20.0, 7.0), vec2(12.0, 12.0));
         if l.on {
             app.gfx.field(ctx, &p, sw, Pattern::Bayer { m: 4, k: 8 }, MINT, None, 1.0);
@@ -167,19 +172,18 @@ fn layers(app: &mut App, ctx: &Context, ui: &mut Ui, r: Rect) -> f32 {
             app.gfx.field(ctx, &p, sw, Pattern::Hatch, T3, None, 1.0);
         }
         let nc = if l.enabled { T1 } else { T3 };
-        let nr = widgets::job_at(ctx, &p, lr.min + vec2(42.0, 4.0), job(l.name, lbf(12.0), nc, 0.06, Some(16.0)), 200.0);
-        if l.admin {
-            widgets::admin_tag(ctx, &p, pos2(nr.max.x + 6.0, lr.min.y + 5.0));
+        widgets::job_at(ctx, &p, lr.min + vec2(42.0, 4.0), job(l.name, lbf(12.0), nc, 0.06, Some(16.0)), 200.0);
+        let _ = l.admin;
+        if !l.sub.is_empty() {
+            widgets::clip(ctx, &p, lr.min + vec2(42.0, 21.0), &l.sub, monof(11.0), T3, 210.0);
         }
-        widgets::clip(ctx, &p, lr.min + vec2(42.0, 21.0), &l.sub, monof(11.0), T3, 210.0);
-        let tg = Rect::from_min_size(pos2(lr.max.x - 56.0, lr.min.y + 11.0), vec2(36.0, 18.0));
+        let tg = Rect::from_min_size(pos2(lr.max.x - 56.0, lr.min.y + 6.0), vec2(36.0, 18.0));
         let resp = widgets::toggle(ui, &p, tg, l.on, l.enabled, MINT, ("layer", i));
         let tip = match i {
-            0 if !l.enabled => "Can't turn it off while a keyboard is blocked.",
-            0 => "Blocks typing from new USB devices until you allow them.",
-            1 if app.model.gate_busy => "The admin helper is running: answer its dialogs.",
-            1 => "New devices get no driver until you allow them. Needs admin.",
-            _ => "Stops Windows from opening USB drives by itself.",
+            0 if !l.enabled => format!("Can't turn it off while a keyboard is blocked.{selftest}"),
+            0 => format!("Blocks keyboards you haven't allowed.{selftest}"),
+            1 => "New devices get no driver until you allow them. Asks for admin.".to_string(),
+            _ => "Windows won't open USB drives by itself.".to_string(),
         };
         let resp = resp.on_hover_text(tip);
         if resp.clicked() && l.enabled && app.engine.is_some() {
@@ -224,7 +228,7 @@ fn layers(app: &mut App, ctx: &Context, ui: &mut Ui, r: Rect) -> f32 {
             }
         }
     }
-    r.height()
+    y + 6.0 - r.min.y
 }
 
 /// What the row says about a device, in the badge slot: its state when that matters more
@@ -239,6 +243,8 @@ pub fn status_badge(app: &App, dev: &super::state::DeviceEntry) -> Badge {
         Badge::Held
     } else if app.model.gate.enabled && report.is_some_and(|r| r.driverless) {
         Badge::Waiting
+    } else if let Some(saved) = app.trust_of(&dev.id) {
+        if saved { Badge::Trusted } else { Badge::TrustedTemp }
     } else if dev.origin == Origin::Baseline && report.map(|r| r.risk.level <= crate::device::risk::Level::Clean).unwrap_or(true) {
         Badge::Baseline
     } else {
@@ -249,9 +255,7 @@ pub fn status_badge(app: &App, dev: &super::state::DeviceEntry) -> Badge {
 fn devices(app: &mut App, ctx: &Context, ui: &mut Ui, r: Rect) {
     let p = ui.painter().clone();
     widgets::hsep(&p, r.min.x, r.max.x, r.min.y);
-    let n = app.model.devices.iter().filter(|d| d.present).count();
-    let hr = app.gfx.ptext(ctx, &p, r.min + vec2(20.0, 13.0), "DEVICES", 2.0, T2, Pt::default());
-    p.text(pos2(hr.max.x + 10.0, r.min.y + 20.0), Align2::LEFT_CENTER, n.to_string(), monof(11.0), T3);
+    app.gfx.ptext(ctx, &p, r.min + vec2(20.0, 13.0), "DEVICES", 2.0, T2, Pt::default());
     // Segmented NEW / ALL.
     let seg_labels = ["NEW", "ALL"];
     let mut x = r.max.x - 16.0;
@@ -275,6 +279,7 @@ fn devices(app: &mut App, ctx: &Context, ui: &mut Ui, r: Rect) {
     let list = Rect::from_min_max(pos2(r.min.x, r.min.y + 40.0), r.max);
     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(list).layout(egui::Layout::top_down(egui::Align::Min)));
     let mut remove: Option<String> = None;
+    let mut trust: Option<String> = None;
     egui::ScrollArea::vertical().id_salt("devlist").auto_shrink([false, false]).show(&mut child, |ui| {
         let mut rows: Vec<(Option<(Origin, usize)>, Option<usize>)> = Vec::new();
         for o in [Origin::New, Origin::Baseline] {
@@ -316,6 +321,7 @@ fn devices(app: &mut App, ctx: &Context, ui: &mut Ui, r: Rect) {
             }
             let resp = ui.interact(row, ui.id().with(("dev", i)), Sense::click());
             let kind = status_badge(app, &app.model.devices[i]);
+            let resp = if kind == Badge::TrustedTemp { resp.on_hover_text("Trusted until you unplug it (no serial number).") } else { resp };
             let dev = &app.model.devices[i];
             let sel = app.model.selected.as_deref().map(|s| s.eq_ignore_ascii_case(&dev.id)).unwrap_or(false);
             if sel {
@@ -330,15 +336,19 @@ fn devices(app: &mut App, ctx: &Context, ui: &mut Ui, r: Rect) {
             let icon = widgets::icon_for_surfaces(report, &dev.surfaces);
             let ic = if gone { T_DIS } else if sel { GROUND } else { T1 };
             app.gfx.icon(ctx, &p, plate.min + vec2(4.0, 4.0), icon, 2.0, ic, 2);
-            let bw = widgets::badge_w(ctx, kind);
+            // The group header already says "Baseline": a clean baseline device needs no badge.
+            let kind = (kind != Badge::Baseline).then_some(kind);
+            let bw = kind.map(|k| widgets::badge_w(ctx, k)).unwrap_or(0.0);
             let tx = row.min.x + 60.0;
             widgets::clip(ctx, &p, pos2(tx, row.min.y + 9.0), &dev.title(), ui_strong(13.0), if gone { T2 } else { T1 }, row.max.x - 16.0 - bw - 8.0 - tx);
             let note = if let Some(t) = &dev.gone_at {
                 t.clone()
             } else if dev.inspecting {
                 "reading…".to_string()
-            } else {
+            } else if dev.origin == Origin::New {
                 dev.first_seen.clone()
+            } else {
+                String::new()
             };
             let nw = widgets::text_w(ctx, &note, monof(11.0));
             let mut sub = report.map(|r| r.vid_pid()).unwrap_or_else(|| {
@@ -355,29 +365,48 @@ fn devices(app: &mut App, ctx: &Context, ui: &mut Ui, r: Rect) {
             }
             widgets::clip(ctx, &p, pos2(tx, row.min.y + 29.0), &sub, monof(11.0), if gone { T3 } else { T2 }, row.max.x - 16.0 - nw - 10.0 - tx);
             let mut cx = Cx { ctx, gfx: &mut app.gfx };
-            widgets::badge(&mut cx, &p, pos2(row.max.x - 16.0, row.min.y + 9.0), kind, None);
+            if let Some(k) = kind {
+                widgets::badge(&mut cx, &p, pos2(row.max.x - 16.0, row.min.y + 9.0), k, None);
+            }
             p.text(pos2(row.max.x - 16.0, row.min.y + 39.0), Align2::RIGHT_CENTER, note, monof(11.0), T3);
             let id = app.model.devices[i].id.clone();
             let held = app.model.devices[i].held_keyboard && !gone;
+            let trusted = app.trust_of(&id).is_some();
+            let unique = app.model.devices[i].report.as_ref().is_some_and(|r| r.serial_is_unique);
+            // A click can't release a threat (a BadUSB can be a mouse too).
+            let locked = held || app.sh.release_locked;
+            let live = app.engine.is_some();
             if resp.clicked() {
                 app.model.selected = Some(id.clone());
             }
             resp.context_menu(|ui| {
                 ui.set_min_width(170.0);
+                let t = ui.add_enabled(!trusted && !locked && live, egui::Button::new(if trusted { "Trusted" } else { "Trust" }));
+                let t = if locked { t.on_disabled_hover_text("Not while a keyboard is blocked. Type its code or unplug it.") } else { t.on_hover_text(if unique { "The shield leaves it alone from now on." } else { "No serial number: trusted until you unplug it." }) };
+                if t.clicked() {
+                    trust = Some(id.clone());
+                    ui.close();
+                }
                 let b = ui.add_enabled(!held, egui::Button::new("Remove from list"));
-                let b = if held { b.on_disabled_hover_text("It's blocked right now. Unplug it or type its code first.") } else { b };
+                let b = if held {
+                    b.on_disabled_hover_text("Not while it's blocked. Type its code or unplug it.")
+                } else if !gone {
+                    b.on_hover_text("It comes back if you plug it in again.")
+                } else {
+                    b
+                };
                 if b.clicked() {
                     remove = Some(id.clone());
                     ui.close();
-                }
-                if !gone && !held {
-                    ui.label(egui::RichText::new("Comes back if you plug it in again.").size(11.0).color(T3));
                 }
             });
         }
     });
     if let Some(id) = remove {
         app.model.remove_device(&id);
+    }
+    if let Some(id) = trust {
+        app.trust_device(&id);
     }
 }
 
@@ -413,19 +442,23 @@ pub fn surface_words(r: Option<&crate::device::DeviceReport>) -> String {
     v.join(" + ")
 }
 
+/// A self-test result worth showing: (text, tooltip). `None` when it passed or does not apply.
+fn selftest_problem(app: &App) -> Option<(String, &'static str)> {
+    if !app.sh.armed {
+        return None;
+    }
+    match &app.model.selftest {
+        Some((false, at, true)) => Some((format!("Self-test {at}: admin window in front"), "Windows hides keys typed into admin windows from a non-admin hook. Run as administrator to cover them.")),
+        Some((false, at, false)) => Some((format!("Self-test failed {at}, reinstalling"), "The hook did not see the test key.")),
+        _ => None,
+    }
+}
+
 fn footer(app: &mut App, ctx: &Context, ui: &mut Ui, r: Rect) {
+    let Some((text, tip)) = selftest_problem(app) else { return };
     let p = ui.painter().clone();
     widgets::hsep(&p, r.min.x, r.max.x, r.min.y);
-    let (icon, c, text, tip) = match (&app.model.selftest, app.sh.armed) {
-        (_, false) => ("info", T3, "Self-test runs while the shield is on".to_string(), ""),
-        (Some((true, at, _)), _) => ("check", MINT, format!("Self-test passed {at}"), "The keyboard hook saw the test key."),
-        (Some((false, at, true)), _) => ("warn", AMBER, format!("Self-test {at}: admin window in front"), "Windows hides keys typed into admin windows from a non-admin hook. Run as administrator to cover them."),
-        (Some((false, at, false)), _) => ("warn", AMBER, format!("Self-test failed {at}, reinstalling"), "The hook did not see the test key."),
-        (None, _) => ("pending", T3, "Self-test pending…".to_string(), ""),
-    };
-    app.gfx.icon(ctx, &p, pos2(r.min.x + 16.0, r.center().y - 6.0), icon, 1.0, c, 2);
-    widgets::clip(ctx, &p, pos2(r.min.x + 36.0, r.center().y - 8.0), &text, uif(12.0), T3, r.width() - 52.0);
-    if !tip.is_empty() {
-        ui.interact(r, ui.id().with("selftest-tip"), Sense::hover()).on_hover_text(tip);
-    }
+    app.gfx.icon(ctx, &p, pos2(r.min.x + 16.0, r.center().y - 6.0), "warn", 1.0, AMBER, 2);
+    widgets::clip(ctx, &p, pos2(r.min.x + 36.0, r.center().y - 8.0), &text, uif(12.0), T2, r.width() - 52.0);
+    ui.interact(r, ui.id().with("selftest-tip"), Sense::hover()).on_hover_text(tip);
 }

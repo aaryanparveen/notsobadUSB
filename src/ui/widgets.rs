@@ -79,6 +79,10 @@ pub enum Badge {
     SwitchedOff,
     /// Held at the quarantine gate, no driver.
     Waiting,
+    /// Trusted by you (exempt from the shield).
+    Trusted,
+    /// Trusted until unplugged (no unique serial to remember it by).
+    TrustedTemp,
 }
 
 impl Badge {
@@ -102,11 +106,13 @@ impl Badge {
             Badge::Disconnected => "DISCONNECTED",
             Badge::SwitchedOff => "SWITCHED OFF",
             Badge::Waiting => "WAITING",
+            Badge::Trusted => "TRUSTED",
+            Badge::TrustedTemp => "TEMP TRUSTED",
         }
     }
     pub fn ink(self) -> Color32 {
         match self {
-            Badge::Clean => MINT,
+            Badge::Clean | Badge::Trusted | Badge::TrustedTemp => MINT,
             Badge::Caution | Badge::Settling | Badge::Held | Badge::Waiting => AMBER,
             Badge::Danger | Badge::SwitchedOff => VERM,
             Badge::Baseline | Badge::Unknown => T3,
@@ -125,6 +131,8 @@ pub fn swatch(cx: &mut Cx, p: &Painter, rect: Rect, kind: Badge, on_ink: bool) {
             cx.gfx.field(cx.ctx, p, rect, Pattern::Bayer { m: 4, k: 6 }, c, None, 1.0)
         }
         Badge::Clean => cx.gfx.field(cx.ctx, p, rect, Pattern::Bayer { m: 4, k: 4 }, MINT, None, 1.0),
+        Badge::Trusted => cx.gfx.field(cx.ctx, p, rect, Pattern::Bayer { m: 4, k: 12 }, MINT, None, 1.0),
+        Badge::TrustedTemp => cx.gfx.field(cx.ctx, p, rect, Pattern::Bayer { m: 4, k: 6 }, MINT, None, 1.0),
         Badge::Caution | Badge::Settling | Badge::Held | Badge::Waiting => cx.gfx.field(cx.ctx, p, rect, Pattern::Bayer { m: 4, k: 8 }, AMBER, None, 1.0),
     }
 }

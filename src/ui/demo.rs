@@ -26,6 +26,11 @@ const BLUETOOTH: &str = "USB\\VID_8087&PID_0033\\DEMO0000B1";
 
 pub const CODE: u32 = 482_913;
 
+/// Devices the demo user trusts (shown with the TRUSTED badge).
+pub fn trusted() -> impl Iterator<Item = String> {
+    [MOUSE.to_uppercase()].into_iter()
+}
+
 /// The model and shield state for one demo view.
 pub fn build(ctx: Context, view: View) -> (Model, Shield) {
     let mut m = Model::blank(ctx);
@@ -100,27 +105,26 @@ pub fn build(ctx: Context, view: View) -> (Model, Shield) {
     }
 
     // ---- timeline (oldest first; the list shows newest on top)
+    // The same rows the live model writes (routine holds with nothing typed leave none).
     let mut rows: Vec<(&str, RowIcon, &str, &str, u8)> = vec![
-        ("13:02:11", RowIcon::Shield, "Shield armed", "14 devices in the baseline", 3),
-        ("13:41:52", RowIcon::ArrowIn, "Device connected", "USB device 1234:ABCD · keyboard", 0),
+        ("13:02:11", RowIcon::Shield, "Shield armed", "14 devices", 3),
+        ("13:41:52", RowIcon::ArrowIn, "Device connected", "1234:ABCD · keyboard", 0),
         ("13:41:52", RowIcon::Lock, "Keyboard held", "unknown keyboard present", 2),
-        ("13:41:52", RowIcon::Danger, "New keyboard", FLIPPER, 2),
+        ("13:41:52", RowIcon::Danger, "New keyboard", "1234:ABCD", 2),
     ];
     if !held {
         rows.extend([
-            ("13:42:30", RowIcon::ArrowOut, "Device disconnected", "USB device 1234:ABCD", 0),
-            ("13:42:30", RowIcon::Danger, "Hold ended · threat", "28 keys held, median 8 ms", 2),
+            ("13:42:30", RowIcon::ArrowOut, "Device disconnected", "1234:ABCD", 0),
+            ("13:42:30", RowIcon::Danger, "Hold ended · threat", "28 keys not delivered", 2),
         ]);
     }
     if gate {
-        rows.push(("13:43:10", RowIcon::Check, "Gate · enable", "on · Windows enforcement verified by self-test", 3));
-        rows.push(("13:44:05", RowIcon::ArrowIn, "Device connected", "USB device 090C:1000", 0));
+        rows.push(("13:43:10", RowIcon::Check, "Gate · enable", "on, self-test passed", 3));
+        rows.push(("13:44:05", RowIcon::ArrowIn, "Device connected", "090C:1000", 0));
     } else {
         rows.extend([
-            ("13:44:05", RowIcon::ArrowIn, "Device connected", "USB device 090C:1000 · disk", 0),
-            ("13:44:05", RowIcon::Lock, "Keyboard held", "new device settling", 1),
-            ("13:44:06", RowIcon::Volume, "Volume mounted · E:", "Windows assigned a drive letter", 0),
-            ("13:44:20", RowIcon::Check, "Hold ended · looks clean", "0 keys held", 3),
+            ("13:44:05", RowIcon::ArrowIn, "Device connected", "090C:1000 · disk", 0),
+            ("13:44:06", RowIcon::Volume, "Drive E: mounted", "", 0),
         ]);
     }
     for (clock, icon, title, detail, tone) in rows {

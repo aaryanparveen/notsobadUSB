@@ -211,13 +211,22 @@ pub fn interface_triple(class: u8, sub: u8, proto: u8) -> Option<&'static str> {
     })
 }
 
+/// A binary-coded decimal version (bcdUSB, bcdDevice): each nibble is a digit, so 0x1100 is
+/// "11.00" and 0x0210 is "2.10".
 pub fn bcd(v: u16) -> String {
-    format!("{}.{:02X}", v >> 8, v & 0xFF)
+    format!("{:X}.{:02X}", v >> 8, v & 0xFF)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn bcd_reads_nibbles_as_digits() {
+        assert_eq!(bcd(0x1100), "11.00");
+        assert_eq!(bcd(0x0200), "2.00");
+        assert_eq!(bcd(0x0210), "2.10");
+    }
+
     #[test]
     fn exact_pid_beats_vendor_wildcard() {
         assert!(attack_match(0x16C0, 0x27DB).unwrap().name.contains("Digispark"));

@@ -82,6 +82,15 @@ impl DeviceEntry {
     }
 }
 
+/// "VID:PID" of an instance ID (timeline details), or the ID itself.
+pub fn vid_pid_of(id: &str) -> String {
+    let (v, p, _) = device::report::parse_ids(id);
+    match (v, p) {
+        (Some(v), Some(p)) => format!("{v:04X}:{p:04X}"),
+        _ => id.to_string(),
+    }
+}
+
 pub fn short_id(id: &str) -> String {
     let (v, p, _) = device::report::parse_ids(id);
     match (v, p) {
@@ -208,6 +217,9 @@ pub struct Model {
     /// Removed from the list while still plugged in (upper-case IDs): interface churn does not
     /// bring them back; unplugging and plugging in again does.
     hidden: BTreeSet<String>,
+    /// Trusted with right-click "Trust" but without a unique serial: until it is unplugged
+    /// (upper-case IDs; not saved).
+    pub trusted_session: BTreeSet<String>,
     req_tx: Sender<(String, Behaviour)>,
     res_rx: Receiver<(String, Arc<DeviceReport>)>,
 }
@@ -268,6 +280,7 @@ impl Model {
             hardening_on: false,
             frozen: false,
             hidden: BTreeSet::new(),
+            trusted_session: BTreeSet::new(),
             req_tx,
             res_rx,
         }
@@ -360,13 +373,13 @@ impl Model {
                         d.origin = Origin::Baseline;
                     }
                 }
-                self.push_row(&s, RowIcon::Shield, "Shield armed", format!("{baseline} devices in the baseline"), 3);
+                self.push_row(&s, RowIcon::Shield, "Shield armed", format!("{baseline} devices"), 3);
             }
             Event::Disarmed => {
                 self.armed_clock = None;
                 self.unlock_code = None;
                 self.takeover = false;
-                self.push_row(&s, RowIcon::Info, "Shield off", "keyboard hook removed", 1);
+                self.push_row(&s, RowIcon::Info, "Shield off", "", 1);
             }
             Event::HookInstalled { ok, err } => {
                 self.hook_ok = *ok;
@@ -399,7 +412,7 @@ impl Model {
                     if i.arrival && !exists {
                         self.devices.insert(0, DeviceEntry::new(root.clone(), Origin::New, clock.clone(), tick_ms()));
                         self.selected = Some(root.clone());
-                        self.push_row(&s, RowIcon::ArrowIn, "Device connected", format!("{} · {}", short_id(&root), i.class.label().to_lowercase()), 0);
+                        self.push_row(&s, RowIcon::ArrowIn, "Device connected", format!("{} · {}", vid_pid_of(&root), i.class.label().to_lowercase()), 0);
                     }
                     if let Some(d) = self.device_mut(&root) {
                         if i.arrival {
@@ -417,13 +430,14 @@ impl Model {
                         }
                     }
                     if unplugged {
-                        self.push_row(&s, RowIcon::ArrowOut, "Device disconnected", short_id(&root), 0);
+                        self.trusted_session.remove(&up);
+                        self.push_row(&s, RowIcon::ArrowOut, "Device disconnected", vid_pid_of(&root), 0);
                     }
                 }
             }
             Event::Volume { arrival, letters } => {
                 if *arrival {
-                    self.push_row(&s, RowIcon::Volume, format!("Volume mounted · {letters}:"), "Windows assigned a drive letter", 0);
+                    self.push_row(&s, RowIcon::Volume, format!("Drive {letters}: mounted"), "", 0);
                     // Attribute to the most recent new storage device.
                     if let Some(d) = self.devices.iter_mut().find(|d| d.origin == Origin::New && d.present) {
                         d.letters = letters.clone();
@@ -433,9 +447,9 @@ impl Model {
             }
             Event::BlockStart { reason, .. } => {
                 self.hold = Some(Hold::new(*reason, s.clock.clone(), s.tick, std::mem::take(&mut self.pending_slipped)));
-                let tone = if reason.is_threat() { 2 } else { 1 };
-                self.push_row(&s, RowIcon::Lock, "Keyboard held", reason.label(), tone);
+                // A routine settle hold gets a row only if something was typed (see BlockEnd).
                 if reason.is_threat() {
+                    self.push_row(&s, RowIcon::Lock, "Keyboard held", reason.label(), 2);
                     self.takeover = true;
                 }
             }
@@ -453,28 +467,18 @@ impl Model {
                     h.ended_clock = Some(s.clock.clone());
                     h.released = *released;
                     let human = h.median_gap_ms().map(|m| m >= 60).unwrap_or(true);
-                    let (title, tone) = if *threat {
-                        ("Hold ended · threat", 2)
-                    } else if *keys == 0 {
-                        ("Hold ended · looks clean", 3)
-                    } else if human {
-                        ("Hold ended · human-paced keys", 3)
-                    } else {
-                        ("Hold ended · machine-paced keys", 2)
-                    };
-                    let detail = format!("{keys} keys held{}", h.median_gap_ms().map(|m| format!(", median {m} ms")).unwrap_or_default());
-                    self.push_row(&s, if tone == 2 { RowIcon::Danger } else { RowIcon::Check }, title, detail.clone(), tone);
-                    self.toast = Some(Toast {
-                        title: if tone == 2 { "Blocked activity".into() } else { "Looks clean".into() },
-                        body: if *keys == 0 {
-                            "Keys are back. Nothing was typed during the hold.".into()
+                    // Nothing typed and no threat: nothing to report.
+                    if *threat || *keys > 0 {
+                        let (title, tone) = if *threat {
+                            ("Hold ended · threat", 2)
+                        } else if human {
+                            ("Hold ended · typed by a person", 3)
                         } else {
-                            format!("Keys are back. {keys} keys from the hold were not delivered.")
-                        },
-                        tone,
-                        at: tick_ms(),
-                        show_keys: *keys > 0,
-                    });
+                            ("Hold ended · machine-speed keys", 2)
+                        };
+                        // One row; the keys themselves are in LAST HOLD (no toast repeating it).
+                        self.push_row(&s, if tone == 2 { RowIcon::Danger } else { RowIcon::Check }, title, format!("{keys} keys not delivered"), tone);
+                    }
                     self.last_hold = Some(h);
                 }
                 self.takeover = false;
@@ -514,7 +518,7 @@ impl Model {
             }
             Event::CodeAccepted(_) => {
                 self.unlock_code = None;
-                self.push_row(&s, RowIcon::Check, "Unlock code accepted", "keyboard trusted by you", 3);
+                self.push_row(&s, RowIcon::Check, "Keyboard allowed with its code", "", 3);
             }
             Event::KeyboardsTrusted(ids) => {
                 self.trusted_now.extend(ids.iter().cloned());
@@ -525,10 +529,10 @@ impl Model {
             Event::LockWorkstation { why } => self.push_row(&s, RowIcon::Lock, "Workstation locked", *why, 2),
             Event::Alert { level, class, instance } => {
                 let (tone, icon) = if *level == AlertLevel::Danger { (2, RowIcon::Danger) } else { (1, RowIcon::Warn) };
-                self.push_row(&s, icon, format!("New {}", class.label().to_lowercase()), instance.clone(), tone);
+                self.push_row(&s, icon, format!("New {}", class.label().to_lowercase()), vid_pid_of(instance), tone);
             }
             Event::KeyboardGone { instance } => {
-                self.push_row(&s, RowIcon::ArrowOut, "Unknown keyboard removed", instance.clone(), 0);
+                self.push_row(&s, RowIcon::ArrowOut, "Unknown keyboard removed", vid_pid_of(instance), 0);
                 if self.hold.as_ref().map(|h| h.reason == BlockReason::NewKeyboard).unwrap_or(false) {
                     self.takeover = false;
                 }
@@ -541,7 +545,7 @@ impl Model {
                 if self.device(root).is_none() {
                     self.devices.insert(0, DeviceEntry::new(root.clone(), Origin::New, s.clock[..5].to_string(), tick_ms()));
                     self.selected = Some(root.clone());
-                    self.push_row(&s, RowIcon::ArrowIn, "Device connected", short_id(root), 0);
+                    self.push_row(&s, RowIcon::ArrowIn, "Device connected", vid_pid_of(root), 0);
                 } else if let Some(d) = self.device_mut(root) {
                     d.present = true;
                     d.gone_at = None;
@@ -569,20 +573,20 @@ impl Model {
                     d.dirty_since = Some(tick_ms());
                 }
                 self.selected = Some(root.clone());
-                self.push_row(&s, RowIcon::Lock, "Device switched off", format!("untrusted {} · your own keyboard and mouse keep working", class.label().to_lowercase()), 2);
+                self.push_row(&s, RowIcon::Lock, "Device switched off", format!("untrusted {}", class.label().to_lowercase()), 2);
             }
             Event::SwitchedOffEnded { root, allowed } => {
                 if let Some(d) = self.device_mut(root) {
                     d.switched_off = false;
                     d.dirty_since = Some(tick_ms());
                 }
-                self.push_row(&s, if *allowed { RowIcon::Check } else { RowIcon::ArrowOut }, if *allowed { "Device allowed" } else { "Switched-off device unplugged" }, short_id(root), if *allowed { 3 } else { 0 });
+                self.push_row(&s, if *allowed { RowIcon::Check } else { RowIcon::ArrowOut }, if *allowed { "Device allowed" } else { "Switched-off device unplugged" }, vid_pid_of(root), if *allowed { 3 } else { 0 });
             }
             Event::ShortcutPassed { combo } => {
-                self.push_row(&s, RowIcon::Warn, format!("{combo} reached Windows"), "within a minute of a USB device arriving; not blocked by any rule", 1);
+                self.push_row(&s, RowIcon::Warn, format!("{combo} reached Windows"), "soon after a USB device arrived", 1);
             }
             Event::HookLate { count, max_ms } => {
-                self.push_row(&s, RowIcon::Danger, "Keyboard hook ran late", format!("{count} keys seen up to {max_ms} ms late; Windows may have let them through"), 2);
+                self.push_row(&s, RowIcon::Danger, "Keyboard hook ran late", format!("{count} keys, up to {max_ms} ms late"), 2);
             }
             Event::CodeExhausted => {}
             Event::RunSelfTest | Event::ShowWindow | Event::Tray(_) | Event::Quit => {}

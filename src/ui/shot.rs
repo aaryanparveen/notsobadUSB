@@ -1,7 +1,7 @@
 //! Dev-only window modes, for the README screenshots and for checking the design:
 //!
 //! `notsobadusb --shot <out.png> [--demo] [--view main|held|gate|settings|settle|rail-held]
-//!  [--tab overview|descriptors|interfaces|driver|storage|properties] [--size 1280x800]`
+//!  [--tab overview|descriptors|interfaces|driver|storage|properties] [--size 1280x800] [--fold]`
 //!
 //! renders a few frames, captures one with `ViewportCommand::Screenshot`, writes a PNG and
 //! exits. `--demo` fills the window with made-up sample data (without `--shot` it stays open).
@@ -32,6 +32,8 @@ pub struct Dev {
     pub view: View,
     pub tab: Tab,
     pub size: (u32, u32),
+    /// Start with the dock folded (`--fold`).
+    pub fold: bool,
     frames: u32,
     stable: u32,
     asked: bool,
@@ -43,7 +45,7 @@ pub fn parse(args: &[String]) -> Option<Result<Dev, String>> {
     if !args.iter().any(|a| a == "--shot" || a == "--demo") {
         return None;
     }
-    let mut d = Dev { out: None, demo: false, view: View::Main, tab: Tab::Overview, size: (1280, 800), frames: 0, stable: 0, asked: false, started: std::time::Instant::now() };
+    let mut d = Dev { out: None, demo: false, view: View::Main, tab: Tab::Overview, size: (1280, 800), fold: false, frames: 0, stable: 0, asked: false, started: std::time::Instant::now() };
     let mut it = args.iter();
     while let Some(a) = it.next() {
         let mut val = || it.next().cloned().ok_or(format!("{a} needs a value"));
@@ -53,6 +55,7 @@ pub fn parse(args: &[String]) -> Option<Result<Dev, String>> {
                 Err(e) => return Some(Err(e)),
             })),
             "--demo" => d.demo = true,
+            "--fold" => d.fold = true,
             "--view" | "--tab" | "--size" => {
                 let v = match val() {
                     Ok(v) => v.to_ascii_lowercase(),

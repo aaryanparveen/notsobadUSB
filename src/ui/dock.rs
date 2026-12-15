@@ -18,8 +18,20 @@ pub fn show(app: &mut App, ctx: &Context, ui: &mut Ui, r: Rect) {
     let tl = Rect::from_min_max(r.min, pos2(r.max.x - KS_W, r.max.y));
     let ks = Rect::from_min_max(pos2(r.max.x - KS_W, r.min.y), r.max);
     widgets::vsep(&p, ks.min.x - 1.0, r.min.y, r.max.y);
-    timeline(app, ctx, ui, tl);
-    capture(app, ctx, ui, ks);
+    let folded = app.dock_collapsed;
+    timeline(app, ctx, ui, tl, folded);
+    capture(app, ctx, ui, ks, folded);
+    // Fold control, at the right end of the header: folded, the dock is just this bar and the
+    // inspector gets the room.
+    let fr = Rect::from_min_size(pos2(r.max.x - 40.0, r.min.y + 6.0), vec2(28.0, 28.0));
+    let resp = widgets::hit(ui, fr, "dock-fold").on_hover_text(if folded { "Show timeline" } else { "Hide timeline" });
+    if resp.hovered() {
+        p.rect_filled(fr, 0.0, RAISED);
+    }
+    app.gfx.icon(ctx, &p, fr.min + vec2(8.0, 8.0), if folded { "chevu" } else { "chevd" }, 1.0, if resp.hovered() { T1 } else { T2 }, 2);
+    if resp.clicked() {
+        app.dock_collapsed = !folded;
+    }
 }
 
 fn row_icon(i: RowIcon) -> &'static str {
@@ -46,10 +58,20 @@ fn tone_color(t: u8) -> Color32 {
     }
 }
 
-fn timeline(app: &mut App, ctx: &Context, ui: &mut Ui, r: Rect) {
+fn timeline(app: &mut App, ctx: &Context, ui: &mut Ui, r: Rect, folded: bool) {
     let p = ui.painter().with_clip_rect(r);
     let h = app.gfx.ptext(ctx, &p, r.min + vec2(24.0, 13.0), "TIMELINE", 2.0, T2, Pt::default());
-    p.text(pos2(h.max.x + 10.0, r.min.y + 20.0), Align2::LEFT_CENTER, format!("today · {} events", app.model.timeline.len()), monof(11.0), T3);
+    let c = p.text(pos2(h.max.x + 10.0, r.min.y + 20.0), Align2::LEFT_CENTER, app.model.timeline.len().to_string(), monof(11.0), T3);
+    if folded {
+        // Folded: the newest event stays readable in the bar.
+        if let Some(row) = app.model.timeline.front() {
+            let x = c.max.x + 24.0;
+            let t = p.text(pos2(x, r.min.y + 20.0), Align2::LEFT_CENTER, &row.clock, monof(11.0), T3);
+            app.gfx.icon(ctx, &p, pos2(t.max.x + 12.0, r.min.y + 14.0), row_icon(row.icon), 1.0, tone_color(row.tone), 2);
+            widgets::clip(ctx, &p, pos2(t.max.x + 32.0, r.min.y + 12.0), &row.title, ui_f(12.0), T1, (r.max.x - t.max.x - 48.0).max(20.0));
+        }
+        return;
+    }
     let list = Rect::from_min_max(pos2(r.min.x, r.min.y + 40.0), r.max);
     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(list).layout(egui::Layout::top_down(egui::Align::Min)));
     egui::ScrollArea::vertical().id_salt("timeline").auto_shrink([false, false]).show(&mut child, |ui| {
@@ -118,7 +140,7 @@ fn cadence(p: &Painter, r: Rect, hold: &Hold, color: Color32) {
     }
 }
 
-fn capture(app: &mut App, ctx: &Context, ui: &mut Ui, r: Rect) {
+fn capture(app: &mut App, ctx: &Context, ui: &mut Ui, r: Rect, folded: bool) {
     let p = ui.painter().with_clip_rect(r);
     let live = app.model.hold.is_some();
     let hold = app.model.hold.as_ref().or(app.model.last_hold.as_ref());
@@ -126,11 +148,16 @@ fn capture(app: &mut App, ctx: &Context, ui: &mut Ui, r: Rect) {
     let ink = if live { AMBER } else { T2 };
     app.gfx.ptext(ctx, &p, r.min + vec2(20.0, 13.0), title, 2.0, ink, Pt::default());
     let Some(h) = hold else {
-        p.text(r.min + vec2(20.0, 60.0), Align2::LEFT_TOP, "No hold yet. Keys typed while a new device\nis held show up here. They are not delivered.", ui_f(12.0), T3);
+        if !folded {
+            p.text(r.min + vec2(20.0, 60.0), Align2::LEFT_TOP, "No hold yet.", ui_f(12.0), T3);
+        }
         return;
     };
     let times = format!("{} → {}", &h.started_clock, h.ended_clock.as_deref().unwrap_or("now"));
-    p.text(pos2(r.max.x - 16.0, r.min.y + 20.0), Align2::RIGHT_CENTER, times, monof(11.0), T3);
+    p.text(pos2(r.max.x - 52.0, r.min.y + 20.0), Align2::RIGHT_CENTER, times, monof(11.0), T3);
+    if folded {
+        return;
+    }
     let strip = Rect::from_min_size(r.min + vec2(20.0, 44.0), vec2(r.width() - 40.0, 44.0));
     p.rect_filled(strip, 0.0, GROUND);
     p.rect_stroke(strip, 0.0, Stroke::new(1.0, RULE), StrokeKind::Inside);
@@ -160,16 +187,16 @@ fn capture(app: &mut App, ctx: &Context, ui: &mut Ui, r: Rect) {
     widgets::job_at(ctx, &p, pos2(r.min.x + 20.0, ticks.max.y + 8.0), j, r.width() - 40.0);
     let b = Rect::from_min_size(pos2(r.min.x + 20.0, r.max.y - 40.0), vec2(widgets::button_w(ctx, "Copy keys", true, true), 28.0));
     let mut cx = Cx { ctx, gfx: &mut app.gfx };
-    if widgets::button(&mut cx, ui, &p, b, "Copy keys", Some("copy"), Btn::Ghost, "copykeys").clicked() {
+    let privacy = if app.settings.journal_keys { "Key codes also go to the log (Settings)." } else { "Kept in memory only." };
+    if widgets::button(&mut cx, ui, &p, b, "Copy keys", Some("copy"), Btn::Ghost, "copykeys").on_hover_text(privacy).clicked() {
         widgets::copy(ctx, crate::engine::keymap::to_plain(&toks));
     }
-    let privacy = if app.settings.journal_keys { "Key codes also go to the log (Settings)." } else { "Kept in memory only." };
-    p.text(pos2(b.max.x + 10.0, b.center().y), Align2::LEFT_CENTER, privacy, ui_f(11.0), T3);
 }
 
 pub fn toast(app: &mut App, ctx: &Context, ui: &mut Ui, insp: Rect) {
     let Some(t) = app.model.toast.as_ref() else { return };
-    let r = Rect::from_min_size(pos2(insp.max.x - 24.0 - 360.0, insp.max.y - 16.0 - 132.0), vec2(360.0, 132.0));
+    let h = if t.body.is_empty() { 52.0 } else { 132.0 };
+    let r = Rect::from_min_size(pos2(insp.max.x - 24.0 - 360.0, insp.max.y - 16.0 - h), vec2(360.0, h));
     let p = ui.painter().clone();
     // Dither shadow (D9).
     app.gfx.field(ctx, &p, r.translate(vec2(0.0, 4.0)).expand(2.0), Pattern::Bayer { m: 4, k: 6 }, Color32::BLACK, None, 1.0);
@@ -180,14 +207,14 @@ pub fn toast(app: &mut App, ctx: &Context, ui: &mut Ui, insp: Rect) {
     let k = (16.0 * (1.0 - el)).clamp(0.0, 16.0) as u8;
     app.gfx.field(ctx, &p, Rect::from_min_size(r.min, vec2(r.width(), 2.0)), Pattern::Bayer { m: 4, k }, tone_color(t.tone), None, 1.0);
     let (icon, c) = if t.tone == 2 { ("danger", VERM) } else { ("check", MINT) };
-    app.gfx.icon(ctx, &p, r.min + vec2(16.0, 18.0), icon, 1.0, c, 2);
-    p.text(r.min + vec2(36.0, 24.0), Align2::LEFT_CENTER, &t.title, ui_strong(14.0), T1);
+    app.gfx.icon(ctx, &p, r.min + vec2(16.0, 20.0), icon, 1.0, c, 2);
+    p.text(r.min + vec2(36.0, 26.0), Align2::LEFT_CENTER, &t.title, ui_strong(14.0), T1);
     let mut j = job(&t.body, ui_f(12.0), T2, 0.0, Some(18.0));
     j.wrap.max_width = 308.0;
     let g = ctx.fonts(|f| f.layout_job(j));
     p.galley(r.min + vec2(36.0, 38.0), g, T2);
     let mut cx = Cx { ctx, gfx: &mut app.gfx };
-    let d = Rect::from_min_size(r.min + vec2(r.width() - 90.0, r.height() - 38.0), vec2(74.0, 28.0));
+    let d = Rect::from_min_size(r.min + vec2(r.width() - 90.0, r.height() - 40.0), vec2(74.0, 28.0));
     if widgets::button(&mut cx, ui, &p, d, "Dismiss", None, Btn::Ghost, "tdismiss").clicked() {
         app.model.toast = None;
     }
@@ -277,7 +304,7 @@ pub fn takeover(app: &mut App, ctx: &Context, ui: &mut Ui, area: Rect) {
     let tx = lx + 124.0;
     let tw = rx - 40.0 - tx;
     let (head, lead) = if held {
-        ("A new keyboard is trying to type.", "Its keys are blocked. Nothing reaches any window.")
+        ("A new keyboard is trying to type.", "Its keys are blocked.")
     } else {
         ("Something typed faster than a person.", "Keys are blocked until the hold ends. If it was you (a scanner, a macro pad), just wait.")
     };
@@ -319,8 +346,9 @@ pub fn takeover(app: &mut App, ctx: &Context, ui: &mut Ui, area: Rect) {
     p.rect_filled(bar, 0.0, hex(0x2A1510));
     app.gfx.field(ctx, &p, bar, Pattern::Bayer { m: 8, k: (64.0 * frac).round() as u8 }, VERM, None, 1.0);
     ry += 18.0;
-    let note = if held { "Unless you type the code or unplug it." } else { "Windows was locked to be safe." };
-    wrapped(ctx, &p, pos2(rx, ry), job(note, ui_f(12.0), T2, 0.0, Some(16.0)), rw2);
+    if !held {
+        wrapped(ctx, &p, pos2(rx, ry), job("Windows was locked to be safe.", ui_f(12.0), T2, 0.0, Some(16.0)), rw2);
+    }
 
     // The way out for your own keyboard: the code, as big as the panel allows.
     y = y.max(ry + 24.0) + 28.0;
@@ -348,7 +376,8 @@ pub fn takeover(app: &mut App, ctx: &Context, ui: &mut Ui, area: Rect) {
 
     // Why it is flagged (top reasons from its verdict).
     if let Some(rep) = dev_i.and_then(|i| app.model.devices[i].report.clone()) {
-        for reason in rep.risk.reasons.iter().filter(|x| x.weight > 0).take(3) {
+        // The strongest finding only; what it typed is shown below.
+        for reason in rep.risk.reasons.iter().filter(|x| x.weight > 0 && !x.text.contains("key events")).take(1) {
             if y > r.max.y - 216.0 {
                 break;
             }
@@ -363,7 +392,7 @@ pub fn takeover(app: &mut App, ctx: &Context, ui: &mut Ui, area: Rect) {
     let cap_y = r.max.y - 184.0;
     let keys = app.model.hold.as_ref().map(|h| h.keydowns()).unwrap_or(0);
     app.gfx.icon(ctx, &p, pos2(lx, cap_y), "keycap", 1.0, T2, 2);
-    let mut jj = caps("it tried to type this · nothing was delivered", T2);
+    let mut jj = caps("it tried to type", T2);
     jj.append(&format!("   {keys} keys"), 0.0, egui::TextFormat { font_id: lbf(11.0), color: T1, ..Default::default() });
     widgets::job_at(ctx, &p, pos2(lx + 18.0, cap_y), jj, 600.0);
     if let Some(m) = app.model.hold.as_ref().and_then(|h| h.median_gap_ms()) {

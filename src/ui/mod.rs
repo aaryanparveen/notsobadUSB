@@ -106,6 +106,8 @@ pub struct App {
     was_takeover: bool,
     last_alarm: u64,
     pub prop_filter: String,
+    /// The bottom dock (timeline, last hold) folded to its header; kept for the session.
+    pub dock_collapsed: bool,
     /// The shield as read at the start of this frame.
     pub sh: Shield,
     /// Dev mode (sample data and/or screenshot capture).
@@ -115,6 +117,8 @@ pub struct App {
 pub const TITLE_H: f32 = 40.0;
 pub const RAIL_W: f32 = 320.0;
 pub const DOCK_H: f32 = 192.0;
+/// The dock folded to its header bar.
+pub const DOCK_H_COLLAPSED: f32 = 40.0;
 
 impl App {
     pub fn new(cc: &eframe::CreationContext<'_>, engine: Engine, rx: Receiver<Stamped>, settings: Settings) -> App {
@@ -147,6 +151,7 @@ impl App {
             was_takeover: false,
             last_alarm: 0,
             prop_filter: String::new(),
+            dock_collapsed: false,
             sh,
             dev: None,
         }
@@ -157,7 +162,10 @@ impl App {
     pub fn dev(cc: &eframe::CreationContext<'_>, dev: shot::Dev) -> App {
         install_fonts(&cc.egui_ctx);
         install_style(&cc.egui_ctx);
-        let settings = Settings { close_to_tray: false, sounds: false, alert_window: false, start_with_windows: false, ..Settings::default() };
+        let mut settings = Settings { close_to_tray: false, sounds: false, alert_window: false, start_with_windows: false, ..Settings::default() };
+        if dev.demo {
+            settings.trusted.extend(demo::trusted());
+        }
         let (model, sh) = if dev.demo { demo::build(cc.egui_ctx.clone(), dev.view) } else { (Model::new(cc.egui_ctx.clone()), Shield::OFF) };
         let (_tx, rx) = std::sync::mpsc::channel();
         App {
@@ -173,8 +181,40 @@ impl App {
             was_takeover: false,
             last_alarm: 0,
             prop_filter: String::new(),
+            dock_collapsed: dev.fold,
             sh,
             dev: Some(dev),
+        }
+    }
+
+    /// Is this device (root instance ID) trusted by you? Some(true) = saved, Some(false) =
+    /// until unplugged (no unique serial), None = not trusted.
+    pub fn trust_of(&self, id: &str) -> Option<bool> {
+        let up = id.to_uppercase();
+        if self.settings.trusted.contains(&up) {
+            Some(true)
+        } else if self.model.trusted_session.contains(&up) {
+            Some(false)
+        } else {
+            None
+        }
+    }
+
+    /// Right-click "Trust": exempt the whole device from the shield for good, and if it is
+    /// waiting at the quarantine gate, approve it there for good as well.
+    pub fn trust_device(&mut self, id: &str) {
+        let Some(engine) = self.engine.clone() else { return };
+        let rep = self.model.device(id).filter(|d| d.present).and_then(|d| d.report.clone());
+        let unique = rep.as_ref().is_some_and(|r| r.serial_is_unique);
+        // Shield trust for the whole device (saved by `drain` via Event::KeyboardsTrusted only
+        // with a unique serial), and a switched-off device is switched back on.
+        engine.trust_root(id);
+        if !unique {
+            self.model.trusted_session.insert(id.to_uppercase());
+        }
+        if let Some(rep) = rep.filter(|r| r.driverless && self.model.gate.enabled) {
+            let fp = crate::gate::fingerprint(&rep);
+            self.gate_approve(id, crate::gate::Mode::Full, rep.serial_is_unique, &fp);
         }
     }
 
@@ -215,13 +255,13 @@ impl App {
             use crate::gate::elevate::*;
             let (ok, message) = match elevation_for(&action, &args).and_then(|(exe, args)| run_elevated(&exe, &args)) {
                 Ok(EXIT_OK) => (true, match action.as_str() {
-                    "enable" => "on · Windows enforcement verified by self-test".to_string(),
-                    "disable" => "off · previous policy restored · helper removed".to_string(),
+                    "enable" => "on, self-test passed".to_string(),
+                    "disable" => "off, policy restored".to_string(),
                     _ => "approved".to_string(),
                 }),
-                Ok(EXIT_DECLINED) => (false, "declined in the confirmation dialog".to_string()),
-                Ok(EXIT_REVERTED) => (false, "reverted: not confirmed within 30 s".to_string()),
-                Ok(c) => (false, format!("failed (code {c}); the helper showed the reason")),
+                Ok(EXIT_DECLINED) => (false, "declined".to_string()),
+                Ok(EXIT_REVERTED) => (false, "reverted, not confirmed in 30 s".to_string()),
+                Ok(c) => (false, format!("failed (code {c})")),
                 Err(e) => (false, e),
             };
             engine.send(Event::GateResult { action, ok, message });
@@ -497,8 +537,9 @@ impl eframe::App for App {
             let full = ui.max_rect();
             let title = Rect::from_min_size(full.min, vec2(full.width(), TITLE_H));
             let rail_r = Rect::from_min_max(pos2(full.min.x, full.min.y + TITLE_H), pos2(full.min.x + RAIL_W, full.max.y));
-            let dock_r = Rect::from_min_max(pos2(full.min.x + RAIL_W, full.max.y - DOCK_H), full.max);
-            let insp_r = Rect::from_min_max(pos2(full.min.x + RAIL_W, full.min.y + TITLE_H), pos2(full.max.x, full.max.y - DOCK_H));
+            let dock_h = if self.dock_collapsed { DOCK_H_COLLAPSED } else { DOCK_H };
+            let dock_r = Rect::from_min_max(pos2(full.min.x + RAIL_W, full.max.y - dock_h), full.max);
+            let insp_r = Rect::from_min_max(pos2(full.min.x + RAIL_W, full.min.y + TITLE_H), pos2(full.max.x, full.max.y - dock_h));
 
             self.title_bar(ctx, ui, title);
             rail::show(self, ctx, ui, rail_r);
