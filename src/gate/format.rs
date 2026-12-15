@@ -896,24 +896,32 @@ pub fn format(
         c.compare(&mut run, &l, &expect, &probes, at, n, &mut t);
     }
 
-    // Zero the probes again and check that too.
-    let mut scrub_failed = false;
-    let zero = vec![0u8; bs as usize];
-    for &p in probes.keys() {
-        if run.write(p, &zero).is_err() {
-            scrub_failed = true;
-        }
-    }
-    if scrub_failed {
-        c.fail("zeroing the probe blocks again failed".into());
-    }
-    if let Err(e) = run.dev.sync() {
+    // Zero the probes again and check that too; after a stop, write nothing more.
+    let stopped = run.stopped();
+    if stopped {
         c.fail(format!(
-            "flushing the device's cache after zeroing the probes failed ({e})"
+            "stopped before the checks finished; the {} probe blocks (test data in free clusters, which the file system does not see) were not zeroed again",
+            probes.len()
         ));
-    }
-    for &p in probes.keys() {
-        c.compare(&mut run, &l, &structures, &probes, p, 1, &mut t);
+    } else {
+        let mut scrub_failed = false;
+        let zero = vec![0u8; bs as usize];
+        for &p in probes.keys() {
+            if run.write(p, &zero).is_err() {
+                scrub_failed = true;
+            }
+        }
+        if scrub_failed {
+            c.fail("zeroing the probe blocks again failed".into());
+        }
+        if let Err(e) = run.dev.sync() {
+            c.fail(format!(
+                "flushing the device's cache after zeroing the probes failed ({e})"
+            ));
+        }
+        for &p in probes.keys() {
+            c.compare(&mut run, &l, &structures, &probes, p, 1, &mut t);
+        }
     }
 
     let read = c.blocks_read * bs;
@@ -942,16 +950,19 @@ pub fn format(
         ));
     }
 
-    (run.progress)("checking the new file system");
-    check_fs(&mut *run.dev, &l, &label, &mut c);
-
-    match run.dev.capacity() {
-        Some(now) if now != (total, block_size) => c.fail(format!(
-            "READ CAPACITY now reports {} blocks of {} bytes; the format was made for {total} blocks of {block_size} bytes",
-            now.0, now.1
-        )),
-        Some(_) => c.notes.push("READ CAPACITY reports the same size as before".into()),
-        None => {}
+    if !stopped && !run.stopped() {
+        (run.progress)("checking the new file system");
+        check_fs(&mut *run.dev, &l, &label, &mut c);
+        match run.dev.capacity() {
+            Some(now) if now != (total, block_size) => c.fail(format!(
+                "READ CAPACITY now reports {} blocks of {} bytes; the format was made for {total} blocks of {block_size} bytes",
+                now.0, now.1
+            )),
+            Some(_) => c
+                .notes
+                .push("READ CAPACITY reports the same size as before".into()),
+            None => {}
+        }
     }
 
     Ok(Report {
@@ -1640,6 +1651,26 @@ mod tests {
         let e = format(&mut dev, &plan("X"), &AtomicBool::new(true), &mut |_| {}).unwrap_err();
         assert!(e.contains("before anything was written"), "{e}");
         assert_eq!(dev.writes, 0);
+    }
+
+    #[test]
+    fn stopping_mid_verification_is_not_verified_and_writes_nothing_more() {
+        let blocks = G / 512;
+        let mut dev = Mem::new(blocks, 512);
+        let stop = AtomicBool::new(false);
+        let r = format(&mut dev, &plan("X"), &stop, &mut |s| {
+            if s.starts_with("verifying: 50%") {
+                stop.store(true, Ordering::Release);
+            }
+        })
+        .unwrap();
+        assert!(!r.verified);
+        assert!(says(&r, "were not zeroed again"), "{:#?}", r.notes);
+        let l = layout(blocks, 512).unwrap();
+        let p = probe_lbas(&l)[0];
+        assert_eq!(dev.block(p), probe_block(p, 0x1234_ABCD, 512));
+        // The format itself is complete.
+        assert_eq!(listing(&mut dev).0.len(), 1);
     }
 
     #[test]
