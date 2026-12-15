@@ -2,3 +2,5 @@
 
 pub mod cfg;
 pub mod usb;
+pub mod hid;
+pub mod storage;

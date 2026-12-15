@@ -325,7 +325,10 @@ fn string(hub: &Handle, port: u32, index: u8, lang: u16) -> Option<String> {
         return None;
     }
     let len = (d[0] as usize).min(d.len());
-    let units: Vec<u16> = d[2..len].chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
+    if len < 2 {
+        return None;
+    }
+    let units: Vec<u16> = d.get(2..len).unwrap_or(&[]).chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
     Some(String::from_utf16_lossy(&units).trim_end_matches('\0').to_string())
 }
 
@@ -481,7 +484,7 @@ pub fn read(device_instance: &str) -> Option<UsbInfo> {
     let mut dk = vec![0u8; 4 + 4 + 512];
     dk[0..4].copy_from_slice(&port.to_le_bytes());
     let driver_key = ioctl_inplace(&hub, IOCTL_USB_GET_NODE_CONNECTION_DRIVERKEY_NAME, &mut dk).ok().map(|n| {
-        let units: Vec<u16> = dk[8..n.max(8)].chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
+        let units: Vec<u16> = dk.get(8..n.max(8).min(dk.len())).unwrap_or(&[]).chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
         crate::win::from_wide(&units)
     });
     let mut pp = vec![0u8; 16 + 512];
@@ -533,6 +536,12 @@ mod tests {
         assert_eq!((c.interfaces[0].class, c.interfaces[0].subclass, c.interfaces[0].protocol), (8, 6, 0x50));
         assert_eq!(c.interfaces[0].endpoints.len(), 2);
         assert!(c.anomalies.is_empty());
+    }
+
+    #[test]
+    fn hostile_device_descriptor_rejected() {
+        assert!(DeviceDescriptor::parse(&[18, 1, 0]).is_none());
+        assert!(DeviceDescriptor::parse(&[0u8; 18]).is_none());
     }
 
     #[test]

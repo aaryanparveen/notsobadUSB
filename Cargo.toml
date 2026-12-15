@@ -39,7 +39,8 @@ windows-sys = { version = "0.61", features = [
 opt-level = 3
 lto = "fat"
 codegen-units = 1
-panic = "abort"
+# unwind (not abort): a parser panic on a hostile descriptor must fail one report, not kill the shield
+panic = "unwind"
 strip = true
 
 [profile.dev.package."*"]
