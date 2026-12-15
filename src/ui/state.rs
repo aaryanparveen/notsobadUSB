@@ -128,6 +128,8 @@ pub struct CaptureView {
     pub volumes: Vec<CapVolume>,
     /// Shared so the UI can hold a copy of the view each frame without copying the list.
     pub files: std::sync::Arc<Vec<CapFile>>,
+    /// Space outside any file system, with whether data was found there.
+    pub gaps: Vec<CapGap>,
     /// Files past the cap, not kept.
     pub files_dropped: u32,
     pub disk_notes: Vec<String>,
@@ -172,6 +174,23 @@ pub struct CapVolume {
     pub start: u64,
     pub sectors: u64,
     pub label: String,
+    /// A partition Windows hides or gives no letter (hidden type, GPT attributes, EFI...).
+    pub hidden: bool,
+    pub part_name: String,
+    /// What the partition table and the file system say about it, in order.
+    pub meta: Vec<(String, String)>,
+}
+
+/// Space outside any file system: unallocated, before or after the partitions, or the slack
+/// between a file system's end and its partition's end. `nonzero`: data was found there.
+#[derive(Clone, Debug, Default)]
+pub struct CapGap {
+    pub lun: u8,
+    pub start: u64,
+    pub sectors: u64,
+    pub kind: String,
+    pub nonzero: bool,
+    pub sampled: u64,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -185,6 +204,12 @@ pub struct CapFile {
     pub system: bool,
     pub modified: String,
     pub flags: Vec<String>,
+    pub created: String,
+    pub accessed: String,
+    /// Attribute letters as the file system stores them (R H S A D C E T O P L).
+    pub attrs: String,
+    /// A deleted entry still on the stick.
+    pub deleted: bool,
 }
 
 impl CaptureView {
@@ -225,6 +250,23 @@ impl CapVolume {
             start: f.get(5)?.parse().unwrap_or(0),
             sectors: f.get(6)?.parse().unwrap_or(0),
             label: f.get(7).map(|s| s.to_string()).unwrap_or_default(),
+            hidden: f.get(8) == Some(&"true"),
+            part_name: f.get(9).map(|s| s.to_string()).unwrap_or_default(),
+            meta: Vec::new(),
+        })
+    }
+}
+
+impl CapGap {
+    fn parse(t: &str) -> Option<CapGap> {
+        let f: Vec<&str> = t.split('\t').collect();
+        Some(CapGap {
+            lun: f.first()?.parse().ok()?,
+            start: f.get(1)?.parse().ok()?,
+            sectors: f.get(2)?.parse().ok()?,
+            kind: f.get(3)?.to_string(),
+            nonzero: f.get(4) == Some(&"true"),
+            sampled: f.get(5).and_then(|v| v.parse().ok()).unwrap_or(0),
         })
     }
 }
@@ -250,6 +292,10 @@ impl CapFile {
                         .collect()
                 })
                 .unwrap_or_default(),
+            created: f.get(9).map(|s| s.to_string()).unwrap_or_default(),
+            accessed: f.get(10).map(|s| s.to_string()).unwrap_or_default(),
+            attrs: f.get(11).map(|s| s.to_string()).unwrap_or_default(),
+            deleted: f.get(12) == Some(&"true"),
         })
     }
 }
@@ -1132,6 +1178,30 @@ impl Model {
                         "VOL" => {
                             if let Some(v) = CapVolume::parse(text) {
                                 c.volumes.push(v);
+                            }
+                        }
+                        "VMETA" => {
+                            let f: Vec<&str> = text.splitn(4, '\t').collect();
+                            if let (Some(l), Some(i), Some(k), Some(v)) = (
+                                f.first().and_then(|x| x.parse::<u8>().ok()),
+                                f.get(1).and_then(|x| x.parse::<usize>().ok()),
+                                f.get(2),
+                                f.get(3),
+                            ) {
+                                if let Some(vol) =
+                                    c.volumes.iter_mut().find(|x| x.lun == l && x.index == i)
+                                {
+                                    if vol.meta.len() < 64 {
+                                        vol.meta.push((k.to_string(), v.to_string()));
+                                    }
+                                }
+                            }
+                        }
+                        "GAP" => {
+                            if let Some(g) = CapGap::parse(text) {
+                                if c.gaps.len() < 256 {
+                                    c.gaps.push(g);
+                                }
                             }
                         }
                         "FILE" => match CapFile::parse(text) {

@@ -424,6 +424,8 @@ impl App {
                                     | "ATTACHED"
                                     | "AV"
                                     | "AVDONE"
+                                    | "VMETA"
+                                    | "GAP"
                             ) {
                                 e2.send(Event::Capture {
                                     root: root.clone(),

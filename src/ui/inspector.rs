@@ -3,7 +3,7 @@
 use eframe::egui::{self, Align2, Color32, Context, Painter, Pos2, Rect, Sense, Ui, pos2, vec2};
 
 use super::gfx::Pt;
-use super::state::{CapFile, CaptureView};
+use super::state::{CapFile, CapGap, CaptureView};
 use super::theme::*;
 use super::widgets::{self, Badge, Btn, Cx};
 use super::{App, Tab};
@@ -43,13 +43,25 @@ pub fn show(app: &mut App, ctx: &Context, ui: &mut Ui, r: Rect) {
     });
     let stick_risk = dev.capture.as_ref().map_or(0, |c| {
         let has = |flag: &str| c.files.iter().any(|f| f.flags.iter().any(|g| g == flag));
+        let ads_payload = c.files.iter().any(|f| {
+            f.flags.iter().any(|g| g == "ads")
+                && f.flags.iter().any(|g| g == "executable" || g == "script")
+        });
         if !c.av.is_empty()
+            || ads_payload
+            || has("hidden-in-metafile")
             || has("double-extension")
             || has("rtl-override")
             || (has("shortcut") && has("hidden-dir"))
         {
             2
-        } else if c.files.iter().any(|f| !f.flags.is_empty()) || c.listing_incomplete() {
+        } else if c
+            .files
+            .iter()
+            .any(|f| f.flags.iter().any(|g| !INFO_FLAGS.contains(&g.as_str())))
+            || c.listing_incomplete()
+            || c.gaps.iter().any(|g| g.nonzero)
+        {
             1
         } else {
             0
@@ -2126,8 +2138,22 @@ fn storage_summary(c: &CaptureView) -> String {
         });
     }
     let files = c.files.iter().filter(|f| !f.dir).count();
-    let risky: Vec<&CapFile> = c.files.iter().filter(|f| !f.flags.is_empty()).collect();
+    let risky: Vec<&CapFile> = c
+        .files
+        .iter()
+        .filter(|f| f.flags.iter().any(|x| !INFO_FLAGS.contains(&x.as_str())))
+        .collect();
     out.push(format!("{files} files, {} folders", c.files.len() - files));
+    let hidden_parts = c.volumes.iter().filter(|v| v.hidden).count();
+    if hidden_parts > 0 {
+        out.push(format!("{hidden_parts} hidden partition(s)"));
+    }
+    let data_gaps = c.gaps.iter().filter(|g| g.nonzero).count();
+    if data_gaps > 0 {
+        out.push(format!(
+            "data outside any file system in {data_gaps} place(s)"
+        ));
+    }
     match c.av_done {
         Some((n, 0, true)) => out.push(format!(
             "Microsoft Defender: {n} file(s) scanned, nothing found"
@@ -2226,17 +2252,50 @@ fn captured_storage(cx: &mut Cx, ui: &Ui, p: &Painter, c: &mut Col, cap: &Captur
             } else {
                 format!(" · \"{}\"", v.label)
             };
+            let name = if v.part_name.is_empty() {
+                String::new()
+            } else {
+                format!(" · named \"{}\"", v.part_name)
+            };
             kv(
                 cx,
                 ui,
                 p,
                 c,
-                &format!("Volume {}", v.index),
+                &format!("{} {}", if v.hidden { "HIDDEN" } else { "Volume" }, v.index),
                 &format!(
-                    "{} · {} · {size} at LBA {}{label} · {}",
+                    "{} · {} · {size} at LBA {}{label}{name} · {}",
                     v.fs, v.scheme, v.start, v.part_type
                 ),
             );
+            // What the partition table and the file system say about it.
+            let saved = c.x;
+            c.x += 16.0;
+            c.w -= 16.0;
+            for (k, val) in &v.meta {
+                kv(cx, ui, p, c, k, val);
+            }
+            c.x = saved;
+            c.w += 16.0;
+        }
+        let gaps: Vec<&CapGap> = cap.gaps.iter().filter(|g| g.lun == d.lun).collect();
+        if !gaps.is_empty() {
+            c.y += 8.0;
+            sec(cx, p, c, "OUTSIDE ANY FILE SYSTEM", None);
+            for g in gaps {
+                let size =
+                    crate::win::human_bytes(g.sectors.saturating_mul(d.block_size.max(512) as u64));
+                let what = if g.nonzero {
+                    format!(
+                        "{size} at LBA {}: holds data (found in {} sampled)",
+                        g.start,
+                        crate::win::human_bytes(g.sampled)
+                    )
+                } else {
+                    format!("{size} at LBA {}: empty where sampled", g.start)
+                };
+                kv(cx, ui, p, c, &g.kind.replace('-', " "), &what);
+            }
         }
     }
     if !cap.disk_notes.is_empty() {
@@ -2245,7 +2304,11 @@ fn captured_storage(cx: &mut Cx, ui: &Ui, p: &Painter, c: &mut Col, cap: &Captur
             wrap_text(cx, p, c, n, ui_f(12.5), T2, 17.0);
         }
     }
-    let flagged: Vec<&CapFile> = cap.files.iter().filter(|f| !f.flags.is_empty()).collect();
+    let flagged: Vec<&CapFile> = cap
+        .files
+        .iter()
+        .filter(|f| f.flags.iter().any(|x| !INFO_FLAGS.contains(&x.as_str())))
+        .collect();
     let n_files = cap.files.iter().filter(|f| !f.dir).count();
     let note = format!(
         "{n_files} file(s), {} folder(s){}{}",
@@ -2331,7 +2394,10 @@ fn captured_storage(cx: &mut Cx, ui: &Ui, p: &Painter, c: &mut Col, cap: &Captur
         return;
     }
     // Risky ones first, then the rest in the order found; at most 1500 rows drawn.
-    let rest = cap.files.iter().filter(|f| f.flags.is_empty());
+    let rest = cap
+        .files
+        .iter()
+        .filter(|f| !f.flags.iter().any(|x| !INFO_FLAGS.contains(&x.as_str())));
     let mut shown = 0usize;
     for f in flagged.iter().copied().chain(rest) {
         if shown >= 1500 {
@@ -2347,9 +2413,13 @@ fn captured_storage(cx: &mut Cx, ui: &Ui, p: &Painter, c: &mut Col, cap: &Captur
             break;
         }
         shown += 1;
-        file_row(cx, p, c, f);
+        file_row(cx, ui, p, c, f);
     }
 }
+
+/// Flags that describe a file without making it suspicious by themselves (a stick that boots
+/// has an EFI partition; a downloaded file keeps its Zone.Identifier stream).
+const INFO_FLAGS: [&str; 3] = ["zone-id", "deleted", "hidden-partition"];
 
 /// A path as stored, with names that would be invisible shown as such (worms name the folder
 /// they hide your files in with a space or a no-break space).
@@ -2382,16 +2452,39 @@ fn shown_path(path: &str) -> String {
         .join("\\")
 }
 
-fn file_row(cx: &mut Cx, p: &Painter, c: &mut Col, f: &CapFile) {
+fn file_row(cx: &mut Cx, ui: &Ui, p: &Painter, c: &mut Col, f: &CapFile) {
     let y = c.y + 10.0;
-    let risky = !f.flags.is_empty();
+    let risky = f.flags.iter().any(|x| !INFO_FLAGS.contains(&x.as_str()));
     let name_col = if risky {
         VERM
-    } else if f.hidden || f.system {
+    } else if f.hidden || f.system || f.deleted {
         T3
     } else {
         T1
     };
+    // Its times and attributes on hover (the row stays one line).
+    let row = Rect::from_min_size(pos2(c.x, c.y), vec2(c.w, 20.0));
+    let mut tip = Vec::new();
+    for (k, v) in [
+        ("created", &f.created),
+        ("modified", &f.modified),
+        ("accessed", &f.accessed),
+    ] {
+        if !v.is_empty() {
+            tip.push(format!("{k} {v}"));
+        }
+    }
+    if !f.attrs.is_empty() {
+        tip.push(format!("attributes {}", f.attrs));
+    }
+    if !tip.is_empty() {
+        ui.interact(
+            row,
+            ui.id().with(("file", &f.path, f.lun, f.volume)),
+            Sense::hover(),
+        )
+        .on_hover_text(tip.join("\n"));
+    }
     let right = if f.dir {
         "folder".to_string()
     } else {
@@ -2399,12 +2492,8 @@ fn file_row(cx: &mut Cx, p: &Painter, c: &mut Col, f: &CapFile) {
     };
     let date_w = 118.0;
     let size_w = 78.0;
-    let chips = if risky {
-        f.flags.join(" · ")
-    } else {
-        String::new()
-    };
-    let chips_w = if risky {
+    let chips = f.flags.join(" · ");
+    let chips_w = if !chips.is_empty() {
         widgets::text_w(cx.ctx, &chips, monof(11.0)) + 14.0
     } else {
         0.0
@@ -2414,7 +2503,9 @@ fn file_row(cx: &mut Cx, p: &Painter, c: &mut Col, f: &CapFile) {
     if f.dir {
         name.push('\\');
     }
-    if f.hidden {
+    if f.deleted {
+        name.push_str("  (deleted)");
+    } else if f.hidden {
         name.push_str("  (hidden)");
     }
     widgets::clip(
@@ -2426,13 +2517,13 @@ fn file_row(cx: &mut Cx, p: &Painter, c: &mut Col, f: &CapFile) {
         name_col,
         name_w,
     );
-    if risky {
+    if !chips.is_empty() {
         p.text(
             pos2(c.x + name_w + 8.0, y),
             Align2::LEFT_CENTER,
             &chips,
             monof(11.0),
-            VERM,
+            if risky { VERM } else { T3 },
         );
     }
     p.text(
