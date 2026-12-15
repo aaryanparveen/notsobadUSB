@@ -464,12 +464,20 @@ fn permitted(f: Func, mode: Mode) -> bool {
     }
 }
 
+/// The device's own nodes: the root and its functions, never another USB device plugged into
+/// it. Approving a hub (or a dock) must not approve what is connected behind it; each of
+/// those needs its own approval.
 fn subtree(dn: u32, out: &mut Vec<(u32, String)>) {
     if out.len() > 256 {
         return;
     }
-    if let Some(id) = cfg::device_id(dn) {
-        out.push((dn, id));
+    let Some(id) = cfg::device_id(dn) else { return };
+    let root_is_hub = cfg::is_hub(dn, &id);
+    out.push((dn, id));
+    // Children of a hub (at any depth) are separate devices on its ports, never functions of
+    // the device being approved.
+    if root_is_hub {
+        return;
     }
     for c in cfg::children(dn) {
         subtree(c, out);
@@ -538,6 +546,19 @@ pub fn approve(instance: &str, mode: Mode, persist: bool, log: Log) -> Result<Ve
     if seen.is_empty() {
         return Err("nothing on this device is waiting for approval".into());
     }
+    if mode == Mode::StorageReadOnly {
+        // The mode promises read-only: if it cannot be applied, undo the approval.
+        std::thread::sleep(std::time::Duration::from_millis(1500));
+        let n = make_disks_read_only(instance, log);
+        if n == 0 {
+            log("could not set the disk read-only; rolling the approval back");
+            let _ = remove_allows(&added);
+            uninstall_nodes(&added);
+            sync(false, log);
+            return Err("the disk could not be made read-only, so nothing was allowed".into());
+        }
+        log(&format!("{n} disk(s) set read-only"));
+    }
     if !persist {
         let k = reg::create(ONCE_KEY).map_err(|e| format!("once key: error {e}"))?;
         let mut all = k.multi(instance);
@@ -568,6 +589,64 @@ pub fn revoke_once(root: &str, log: Log) {
     k.delete_value(root);
     k.flush();
     sync(false, log);
+}
+
+fn uninstall_nodes(ids: &[String]) {
+    use windows_sys::Win32::Devices::DeviceAndDriverInstallation::CM_Uninstall_DevNode;
+    let mut v = ids.to_vec();
+    v.sort_by_key(|id| uninstall_rank(id));
+    for id in &v {
+        if let Some(dn) = cfg::locate(id, true) {
+            unsafe { CM_Uninstall_DevNode(dn, 0) };
+        }
+    }
+}
+
+/// Sets every disk of the device read-only (until it is unplugged) and dismounts its volumes
+/// so they remount read-only. Returns how many disks were set. Waits up to 10 s for the disk
+/// to appear after the approval.
+fn make_disks_read_only(instance: &str, log: Log) -> usize {
+    use windows_sys::Win32::System::Ioctl::GUID_DEVINTERFACE_DISK;
+    const GENERIC_READ: u32 = 0x8000_0000;
+    const GENERIC_WRITE: u32 = 0x4000_0000;
+    const IOCTL_DISK_SET_DISK_ATTRIBUTES: u32 = 0x0007_C0F4;
+    const FSCTL_DISMOUNT_VOLUME: u32 = 0x0009_0020;
+    let t0 = crate::win::tick_ms();
+    loop {
+        let Some(root) = cfg::locate(instance, false) else { return 0 };
+        let mut nodes = Vec::new();
+        subtree(root, &mut nodes);
+        let disks: Vec<(String, String)> = nodes.iter().flat_map(|(_, id)| cfg::interfaces_of(&GUID_DEVINTERFACE_DISK, id).into_iter().map(move |p| (id.clone(), p))).collect();
+        if disks.is_empty() {
+            if crate::win::tick_ms() - t0 > 10_000 {
+                return 0;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            continue;
+        }
+        let mut n = 0;
+        for (id, path) in disks {
+            let Some(h) = crate::win::open_device_access(&path, GENERIC_READ | GENERIC_WRITE) else {
+                log(&format!("could not open {path} to set read-only"));
+                continue;
+            };
+            // SET_DISK_ATTRIBUTES: Version=40, Persist=0 (until unplugged), READ_ONLY bit.
+            let mut a = [0u8; 40];
+            a[0..4].copy_from_slice(&40u32.to_le_bytes());
+            a[8..16].copy_from_slice(&2u64.to_le_bytes());
+            a[16..24].copy_from_slice(&2u64.to_le_bytes());
+            if crate::win::ioctl(&h, IOCTL_DISK_SET_DISK_ATTRIBUTES, &a, &mut []).is_ok() {
+                n += 1;
+                let info = crate::device::storage::read_disk(&id, &path);
+                for v in info.volumes {
+                    if let Some(vh) = crate::win::open_device_access(v.guid_path.trim_end_matches('\\'), GENERIC_READ | GENERIC_WRITE) {
+                        let _ = crate::win::ioctl(&vh, FSCTL_DISMOUNT_VOLUME, &[], &mut []);
+                    }
+                }
+            }
+        }
+        return n;
+    }
 }
 
 /// One-time roots whose device is no longer present.
