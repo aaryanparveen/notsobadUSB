@@ -511,6 +511,10 @@ pub fn scan(m: Msc, out: &Out, stop: &AtomicBool) {
             max_depth: 16,
             max_read_bytes: 64 << 20,
         };
+        // Whether the listing was cut short, from facts this side can count, not only from the
+        // parser's note text.
+        let mut entries = 0usize;
+        let mut cut_short: Option<String> = None;
         let mut emit = |f: Found| match f {
             Found::Volume(v) => out.fields(
                 "VOL",
@@ -525,30 +529,53 @@ pub fn scan(m: Msc, out: &Out, stop: &AtomicBool) {
                     v.label.clone().unwrap_or_default(),
                 ],
             ),
-            Found::Entry(e) => out.fields(
-                "FILE",
-                &[
-                    lun.to_string(),
-                    e.volume.to_string(),
-                    e.path.clone(),
-                    e.dir.to_string(),
-                    e.size.to_string(),
-                    e.hidden.to_string(),
-                    e.system.to_string(),
-                    e.modified.clone().unwrap_or_default(),
-                    e.flags.join(","),
-                ],
-            ),
-            Found::Note(n) => out.fields("NOTE", &[format!("unit {lun}: {n}")]),
+            Found::Entry(e) => {
+                entries += 1;
+                out.fields(
+                    "FILE",
+                    &[
+                        lun.to_string(),
+                        e.volume.to_string(),
+                        e.path.clone(),
+                        e.dir.to_string(),
+                        e.size.to_string(),
+                        e.hidden.to_string(),
+                        e.system.to_string(),
+                        e.modified.clone().unwrap_or_default(),
+                        e.flags.join(","),
+                    ],
+                )
+            }
+            Found::Note(n) => {
+                if n.starts_with("incomplete: ") && cut_short.is_none() {
+                    cut_short = Some(n.trim_start_matches("incomplete: ").to_string());
+                }
+                out.fields("NOTE", &[format!("unit {lun}: {n}")])
+            }
         };
         // Hostile data parsed in an elevated process: safe Rust, and a panic only ends this scan.
         let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             super::diskfs::scan(&mut d, &limits, &mut emit)
         }));
+        drop(emit);
+        let mut why = cut_short;
         if r.is_err() {
             out.fields(
                 "NOTE",
                 &[format!("unit {lun}: the file system could not be parsed")],
+            );
+            why.get_or_insert_with(|| "the parser stopped on malformed data".into());
+        }
+        if entries >= limits.max_entries {
+            why.get_or_insert_with(|| format!("stopped at the {}-entry limit", limits.max_entries));
+        }
+        if d.read_bytes + super::diskfs::READ_CHUNK_BYTES >= limits.max_read_bytes {
+            why.get_or_insert_with(|| "the read budget ran out".into());
+        }
+        if let Some(why) = why {
+            out.fields(
+                "INCOMPLETE",
+                &[format!("unit {lun}: listing cut short: {why}")],
             );
         }
         out.line(

@@ -393,6 +393,7 @@ impl App {
                                     | "VOL"
                                     | "FILE"
                                     | "NOTE"
+                                    | "INCOMPLETE"
                             ) {
                                 e2.send(Event::Capture {
                                     root: root.clone(),

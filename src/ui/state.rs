@@ -131,6 +131,9 @@ pub struct CaptureView {
     /// Files past the cap, not kept.
     pub files_dropped: u32,
     pub disk_notes: Vec<String>,
+    /// The reader said its listing was cut short (an INCOMPLETE line, or a note marked
+    /// "incomplete: "). A flag, so no cap on stored notes can lose it.
+    pub incomplete: bool,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -177,9 +180,7 @@ impl CaptureView {
     /// (the parser prefixes those notes with "incomplete: "), files were dropped, or a unit
     /// could not be read at all. Whatever was not listed can't be called clean.
     pub fn listing_incomplete(&self) -> bool {
-        self.files_dropped > 0
-            || self.disk_notes.iter().any(|n| n.contains("incomplete: "))
-            || self.disks.iter().any(|d| !d.error.is_empty())
+        self.incomplete || self.files_dropped > 0 || self.disks.iter().any(|d| !d.error.is_empty())
     }
 }
 
@@ -1082,10 +1083,17 @@ impl Model {
                                 std::sync::Arc::make_mut(&mut c.files).push(f)
                             }
                             Some(_) => c.files_dropped += 1,
-                            None => {}
+                            // A file line we can't read is a file we can't show.
+                            None => c.incomplete = true,
                         },
-                        "NOTE" => {
+                        "NOTE" | "INCOMPLETE" => {
+                            if kind == "INCOMPLETE" || text.contains("incomplete: ") {
+                                c.incomplete = true;
+                            }
                             if c.disk_notes.len() < 200 {
+                                c.disk_notes.push(text.clone());
+                            } else if kind == "INCOMPLETE" {
+                                // The reason it is incomplete is always kept.
                                 c.disk_notes.push(text.clone());
                             }
                         }
