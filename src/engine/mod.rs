@@ -163,8 +163,8 @@ pub enum Event {
     BlockEnd { keys: u32, threat: bool, released: bool },
     Key(KeyEvent),
     Burst { rule: TimingRule, ms: u32 },
-    /// The on-screen unlock code was typed correctly (hook thread).
-    CodeAccepted,
+    /// The on-screen unlock code was typed (hook thread); carries the code that matched.
+    CodeAccepted(u32),
     /// Too many wrong digits: the hook voided the code; the bus locks and re-issues.
     CodeExhausted,
     /// The keyboards that were held have been trusted by unlock code.
@@ -233,8 +233,9 @@ pub struct Shared {
     pub held_keyboards: AtomicU32,
     /// 6-digit code that releases held keyboards when typed (0 = none/void).
     pub unlock_code: AtomicU32,
-    /// The held keyboards the current code was issued for. Acceptance trusts only these.
-    pub code_set: Mutex<Vec<String>>,
+    /// The current code together with the held keyboards it was issued for. Code and set
+    /// change together under this lock; `unlock_code` is only the hook's lock-free copy.
+    pub code_set: Mutex<Option<(u32, Vec<String>)>>,
 }
 
 impl Shared {
@@ -264,7 +265,7 @@ impl Shared {
             new_keyboards: Mutex::new(HashSet::new()),
             held_keyboards: AtomicU32::new(0),
             unlock_code: AtomicU32::new(0),
-            code_set: Mutex::new(Vec::new()),
+            code_set: Mutex::new(None),
         }
     }
 
@@ -295,23 +296,35 @@ impl Shared {
 
     /// Issues a new code for the keyboards held right now (voids any previous code).
     pub fn rotate_code(&self) -> u32 {
+        let Ok(mut slot) = self.code_set.lock() else { return 0 };
         let set: Vec<String> = self.new_keyboards.lock().map(|k| k.iter().cloned().collect()).unwrap_or_default();
         if set.is_empty() {
+            *slot = None;
             self.unlock_code.store(0, Release);
             return 0;
         }
         let code = random_code();
-        if let Ok(mut c) = self.code_set.lock() {
-            *c = set;
-        }
+        *slot = Some((code, set));
         self.unlock_code.store(code, Release);
         code
     }
 
-    /// The code was typed: releases exactly the keyboards it was issued for. Returns
-    /// (trusted, new code if other keyboards are still held).
-    pub fn accept_code(&self) -> (Vec<String>, Option<u32>) {
-        let issued: Vec<String> = self.code_set.lock().map(|mut c| std::mem::take(&mut *c)).unwrap_or_default();
+    /// `typed` was matched by the hook. Releases exactly the keyboards that code was issued
+    /// for, and only if it is still the current code (a keyboard that arrived after the code
+    /// was shown re-issues it, so a stale match is rejected). Returns (trusted, next code).
+    pub fn accept_code(&self, typed: u32) -> (Vec<String>, Option<u32>) {
+        let issued: Vec<String> = {
+            let Ok(mut slot) = self.code_set.lock() else { return (Vec::new(), None) };
+            match slot.as_ref() {
+                Some((code, _)) if *code == typed => slot.take().map(|(_, s)| s).unwrap_or_default(),
+                _ => {
+                    // Stale: keep holding; make sure a valid code is displayed.
+                    let current = slot.as_ref().map(|(c, _)| *c);
+                    drop(slot);
+                    return (Vec::new(), current.or_else(|| Some(self.rotate_code()).filter(|c| *c != 0)));
+                }
+            }
+        };
         let mut trusted = Vec::new();
         let remaining = match self.new_keyboards.lock() {
             Ok(mut k) => {
@@ -341,10 +354,10 @@ impl Shared {
                 let empty = k.is_empty();
                 drop(k);
                 if empty {
-                    self.unlock_code.store(0, Release);
                     if let Ok(mut c) = self.code_set.lock() {
-                        c.clear();
+                        *c = None;
                     }
+                    self.unlock_code.store(0, Release);
                 } else if removed {
                     self.rotate_code(); // the held set changed: re-bind the code
                 }
@@ -360,11 +373,11 @@ impl Shared {
             Ok(mut k) => k.drain().collect(),
             Err(_) => Vec::new(),
         };
+        if let Ok(mut c) = self.code_set.lock() {
+            *c = None;
+        }
         self.held_keyboards.store(0, Release);
         self.unlock_code.store(0, Release);
-        if let Ok(mut c) = self.code_set.lock() {
-            c.clear();
-        }
         ids
     }
 
@@ -596,8 +609,11 @@ mod tests {
         assert_ne!(s.unlock_code.load(Acquire), 0);
         let _ = (c1, c2);
         // Code now bound to {A, B}; a third keyboard arriving re-binds to {A, B, C}.
-        s.hold_keyboard("USB\\C".into());
-        let (trusted, next) = s.accept_code();
+        let c3 = s.hold_keyboard("USB\\C".into());
+        // A stale code (issued before C arrived) is rejected and releases nothing.
+        let (none, _) = s.accept_code(c2);
+        assert!(none.is_empty() || c2 == c3);
+        let (trusted, next) = s.accept_code(c3);
         assert_eq!(trusted.len(), 3);
         assert!(next.is_none());
         assert!(!s.keyboard_held());
@@ -612,7 +628,7 @@ mod tests {
         assert!(!s.unhold_keyboard("USB\\A"));
         let after = s.unlock_code.load(Acquire);
         assert_ne!(after, 0);
-        assert_eq!(s.code_set.lock().unwrap().as_slice(), &["USB\\B".to_string()]);
+        assert_eq!(s.code_set.lock().unwrap().as_ref().map(|(_, v)| v.clone()), Some(vec!["USB\\B".to_string()]));
         let _ = before;
         assert!(s.unhold_keyboard("USB\\B"));
         assert_eq!(s.unlock_code.load(Acquire), 0);

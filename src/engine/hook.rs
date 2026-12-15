@@ -214,8 +214,7 @@ unsafe extern "system" fn hook_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -
                     if got == want % 1_000_000 {
                         d.code_len = 0;
                         d.digits_total = 0;
-                        shared.unlock_code.store(0, Release);
-                        send(Event::CodeAccepted);
+                        send(Event::CodeAccepted(want));
                         return;
                     }
                 }
