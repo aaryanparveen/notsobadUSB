@@ -517,9 +517,10 @@ fn remove_stub_allow_locked(stub: Option<&str>, log: Log) -> bool {
     ok
 }
 
-/// The same, taking the gate lock first (for a run's own teardown). If another change holds
-/// the lock for a minute, the exception is removed anyway: taking an allow away is the safe
-/// direction, leaving it is not.
+/// The same, taking the gate lock first (for a run's own teardown). Never without the lock:
+/// a list rewritten next to another gate change could bring back what that change removed.
+/// If the lock stays busy for a minute, false: the run's record stays and recover(), which
+/// runs under the lock at the next gate operation or service start, removes it.
 fn remove_stub_allow(stub: Option<&str>, log: Log) -> bool {
     for _ in 0..12 {
         let g = super::lock(5_000);
@@ -527,8 +528,8 @@ fn remove_stub_allow(stub: Option<&str>, log: Log) -> bool {
             return remove_stub_allow_locked(stub, log);
         }
     }
-    log("sandbox: gate lock busy for a minute; removing the stub exception without it");
-    remove_stub_allow_locked(stub, log)
+    log("sandbox: gate lock busy; the stub exception is left to recover()");
+    false
 }
 
 /// Eight random bytes from the system CSPRNG, as hex: names nobody can guess in advance.
