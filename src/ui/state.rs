@@ -1,7 +1,9 @@
 //! UI-side model: devices, holds, key captures and the timeline, fed by engine events.
 //! Device inspection runs on a worker thread; the UI thread never blocks on I/O.
 
+use std::cell::RefCell;
 use std::collections::{BTreeSet, VecDeque};
+use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
 
@@ -32,6 +34,10 @@ pub struct DeviceEntry {
     pub burst: Option<(TimingRule, u32)>,
     pub held_keyboard: bool,
     pub letters: String,
+    /// Clock (HH:MM) when it was unplugged; `None` while connected.
+    pub gone_at: Option<String>,
+    /// The keyboard shield switched the device off (it cannot type or click).
+    pub switched_off: bool,
 }
 
 /// IfaceClass as an orderable key.
@@ -45,6 +51,24 @@ impl IfaceClassKey {
 }
 
 impl DeviceEntry {
+    pub fn new(id: String, origin: Origin, first_seen: String, dirty_since: u64) -> DeviceEntry {
+        DeviceEntry {
+            id,
+            origin,
+            present: true,
+            first_seen,
+            surfaces: BTreeSet::new(),
+            report: None,
+            inspecting: false,
+            dirty_since: Some(dirty_since),
+            keys_while_held: 0,
+            burst: None,
+            held_keyboard: false,
+            letters: String::new(),
+            gone_at: None,
+            switched_off: false,
+        }
+    }
     pub fn title(&self) -> String {
         self.report.as_ref().map(|r| r.title.clone()).unwrap_or_else(|| short_id(&self.id))
     }
@@ -99,24 +123,43 @@ pub struct Hold {
     pub keys: Vec<KeyEvent>,
     pub threat: bool,
     pub released: bool,
+    /// Decoded view of `keys`, rebuilt only when keys were added (drawn every frame).
+    cache: RefCell<HoldStats>,
+}
+
+#[derive(Default)]
+struct HoldStats {
+    len: usize,
+    tokens: Rc<Vec<Token>>,
+    downs: usize,
+    median: Option<u64>,
 }
 
 impl Hold {
-    pub fn tokens(&self) -> Vec<Token> {
-        keymap::decode(&self.keys)
+    pub fn new(reason: BlockReason, started_clock: String, started_tick: u64, slipped: Vec<KeyEvent>) -> Hold {
+        Hold { slipped, reason, started_clock, started_tick, ended_clock: None, keys: Vec::new(), threat: reason.is_threat(), released: false, cache: RefCell::default() }
+    }
+    fn stats(&self) -> std::cell::Ref<'_, HoldStats> {
+        if self.cache.borrow().len != self.keys.len() {
+            let downs: Vec<u64> = self.keys.iter().filter(|k| !k.up).map(|k| k.tick).collect();
+            let median = (downs.len() >= 3).then(|| {
+                let mut gaps: Vec<u64> = downs.windows(2).map(|w| w[1].saturating_sub(w[0])).collect();
+                gaps.sort_unstable();
+                gaps[gaps.len() / 2]
+            });
+            *self.cache.borrow_mut() = HoldStats { len: self.keys.len(), tokens: Rc::new(keymap::decode(&self.keys)), downs: downs.len(), median };
+        }
+        self.cache.borrow()
+    }
+    pub fn tokens(&self) -> Rc<Vec<Token>> {
+        self.stats().tokens.clone()
     }
     pub fn keydowns(&self) -> usize {
-        self.keys.iter().filter(|k| !k.up).count()
+        self.stats().downs
     }
     /// Median gap between key-downs (ms), from the hook's tick stamps.
     pub fn median_gap_ms(&self) -> Option<u64> {
-        let downs: Vec<u64> = self.keys.iter().filter(|k| !k.up).map(|k| k.tick).collect();
-        if downs.len() < 3 {
-            return None;
-        }
-        let mut gaps: Vec<u64> = downs.windows(2).map(|w| w[1].saturating_sub(w[0])).collect();
-        gaps.sort_unstable();
-        Some(gaps[gaps.len() / 2])
+        self.stats().median
     }
 }
 
@@ -158,12 +201,33 @@ pub struct Model {
     /// The device an approval is running for, and the last outcome per device.
     pub gate_inflight: Option<String>,
     pub gate_outcome: Option<(String, bool, String)>,
+    /// Storage hardening state (registry), polled with the gate state.
+    pub hardening_on: bool,
+    /// Sample data (`--demo`): nothing is polled or re-inspected.
+    pub frozen: bool,
+    /// Removed from the list while still plugged in (upper-case IDs): interface churn does not
+    /// bring them back; unplugging and plugging in again does.
+    hidden: BTreeSet<String>,
     req_tx: Sender<(String, Behaviour)>,
     res_rx: Receiver<(String, Arc<DeviceReport>)>,
 }
 
 impl Model {
+    /// The live model: present USB devices, inspected on a worker thread.
     pub fn new(ctx: eframe::egui::Context) -> Model {
+        let mut m = Model::blank(ctx);
+        m.gate = crate::gate::state();
+        m.hardening_on = crate::hardening::Toggle::ALL.iter().all(|t| t.is_on());
+        let clock = crate::win::local_clock()[..5].to_string();
+        for id in device::present_usb_devices() {
+            m.devices.push(DeviceEntry::new(id, Origin::Baseline, clock.clone(), 0));
+        }
+        m.selected = m.devices.first().map(|d| d.id.clone());
+        m
+    }
+
+    /// An empty model that reads nothing from the system (filled by the caller).
+    pub fn blank(ctx: eframe::egui::Context) -> Model {
         let (req_tx, req_rx) = channel::<(String, Behaviour)>();
         let (res_tx, res_rx) = channel::<(String, Arc<DeviceReport>)>();
         let _ = std::thread::Builder::new().name("notsobadusb-inspect".into()).spawn(move || {
@@ -175,7 +239,7 @@ impl Model {
                 ctx.request_repaint();
             }
         });
-        let mut m = Model {
+        Model {
             devices: Vec::new(),
             selected: None,
             timeline: VecDeque::new(),
@@ -193,35 +257,33 @@ impl Model {
             events_total: 0,
             notes: Vec::new(),
             trusted_now: Vec::new(),
-            gate: crate::gate::state(),
+            gate: crate::gate::GateState::default(),
             pending_slipped: Vec::new(),
             gate_busy: false,
-            gate_polled: 0,
+            gate_polled: tick_ms(),
             gate_dismissed: BTreeSet::new(),
             gate_announced: BTreeSet::new(),
             gate_inflight: None,
             gate_outcome: None,
+            hardening_on: false,
+            frozen: false,
+            hidden: BTreeSet::new(),
             req_tx,
             res_rx,
-        };
-        for id in device::present_usb_devices() {
-            m.devices.push(DeviceEntry {
-                id: id.clone(),
-                origin: Origin::Baseline,
-                present: true,
-                first_seen: crate::win::local_clock()[..5].to_string(),
-                surfaces: BTreeSet::new(),
-                report: None,
-                inspecting: false,
-                dirty_since: Some(0),
-                keys_while_held: 0,
-                burst: None,
-                held_keyboard: false,
-                letters: String::new(),
-            });
         }
-        m.selected = m.devices.first().map(|d| d.id.clone());
-        m
+    }
+
+    /// Takes a device off the list. If it was selected, the next one is selected. A device
+    /// that is still plugged in comes back when it is plugged in again.
+    pub fn remove_device(&mut self, id: &str) {
+        let Some(i) = self.devices.iter().position(|d| d.id.eq_ignore_ascii_case(id)) else { return };
+        let d = self.devices.remove(i);
+        if d.present {
+            self.hidden.insert(d.id.to_uppercase());
+        }
+        if self.selected.as_deref().is_some_and(|s| s.eq_ignore_ascii_case(id)) {
+            self.selected = self.devices.get(i).or_else(|| self.devices.last()).map(|d| d.id.clone());
+        }
     }
 
     pub fn device(&self, id: &str) -> Option<&DeviceEntry> {
@@ -249,11 +311,15 @@ impl Model {
                 d.report = Some(r);
             }
         }
+        if self.frozen {
+            return;
+        }
         let now = tick_ms();
         // Gate status follows outside changes too (boot self-test, tamper, helper cleanup).
         if !self.gate_busy && now.saturating_sub(self.gate_polled) >= 3_000 {
             self.gate_polled = now;
             self.gate = crate::gate::state();
+            self.hardening_on = crate::hardening::Toggle::ALL.iter().all(|t| t.is_on());
         }
         let mut todo = Vec::new();
         for d in self.devices.iter_mut() {
@@ -274,7 +340,7 @@ impl Model {
     }
 
     pub fn needs_pump(&self) -> bool {
-        self.devices.iter().any(|d| d.inspecting || (d.present && d.dirty_since.is_some()))
+        !self.frozen && self.devices.iter().any(|d| d.inspecting || (d.present && d.dirty_since.is_some()))
     }
 
     pub fn reinspect(&mut self, id: &str) {
@@ -319,44 +385,39 @@ impl Model {
             Event::Iface(i) => {
                 let root = i.usb_root.clone();
                 if let Some(root) = root {
+                    let unplugged = !i.arrival && i.class == IfaceClass::UsbDevice && i.instance.eq_ignore_ascii_case(&root);
+                    let up = root.to_uppercase();
+                    if self.hidden.contains(&up) {
+                        // Taken off the list by the user: back only after a real unplug.
+                        if unplugged {
+                            self.hidden.remove(&up);
+                        }
+                        return;
+                    }
                     let clock = s.clock[..5].to_string();
                     let exists = self.device(&root).is_some();
                     if i.arrival && !exists {
-                        self.devices.insert(
-                            0,
-                            DeviceEntry {
-                                id: root.clone(),
-                                origin: Origin::New,
-                                present: true,
-                                first_seen: clock,
-                                surfaces: BTreeSet::new(),
-                                report: None,
-                                inspecting: false,
-                                dirty_since: Some(tick_ms()),
-                                keys_while_held: 0,
-                                burst: None,
-                                held_keyboard: false,
-                                letters: String::new(),
-                            },
-                        );
+                        self.devices.insert(0, DeviceEntry::new(root.clone(), Origin::New, clock.clone(), tick_ms()));
                         self.selected = Some(root.clone());
                         self.push_row(&s, RowIcon::ArrowIn, "Device connected", format!("{} · {}", short_id(&root), i.class.label().to_lowercase()), 0);
                     }
                     if let Some(d) = self.device_mut(&root) {
                         if i.arrival {
                             d.present = true;
+                            d.gone_at = None;
                             d.surfaces.insert(IfaceClassKey::of(i.class));
                             if i.class == IfaceClass::Keyboard && i.is_new {
                                 d.held_keyboard = true;
                             }
                             d.dirty_since = Some(tick_ms());
-                        } else if i.class == IfaceClass::UsbDevice && i.instance.eq_ignore_ascii_case(&root) {
+                        } else if unplugged {
                             d.present = false;
                             d.held_keyboard = false;
+                            d.gone_at = Some(clock);
                         }
                     }
-                    if !i.arrival && i.class == IfaceClass::UsbDevice && i.instance.eq_ignore_ascii_case(&root) {
-                        self.push_row(&s, RowIcon::ArrowOut, "Device removed", short_id(&root), 0);
+                    if unplugged {
+                        self.push_row(&s, RowIcon::ArrowOut, "Device disconnected", short_id(&root), 0);
                     }
                 }
             }
@@ -371,7 +432,7 @@ impl Model {
                 }
             }
             Event::BlockStart { reason, .. } => {
-                self.hold = Some(Hold { slipped: std::mem::take(&mut self.pending_slipped), reason: *reason, started_clock: s.clock.clone(), started_tick: s.tick, ended_clock: None, keys: Vec::new(), threat: reason.is_threat(), released: false });
+                self.hold = Some(Hold::new(*reason, s.clock.clone(), s.tick, std::mem::take(&mut self.pending_slipped)));
                 let tone = if reason.is_threat() { 2 } else { 1 };
                 self.push_row(&s, RowIcon::Lock, "Keyboard held", reason.label(), tone);
                 if reason.is_threat() {
@@ -406,9 +467,9 @@ impl Model {
                     self.toast = Some(Toast {
                         title: if tone == 2 { "Blocked activity".into() } else { "Looks clean".into() },
                         body: if *keys == 0 {
-                            "Your keyboard is back. Nothing tried to type during the hold.".into()
+                            "Keys are back. Nothing was typed during the hold.".into()
                         } else {
-                            format!("Your keyboard is back; {keys} keys typed during the hold were held, not delivered.")
+                            format!("Keys are back. {keys} keys from the hold were not delivered.")
                         },
                         tone,
                         at: tick_ms(),
@@ -474,28 +535,16 @@ impl Model {
             }
             Event::Note(n) => self.notes.push(n.clone()),
             Event::Enumerated { usb_root: Some(root), .. } => {
+                if self.hidden.contains(&root.to_uppercase()) {
+                    return;
+                }
                 if self.device(root).is_none() {
-                    self.devices.insert(
-                        0,
-                        DeviceEntry {
-                            id: root.clone(),
-                            origin: Origin::New,
-                            present: true,
-                            first_seen: s.clock[..5].to_string(),
-                            surfaces: BTreeSet::new(),
-                            report: None,
-                            inspecting: false,
-                            dirty_since: Some(tick_ms()),
-                            keys_while_held: 0,
-                            burst: None,
-                            held_keyboard: false,
-                            letters: String::new(),
-                        },
-                    );
+                    self.devices.insert(0, DeviceEntry::new(root.clone(), Origin::New, s.clock[..5].to_string(), tick_ms()));
                     self.selected = Some(root.clone());
                     self.push_row(&s, RowIcon::ArrowIn, "Device connected", short_id(root), 0);
                 } else if let Some(d) = self.device_mut(root) {
                     d.present = true;
+                    d.gone_at = None;
                     d.dirty_since = Some(tick_ms());
                 }
             }

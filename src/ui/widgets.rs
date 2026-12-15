@@ -49,8 +49,9 @@ pub fn hit(ui: &Ui, rect: Rect, id: impl std::hash::Hash) -> Response {
 /// The 36x18 toggle: on = solid ink with a dark thumb right; off = outlined.
 pub fn toggle(ui: &Ui, p: &Painter, rect: Rect, on: bool, enabled: bool, ink: Color32, id: impl std::hash::Hash) -> Response {
     let r = hit(ui, rect, id);
-    if on && enabled {
-        p.rect_filled(rect, 0.0, ink);
+    if on {
+        // On but locked (e.g. the shield while a keyboard is blocked): same shape, dimmed.
+        p.rect_filled(rect, 0.0, if enabled { ink } else { ink.gamma_multiply(0.45) });
         p.rect_filled(Rect::from_min_size(rect.min + vec2(21.0, 3.0), vec2(12.0, 12.0)), 0.0, ON_INK);
     } else {
         let c = if enabled { CONTROL } else { RULE_STRONG };
@@ -72,6 +73,12 @@ pub enum Badge {
     Held,
     Baseline,
     Unknown,
+    /// Unplugged (still listed until removed).
+    Disconnected,
+    /// Switched off by the keyboard shield.
+    SwitchedOff,
+    /// Held at the quarantine gate, no driver.
+    Waiting,
 }
 
 impl Badge {
@@ -92,14 +99,18 @@ impl Badge {
             Badge::Held => "HELD",
             Badge::Baseline => "BASELINE",
             Badge::Unknown => "READING",
+            Badge::Disconnected => "DISCONNECTED",
+            Badge::SwitchedOff => "SWITCHED OFF",
+            Badge::Waiting => "WAITING",
         }
     }
     pub fn ink(self) -> Color32 {
         match self {
             Badge::Clean => MINT,
-            Badge::Caution | Badge::Settling | Badge::Held => AMBER,
-            Badge::Danger => VERM,
+            Badge::Caution | Badge::Settling | Badge::Held | Badge::Waiting => AMBER,
+            Badge::Danger | Badge::SwitchedOff => VERM,
             Badge::Baseline | Badge::Unknown => T3,
+            Badge::Disconnected => T2,
         }
     }
 }
@@ -107,14 +118,20 @@ impl Badge {
 /// Dithered 10x10 swatch that encodes the badge kind by density, not just colour.
 pub fn swatch(cx: &mut Cx, p: &Painter, rect: Rect, kind: Badge, on_ink: bool) {
     match kind {
-        Badge::Baseline | Badge::Unknown => cx.gfx.field(cx.ctx, p, rect, Pattern::Hatch, T3, None, 1.0),
+        Badge::Baseline | Badge::Unknown | Badge::Disconnected => cx.gfx.field(cx.ctx, p, rect, Pattern::Hatch, T3, None, 1.0),
+        Badge::SwitchedOff => cx.gfx.field(cx.ctx, p, rect, Pattern::Bayer { m: 4, k: 10 }, VERM, None, 1.0),
         Badge::Danger => {
             let c = if on_ink { ON_INK } else { VERM };
             cx.gfx.field(cx.ctx, p, rect, Pattern::Bayer { m: 4, k: 6 }, c, None, 1.0)
         }
         Badge::Clean => cx.gfx.field(cx.ctx, p, rect, Pattern::Bayer { m: 4, k: 4 }, MINT, None, 1.0),
-        Badge::Caution | Badge::Settling | Badge::Held => cx.gfx.field(cx.ctx, p, rect, Pattern::Bayer { m: 4, k: 8 }, AMBER, None, 1.0),
+        Badge::Caution | Badge::Settling | Badge::Held | Badge::Waiting => cx.gfx.field(cx.ctx, p, rect, Pattern::Bayer { m: 4, k: 8 }, AMBER, None, 1.0),
     }
+}
+
+/// Width of `badge` for `kind`.
+pub fn badge_w(ctx: &Context, kind: Badge) -> f32 {
+    job_w(ctx, caps(kind.label(), T1)) + 3.0 + 10.0 + 5.0 + 6.0
 }
 
 /// 18-px badge with a dither swatch; right-aligned at `right`. Returns its rect.
@@ -127,7 +144,7 @@ pub fn badge(cx: &mut Cx, p: &Painter, right: Pos2, kind: Badge, label: Option<&
     if danger {
         p.rect_filled(rect, 0.0, VERM);
     } else {
-        let border = if kind == Badge::Baseline || kind == Badge::Unknown { RULE_STRONG } else { kind.ink() };
+        let border = if matches!(kind, Badge::Baseline | Badge::Unknown | Badge::Disconnected) { RULE_STRONG } else { kind.ink() };
         p.rect_stroke(rect, 0.0, Stroke::new(1.0, border), StrokeKind::Inside);
     }
     swatch(cx, p, Rect::from_min_size(rect.min + vec2(3.0, 4.0), vec2(10.0, 10.0)), kind, danger);

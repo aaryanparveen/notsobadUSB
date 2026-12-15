@@ -1,11 +1,16 @@
-//! The notsobadUSB window: THRESHOLD design (docs/design), custom-painted on egui.
+//! The notsobadUSB window, custom-painted on egui in the logo's palette and pixel language
+//! (docs/assets/logo.svg; components from docs/design).
 
+pub mod art;
+pub mod demo;
 pub mod dock;
 pub mod gfx;
 pub mod inspector;
 pub mod pixdata;
+pub mod png;
 pub mod rail;
 pub mod settings_view;
+pub mod shot;
 pub mod state;
 pub mod theme;
 pub mod widgets;
@@ -17,10 +22,9 @@ use eframe::egui::{self, Align2, Color32, Context, Rect, ResizeDirection, Sense,
 use crate::engine::{BlockReason, Engine, Event, Stamped};
 use crate::settings::Settings;
 use crate::tray::{self, TrayState};
-use gfx::{Gfx, Pattern, Pt};
+use gfx::{Gfx, Pattern};
 use state::Model;
 use theme::*;
-use widgets::Cx;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Tab {
@@ -32,8 +36,65 @@ pub enum Tab {
     Properties,
 }
 
+/// One frame's read of the shield: the engine's atomics, or fixed values in the demo.
+#[derive(Clone, Copy, Debug)]
+pub struct Shield {
+    pub armed: bool,
+    pub blocking: bool,
+    pub keyboard_held: bool,
+    /// Turning the shield off or quitting now would release a threat.
+    pub release_locked: bool,
+    pub reason: BlockReason,
+    pub remaining_ms: u64,
+    /// Time left before Windows locks for a held unknown keyboard.
+    pub held_ms: u64,
+    pub settle_ms: u64,
+    pub lock_ms: u64,
+    /// Unlock code on screen (0 = none) and how far it has been typed.
+    pub code: u32,
+    pub code_typed: u32,
+    pub code_misses: u32,
+}
+
+impl Shield {
+    pub const OFF: Shield = Shield {
+        armed: false,
+        blocking: false,
+        keyboard_held: false,
+        release_locked: false,
+        reason: BlockReason::NewDevice,
+        remaining_ms: 0,
+        held_ms: 0,
+        settle_ms: 15_000,
+        lock_ms: 180_000,
+        code: 0,
+        code_typed: 0,
+        code_misses: 0,
+    };
+
+    pub fn read(e: &Engine) -> Shield {
+        use std::sync::atomic::Ordering::Relaxed;
+        let s = &e.shared;
+        Shield {
+            armed: e.is_armed(),
+            blocking: s.blocking(),
+            keyboard_held: s.keyboard_held(),
+            release_locked: e.release_locked(),
+            reason: s.current_reason(),
+            remaining_ms: s.remaining_ms(),
+            held_ms: s.deadline(BlockReason::NewKeyboard).saturating_sub(crate::win::tick_ms()),
+            settle_ms: s.cfg.settle_ms.load(Relaxed) as u64,
+            lock_ms: s.cfg.lock_ms.load(Relaxed) as u64,
+            code: s.unlock_code.load(Relaxed),
+            code_typed: s.code_typed.load(Relaxed),
+            code_misses: s.code_misses.load(Relaxed),
+        }
+    }
+}
+
 pub struct App {
-    pub engine: Engine,
+    /// `None` in the dev modes (`--demo`, `--shot`): no hook, no watcher, no journal.
+    pub engine: Option<Engine>,
     rx: Receiver<Stamped>,
     pub model: Model,
     pub gfx: Gfx,
@@ -45,6 +106,10 @@ pub struct App {
     was_takeover: bool,
     last_alarm: u64,
     pub prop_filter: String,
+    /// The shield as read at the start of this frame.
+    pub sh: Shield,
+    /// Dev mode (sample data and/or screenshot capture).
+    pub dev: Option<shot::Dev>,
 }
 
 pub const TITLE_H: f32 = 40.0;
@@ -68,8 +133,9 @@ impl App {
             engine.arm();
         }
         let model = Model::new(cc.egui_ctx.clone());
+        let sh = Shield::read(&engine);
         App {
-            engine,
+            engine: Some(engine),
             rx,
             model,
             gfx: Gfx::default(),
@@ -81,11 +147,53 @@ impl App {
             was_takeover: false,
             last_alarm: 0,
             prop_filter: String::new(),
+            sh,
+            dev: None,
+        }
+    }
+
+    /// The window without the shield, for screenshots and demos: nothing is armed, hooked,
+    /// journaled or saved, and gate commands do nothing.
+    pub fn dev(cc: &eframe::CreationContext<'_>, dev: shot::Dev) -> App {
+        install_fonts(&cc.egui_ctx);
+        install_style(&cc.egui_ctx);
+        let settings = Settings { close_to_tray: false, sounds: false, alert_window: false, start_with_windows: false, ..Settings::default() };
+        let (model, sh) = if dev.demo { demo::build(cc.egui_ctx.clone(), dev.view) } else { (Model::new(cc.egui_ctx.clone()), Shield::OFF) };
+        let (_tx, rx) = std::sync::mpsc::channel();
+        App {
+            engine: None,
+            rx,
+            model,
+            gfx: Gfx::default(),
+            settings,
+            tab: dev.tab,
+            new_only: false,
+            show_settings: dev.view == shot::View::Settings,
+            quitting: false,
+            was_takeover: false,
+            last_alarm: 0,
+            prop_filter: String::new(),
+            sh,
+            dev: Some(dev),
+        }
+    }
+
+    pub fn arm(&self) {
+        if let Some(e) = &self.engine {
+            e.arm();
+        }
+    }
+
+    /// Refused by the engine while a threat is held.
+    pub fn disarm(&self) {
+        if let Some(e) = &self.engine {
+            e.disarm();
         }
     }
 
     pub fn save_settings(&mut self) {
-        self.settings.apply(&self.engine);
+        let Some(engine) = &self.engine else { return };
+        self.settings.apply(engine);
         let mut persisted = self.settings.clone();
         if std::env::args().any(|a| a == "--disarmed") {
             persisted.start_armed = Settings::load().start_armed;
@@ -97,11 +205,11 @@ impl App {
     /// Runs a gate command in the elevated helper (UAC prompt) on a background thread; the
     /// result comes back as an event. Nothing here loosens anything by itself.
     pub fn gate_run(&mut self, action: &str, args: String) {
+        let Some(engine) = self.engine.clone() else { return };
         if self.model.gate_busy {
             return;
         }
         self.model.gate_busy = true;
-        let engine = self.engine.clone();
         let action = action.to_string();
         std::thread::spawn(move || {
             use crate::gate::elevate::*;
@@ -121,8 +229,9 @@ impl App {
     }
 
     pub fn gate_approve(&mut self, id: &str, mode: crate::gate::Mode, always: bool, fingerprint: &str) {
+        let Some(engine) = &self.engine else { return };
         if !crate::gate::safe_instance_id(id) || fingerprint.len() != 16 {
-            self.engine.send(Event::GateResult { action: "approve".into(), ok: false, message: "this device's ID has characters the gate refuses to pass on".into() });
+            engine.send(Event::GateResult { action: "approve".into(), ok: false, message: "this device's ID has characters the gate refuses to pass on".into() });
             return;
         }
         let args = format!("--gate approve \"{id}\" {} {} {fingerprint}", mode.arg(), if always { "always" } else { "once" });
@@ -135,12 +244,12 @@ impl App {
 
     /// Current shield tone for the hero, tray and title bar.
     pub fn tone(&self) -> Tone {
-        let s = &self.engine.shared;
-        if !self.engine.is_armed() {
+        let s = &self.sh;
+        if !s.armed {
             Tone::Off
-        } else if s.keyboard_held() || (s.blocking() && s.current_reason().is_threat()) {
+        } else if s.keyboard_held || (s.blocking && s.reason.is_threat()) {
             Tone::Locked
-        } else if s.blocking() {
+        } else if s.blocking {
             Tone::Hold
         } else {
             Tone::Armed
@@ -165,23 +274,24 @@ impl App {
     }
 
     fn tray_cmd(&mut self, ctx: &Context, cmd: u32) {
+        let Some(engine) = self.engine.clone() else { return };
         match cmd {
             tray::CMD_OPEN => {
                 ctx.send_viewport_cmd(ViewportCommand::Visible(true));
                 ctx.send_viewport_cmd(ViewportCommand::Focus);
             }
             tray::CMD_TOGGLE_ARM => {
-                if self.engine.is_armed() {
-                    self.engine.disarm(); // refused while a keyboard is held
+                if engine.is_armed() {
+                    engine.disarm(); // refused while a keyboard is held
                 } else {
-                    self.engine.arm();
+                    engine.arm();
                 }
             }
-            tray::CMD_SELFTEST => self.engine.self_test(),
-            tray::CMD_LOCK => self.engine.lock_now(60_000),
+            tray::CMD_SELFTEST => engine.self_test(),
+            tray::CMD_LOCK => engine.lock_now(60_000),
             tray::CMD_QUIT => {
                 // Quitting would drop the hook: not while a keyboard is held.
-                if self.engine.release_locked() {
+                if engine.release_locked() {
                     tray::show_main();
                 } else {
                     self.quitting = true;
@@ -193,7 +303,7 @@ impl App {
     }
 
     fn alarm(&mut self) {
-        if !self.settings.sounds || self.model.muted {
+        if self.engine.is_none() || !self.settings.sounds || self.model.muted {
             return;
         }
         let now = crate::win::tick_ms();
@@ -218,15 +328,11 @@ impl App {
             let m = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
             ctx.send_viewport_cmd(ViewportCommand::Maximized(!m));
         }
-        let fk = match tone {
-            Tone::Locked => 4,
-            Tone::Hold | Tone::Held => 2,
-            _ => 1,
-        };
-        let cx = Cx { ctx, gfx: &mut self.gfx };
-        cx.gfx.icon(ctx, &p, rect.min + vec2(14.0, 14.0), "shield", 1.0, tone.ink(), fk);
-        let wm = cx.gfx.ptext(ctx, &p, rect.min + vec2(36.0, 13.0), "NOTSOBADUSB", 2.0, T1, Pt { dk: 8, ..Default::default() });
-        let _ = wm; // state lives in the rail's hero only (no second copy up here)
+        // The logo: the mark (its face follows the shield) and the Nib wordmark, "USB" in the
+        // state colour.
+        let (rows, id) = art::mark_for(tone);
+        self.gfx.art(ctx, &p, rect.min + vec2(12.0, 4.0), rows, id, 2.0, tone.ink(), tone.shade(), false);
+        self.gfx.nib(ctx, &p, rect.min + vec2(54.0, 13.0), "notsobadUSB", 2.0, T1, Some((8, tone.ink())));
         // Caption buttons: log folder, settings, min, max, close.
         let x = rect.max.x;
         let btns: [(&str, f32, u8); 5] = [("folder", x - 218.0, 0), ("sliders", x - 178.0, 1), ("min", x - 138.0, 2), ("max", x - 92.0, 3), ("close", x - 46.0, 4)];
@@ -234,6 +340,11 @@ impl App {
             let w = if i < 2 { 40.0 } else { 46.0 };
             let r = Rect::from_min_size(pos2(bx, rect.min.y), vec2(w, 38.0));
             let resp = ui.interact(r, ui.id().with(("cap", i)), Sense::click());
+            let resp = match i {
+                0 => resp.on_hover_text("Log folder"),
+                1 => resp.on_hover_text("Settings"),
+                _ => resp,
+            };
             if resp.hovered() {
                 p.rect_filled(r, 0.0, if i == 4 { VERM } else { RAISED });
             }
@@ -297,22 +408,35 @@ impl eframe::App for App {
         [c.r() as f32 / 255.0, c.g() as f32 / 255.0, c.b() as f32 / 255.0, 1.0]
     }
 
+    fn raw_input_hook(&mut self, _ctx: &Context, raw: &mut egui::RawInput) {
+        // A screenshot must not show where the user's pointer happens to be.
+        if self.dev.as_ref().is_some_and(|d| d.out.is_some()) {
+            raw.events.retain(|e| matches!(e, egui::Event::Screenshot { .. }));
+            raw.events.push(egui::Event::PointerGone);
+        }
+    }
+
     fn update(&mut self, ctx: &Context, _frame: &mut eframe::Frame) {
         self.gfx.begin(ctx);
+        if let Some(e) = &self.engine {
+            self.sh = Shield::read(e);
+        }
         self.drain(ctx);
         self.model.pump();
 
         // Tray icon follows the shield state.
         let tone = self.tone();
-        tray::set_state(match tone {
-            Tone::Off => TrayState::Off,
-            Tone::Armed => TrayState::Armed,
-            Tone::Hold | Tone::Held => TrayState::Settling,
-            Tone::Locked => TrayState::Danger,
-        });
+        if self.engine.is_some() {
+            tray::set_state(match tone {
+                Tone::Off => TrayState::Off,
+                Tone::Armed => TrayState::Armed,
+                Tone::Hold | Tone::Held => TrayState::Settling,
+                Tone::Locked => TrayState::Danger,
+            });
+        }
 
         // Threat takeover: bring the window up and keep it on top while the threat lasts.
-        let takeover = self.model.takeover && self.engine.shared.blocking();
+        let takeover = self.model.takeover && self.sh.blocking;
         if takeover && !self.was_takeover && self.settings.alert_window {
             tray::show_main();
             ctx.send_viewport_cmd(ViewportCommand::Visible(true));
@@ -346,8 +470,8 @@ impl eframe::App for App {
         }
 
         // Close → tray (unless quitting from the tray menu). Never close during a hold.
-        if ctx.input(|i| i.viewport().close_requested()) {
-            if self.engine.release_locked() {
+        if ctx.input(|i| i.viewport().close_requested()) && self.engine.is_some() {
+            if self.sh.release_locked {
                 ctx.send_viewport_cmd(ViewportCommand::CancelClose);
                 self.quitting = false;
             } else if self.settings.close_to_tray && !self.quitting {
@@ -378,8 +502,12 @@ impl eframe::App for App {
             self.resize_edges(ctx, ui, full);
         });
 
+        if let Some(d) = self.dev.as_mut() {
+            d.step(ctx, self.model.needs_pump());
+        }
+
         // Repaint only while something moves: countdowns, inspection, toasts. Idle = 0 % CPU.
-        if self.engine.shared.blocking() {
+        if self.sh.blocking {
             ctx.request_repaint_after(std::time::Duration::from_millis(125));
         } else if self.model.needs_pump() {
             ctx.request_repaint_after(std::time::Duration::from_millis(200));
@@ -393,7 +521,8 @@ impl eframe::App for App {
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
-        self.engine.shutdown();
+        let Some(engine) = &self.engine else { return };
+        engine.shutdown();
         self.save_settings();
         if self.settings.wipe_on_exit {
             // Let the journal thread see Quit and stop writing first.

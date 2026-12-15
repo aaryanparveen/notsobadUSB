@@ -1,5 +1,5 @@
 //! Notification-area icon, hosted on the watcher thread's hidden window.
-//! The icon itself is pixel art drawn at runtime, so it reflects shield state.
+//! The icon is the logo's pixel mark, drawn at runtime, so it reflects shield state.
 
 use std::ptr::null_mut;
 use std::sync::Mutex;
@@ -67,67 +67,24 @@ pub fn show_main() {
 
 // ------------------------------------------------------------------- icon art
 
-/// 16x16 shield silhouette; '#' = outline, '+' = fill.
-const SHIELD: [&str; 16] = [
-    "................",
-    "..############..",
-    "..#++++++++++#..",
-    "..#++++++++++#..",
-    "..#++++++++++#..",
-    "..#++++++++++#..",
-    "..#++++++++++#..",
-    "..#++++++++++#..",
-    "..#++++++++++#..",
-    "...#++++++++#...",
-    "...#++++++++#...",
-    "....#++++++#....",
-    ".....#++++#.....",
-    "......#++#......",
-    ".......##.......",
-    "................",
-];
-
-const BAYER4: [[u8; 4]; 4] = [[0, 8, 2, 10], [12, 4, 14, 6], [3, 11, 1, 9], [15, 7, 13, 5]];
-
-fn state_colors(s: TrayState) -> ([u8; 3], u8) {
-    // (ink colour, fill density 0..16)
+/// The logo's mark on its tile (docs/assets/logo.svg, small form). Its face and colour follow
+/// the shield: asleep (off), calm (armed), watching (holding), alarmed (keyboard blocked).
+fn state_art(s: TrayState) -> (&'static str, crate::ui::theme::Tone) {
+    use crate::ui::theme::Tone;
     match s {
-        TrayState::Off => ([0x8A, 0x8A, 0x84], 0),
-        TrayState::Armed => ([0x9E, 0xE0, 0x6B], 6),
-        TrayState::Settling => ([0xF2, 0xB1, 0x3A], 10),
-        TrayState::Danger => ([0xFF, 0x4D, 0x3D], 16),
+        TrayState::Off => ("asleep", Tone::Off),
+        TrayState::Armed => ("calm", Tone::Armed),
+        TrayState::Settling => ("watching", Tone::Hold),
+        TrayState::Danger => ("alarmed", Tone::Locked),
     }
 }
 
 fn make_icon(s: TrayState) -> HICON {
     let size = unsafe { GetSystemMetrics(SM_CXSMICON) }.clamp(16, 64) as usize;
-    let scale = (size / 16).max(1);
-    let (ink, density) = state_colors(s);
-    let mut bgra = vec![0u8; size * size * 4];
-    let off = (size - 16 * scale) / 2;
-    for y in 0..16 {
-        let row = SHIELD[y].as_bytes();
-        for x in 0..16 {
-            let on = match row[x] {
-                b'#' => true,
-                b'+' => BAYER4[y % 4][x % 4] < density,
-                _ => false,
-            };
-            if !on {
-                continue;
-            }
-            for dy in 0..scale {
-                for dx in 0..scale {
-                    let px = off + x * scale + dx;
-                    let py = off + y * scale + dy;
-                    let i = (py * size + px) * 4;
-                    bgra[i] = ink[2];
-                    bgra[i + 1] = ink[1];
-                    bgra[i + 2] = ink[0];
-                    bgra[i + 3] = 255;
-                }
-            }
-        }
+    let (expr, tone) = state_art(s);
+    let mut bgra = crate::ui::art::mark_icon_rgba(expr, tone.ink(), tone.shade(), size);
+    for px in bgra.chunks_exact_mut(4) {
+        px.swap(0, 2);
     }
     let and_mask = vec![0u8; size * size / 8];
     unsafe {

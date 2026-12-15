@@ -1,7 +1,5 @@
 //! Dock (timeline + keystroke capture), toast, and the LOCKED takeover.
 
-use std::sync::atomic::Ordering::Relaxed;
-
 use eframe::egui::{self, Align2, Color32, Context, Painter, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
 
 use super::gfx::{Pattern, Pt};
@@ -9,7 +7,6 @@ use super::state::{Hold, RowIcon};
 use super::theme::*;
 use super::widgets::{self, Badge, Btn, Cx};
 use super::{App, fmt_mmss};
-use crate::engine::BlockReason;
 use crate::engine::keymap::Token;
 
 const KS_W: f32 = 384.0;
@@ -53,12 +50,6 @@ fn timeline(app: &mut App, ctx: &Context, ui: &mut Ui, r: Rect) {
     let p = ui.painter().with_clip_rect(r);
     let h = app.gfx.ptext(ctx, &p, r.min + vec2(24.0, 13.0), "TIMELINE", 2.0, T2, Pt::default());
     p.text(pos2(h.max.x + 10.0, r.min.y + 20.0), Align2::LEFT_CENTER, format!("today · {} events", app.model.timeline.len()), monof(11.0), T3);
-    let w = widgets::button_w(ctx, "Log folder", true, true);
-    let br = Rect::from_min_size(pos2(r.max.x - 16.0 - w, r.min.y + 6.0), vec2(w, 28.0));
-    let mut cx = Cx { ctx, gfx: &mut app.gfx };
-    if widgets::button(&mut cx, ui, &p, br, "Log folder", Some("folder"), Btn::Ghost, "logf").clicked() {
-        super::open_folder(&crate::win::data_dir().join("logs"));
-    }
     let list = Rect::from_min_max(pos2(r.min.x, r.min.y + 40.0), r.max);
     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(list).layout(egui::Layout::top_down(egui::Align::Min)));
     egui::ScrollArea::vertical().id_salt("timeline").auto_shrink([false, false]).show(&mut child, |ui| {
@@ -66,7 +57,7 @@ fn timeline(app: &mut App, ctx: &Context, ui: &mut Ui, r: Rect) {
         let (area, _) = ui.allocate_exact_size(vec2(list.width(), (n as f32 * 28.0).max(list.height())), Sense::hover());
         let p = ui.painter().clone();
         if n == 0 {
-            p.text(area.min + vec2(24.0, 14.0), Align2::LEFT_CENTER, "Nothing yet. Events appear here as devices come and go.", ui_f(12.0), T3);
+            p.text(area.min + vec2(24.0, 14.0), Align2::LEFT_CENTER, "Nothing yet. Plug something in and it shows up here.", ui_f(12.0), T3);
         }
         let clip = ui.clip_rect();
         for (i, row) in app.model.timeline.iter().enumerate() {
@@ -91,31 +82,27 @@ fn timeline(app: &mut App, ctx: &Context, ui: &mut Ui, r: Rect) {
 
 /// Renders decoded keystrokes into a strip: text in mono, keys as outlined caps.
 fn tokens_strip(ctx: &Context, p: &Painter, r: Rect, toks: &[Token], font: f32, ink: Color32) {
-    // Lay out right-aligned so the newest keys are always visible.
-    let mut items: Vec<(bool, String)> = Vec::new();
-    for t in toks {
-        match t {
-            Token::Text(s) => items.push((false, s.clone())),
-            Token::Key(k) => items.push((true, k.clone())),
-        }
-    }
+    // Laid out right-aligned so the newest keys are always visible.
     let mut x = r.max.x - 12.0;
     let cy = r.center().y;
-    for (is_key, s) in items.iter().rev() {
+    for t in toks.iter().rev() {
         if x < r.min.x {
             break;
         }
-        if *is_key {
-            let w = widgets::job_w(ctx, job(s, lbf(font * 0.55), T2, 0.06, None)) + 10.0;
-            x -= w + 4.0;
-            let kr = Rect::from_min_size(pos2(x, cy - 10.0), vec2(w, 20.0));
-            p.rect_stroke(kr, 0.0, Stroke::new(1.0, CONTROL), StrokeKind::Inside);
-            widgets::job_at(ctx, p, pos2(x + 5.0, cy - 7.0), job(s, lbf(font * 0.55), T2, 0.06, Some(14.0)), 200.0);
-            x -= 2.0;
-        } else {
-            let g = ctx.fonts(|f| f.layout_no_wrap(s.clone(), monof(font), ink));
-            x -= g.size().x;
-            p.galley(pos2(x, cy - g.size().y / 2.0), g, ink);
+        match t {
+            Token::Key(s) => {
+                let w = widgets::job_w(ctx, job(s, lbf(font * 0.55), T2, 0.06, None)) + 10.0;
+                x -= w + 4.0;
+                let kr = Rect::from_min_size(pos2(x, cy - 10.0), vec2(w, 20.0));
+                p.rect_stroke(kr, 0.0, Stroke::new(1.0, CONTROL), StrokeKind::Inside);
+                widgets::job_at(ctx, p, pos2(x + 5.0, cy - 7.0), job(s, lbf(font * 0.55), T2, 0.06, Some(14.0)), 200.0);
+                x -= 2.0;
+            }
+            Token::Text(s) => {
+                let g = ctx.fonts(|f| f.layout_no_wrap(s.clone(), monof(font), ink));
+                x -= g.size().x;
+                p.galley(pos2(x, cy - g.size().y / 2.0), g, ink);
+            }
         }
     }
 }
@@ -139,7 +126,7 @@ fn capture(app: &mut App, ctx: &Context, ui: &mut Ui, r: Rect) {
     let ink = if live { AMBER } else { T2 };
     app.gfx.ptext(ctx, &p, r.min + vec2(20.0, 13.0), title, 2.0, ink, Pt::default());
     let Some(h) = hold else {
-        p.text(r.min + vec2(20.0, 60.0), Align2::LEFT_TOP, "No hold yet. When a device arrives, keys typed\nduring the hold show up here, never delivered.", ui_f(12.0), T3);
+        p.text(r.min + vec2(20.0, 60.0), Align2::LEFT_TOP, "No hold yet. Keys typed while a new device\nis held show up here. They are not delivered.", ui_f(12.0), T3);
         return;
     };
     let times = format!("{} → {}", &h.started_clock, h.ended_clock.as_deref().unwrap_or("now"));
@@ -149,7 +136,7 @@ fn capture(app: &mut App, ctx: &Context, ui: &mut Ui, r: Rect) {
     p.rect_stroke(strip, 0.0, Stroke::new(1.0, RULE), StrokeKind::Inside);
     let toks = h.tokens();
     if toks.is_empty() {
-        p.text(strip.left_center() + vec2(10.0, 0.0), Align2::LEFT_CENTER, "nothing typed", ui_f(12.0), T3);
+        p.text(strip.left_center() + vec2(10.0, 0.0), Align2::LEFT_CENTER, "Nothing was typed.", ui_f(12.0), T3);
     } else {
         let sp = p.with_clip_rect(strip.shrink(1.0));
         tokens_strip(ctx, &sp, strip, &toks, 14.0, T1);
@@ -176,7 +163,8 @@ fn capture(app: &mut App, ctx: &Context, ui: &mut Ui, r: Rect) {
     if widgets::button(&mut cx, ui, &p, b, "Copy keys", Some("copy"), Btn::Ghost, "copykeys").clicked() {
         widgets::copy(ctx, crate::engine::keymap::to_plain(&toks));
     }
-    p.text(pos2(b.max.x + 10.0, b.center().y), Align2::LEFT_CENTER, "kept in memory only, never logged", ui_f(11.0), T3);
+    let privacy = if app.settings.journal_keys { "Key codes also go to the log (Settings)." } else { "Kept in memory only." };
+    p.text(pos2(b.max.x + 10.0, b.center().y), Align2::LEFT_CENTER, privacy, ui_f(11.0), T3);
 }
 
 pub fn toast(app: &mut App, ctx: &Context, ui: &mut Ui, insp: Rect) {
@@ -207,173 +195,188 @@ pub fn toast(app: &mut App, ctx: &Context, ui: &mut Ui, insp: Rect) {
 
 // ------------------------------------------------------------------ takeover
 
+const DIGITS: [&str; 10] = ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9"];
+
+/// The unlock code in the Nib face, two groups of three. Typed digits turn mint; with `slots`
+/// a bar under each digit shows progress (typed, next, still to type).
+#[allow(clippy::too_many_arguments)]
+pub fn code_digits(app: &mut App, ctx: &Context, p: &Painter, pos: egui::Pos2, code: u32, typed: u32, s: f32, slots: bool) -> Rect {
+    let dw = app.gfx.nib_size("0", s, None).x;
+    let mut x = pos.x;
+    let mut out = Rect::NOTHING;
+    for i in 0..6u32 {
+        if i == 3 {
+            x += s * 5.0;
+        }
+        let d = (code / 10u32.pow(5 - i) % 10) as usize;
+        let done = i < typed;
+        let gr = app.gfx.nib(ctx, p, pos2(x, pos.y), DIGITS[d], s, if done { MINT } else { T1 }, None);
+        out = out.union(gr);
+        if slots {
+            let c = if done {
+                MINT
+            } else if i == typed {
+                T1
+            } else {
+                hex(0x3A2523)
+            };
+            let bar = Rect::from_min_size(pos2(x, gr.max.y + s * 1.2), vec2(dw, (s * 0.5).max(3.0)));
+            p.rect_filled(bar, 0.0, c);
+            out = out.union(bar);
+        }
+        x = gr.max.x + s * 2.0;
+    }
+    out
+}
+
+fn wrapped(ctx: &Context, p: &Painter, pos: egui::Pos2, j: egui::text::LayoutJob, w: f32) -> f32 {
+    let mut j = j;
+    j.wrap.max_width = w;
+    let g = ctx.fonts(|f| f.layout_job(j));
+    let h = g.size().y;
+    p.galley(pos, g, T1);
+    h
+}
+
 pub fn takeover(app: &mut App, ctx: &Context, ui: &mut Ui, area: Rect) {
     let p = ui.painter().clone();
     // Block clicks to everything below.
     let _ = ui.interact(area, ui.id().with("takeover-block"), Sense::click_and_drag());
-    // D6 scrim.
     app.gfx.field(ctx, &p, area, Pattern::Bayer { m: 4, k: 12 }, SCRIM, None, 1.0);
     let w = (area.width() - 80.0).min(1040.0);
     let h = (area.height() - 40.0).min(672.0);
     let r = Rect::from_center_size(area.center(), vec2(w, h));
-    let panel = hex(0x110A08);
-    p.rect_filled(r, 0.0, panel);
+    p.rect_filled(r, 0.0, hex(0x110A08));
     p.rect_stroke(r, 0.0, Stroke::new(2.0, VERM), StrokeKind::Inside);
-    let shared = app.engine.shared.clone();
-    let held = shared.keyboard_held();
-    let reason = shared.current_reason();
+    let sh = app.sh;
+    let held = sh.keyboard_held;
+    let line = hex(0x3A1A13);
 
-    // D12 hazard band.
+    // Hazard band.
     let band = Rect::from_min_size(r.min, vec2(r.width(), 40.0));
     p.rect_filled(band, 0.0, VERM);
     app.gfx.field(ctx, &p, band, Pattern::Hatch, hex(0x2A120C), None, 2.0);
-    let title = if reason == BlockReason::TypingBurst && !held { "MACHINE TYPING DETECTED" } else { "POSSIBLE BADUSB ATTACK" };
+    let title = if sh.reason == crate::engine::BlockReason::TypingBurst && !held { "MACHINE TYPING DETECTED" } else { "POSSIBLE BADUSB ATTACK" };
     let ts = app.gfx.ptext_size(title, 2.0, false);
     let plate = Rect::from_min_size(band.min + vec2(24.0, 9.0), vec2(ts.x + 24.0, 22.0));
     p.rect_filled(plate, 0.0, VERM);
     app.gfx.ptext(ctx, &p, plate.min + vec2(12.0, 4.0), title, 2.0, ON_INK, Pt::default());
-    let right = format!("{} · {}", app.model.hold.as_ref().map(|h| h.started_clock.clone()).unwrap_or_default(), if held { "NEW KEYBOARD" } else { "TYPING RULE" });
+    let right = format!("{} · {}", app.model.hold.as_ref().map(|h| h.started_clock.as_str()).unwrap_or(""), if held { "NEW KEYBOARD" } else { "TYPING RULE" });
     let rw = widgets::text_w(ctx, &right, monof(12.0)) + 20.0;
     let rp = Rect::from_min_size(pos2(band.max.x - 24.0 - rw, band.min.y + 9.0), vec2(rw, 22.0));
     p.rect_filled(rp, 0.0, VERM);
     p.text(rp.center(), Align2::CENTER_CENTER, right, monof(12.0), ON_INK);
 
-    // Left: UNPLUG / IT NOW.
+    // Head: the alarmed mascot, what is happening, which device.
     let lx = r.min.x + 40.0;
-    let mut y = r.min.y + 80.0;
-    let big = if r.width() < 1000.0 { 9.0 } else { 12.0 };
-    let w1 = if held { "UNPLUG" } else { "HANDS" };
-    let w2 = if held { "IT NOW" } else { "OFF" };
-    let a = app.gfx.ptext(ctx, &p, pos2(lx, y), w1, big, VERM, Pt { shadow: Some((VERM_DIM, 8)), ..Default::default() });
-    y = a.max.y + big * 2.0;
-    let b = app.gfx.ptext(ctx, &p, pos2(lx, y), w2, big, VERM, Pt { shadow: Some((VERM_DIM, 8)), ..Default::default() });
-    y = b.max.y + 24.0;
-    let lead = if held {
-        "A device just announced itself as a keyboard. notsobadUSB is holding every keystroke and decoding what it tries to type. Nothing reaches any window."
+    let y0 = r.min.y + 72.0;
+    let rx = r.min.x + r.width() * 0.64;
+    let colw = rx - 40.0 - lx;
+    let (rows, id) = super::art::mascot_for(Tone::Locked);
+    app.gfx.art(ctx, &p, pos2(lx, y0), rows, id, 3.0, VERM, VERM_SHADE, true);
+    let tx = lx + 124.0;
+    let tw = rx - 40.0 - tx;
+    let (head, lead) = if held {
+        ("A new keyboard is trying to type.", "Its keys are blocked. Nothing reaches any window.")
     } else {
-        "A keyboard typed faster or more regularly than a person can. Every keystroke is now held. If that was you (a barcode scanner, a macro pad), wait for the hold to end."
+        ("Something typed faster than a person.", "Keys are blocked until the hold ends. If it was you (a scanner, a macro pad), just wait.")
     };
-    let mut j = job(lead, ui_f(15.0), T1, 0.0, Some(22.0));
-    j.wrap.max_width = r.width() * 0.52;
-    let g = ctx.fonts(|f| f.layout_job(j));
-    let gh = g.size().y;
-    p.galley(pos2(lx, y), g, T1);
-    y += gh + 20.0;
-    // Device row
-    if let Some(d) = app.model.devices.iter().find(|d| d.held_keyboard && d.present).or_else(|| app.model.devices.iter().find(|d| d.burst.is_some())) {
-        let pl = Rect::from_min_size(pos2(lx, y), vec2(40.0, 40.0));
+    let hh = wrapped(ctx, &p, pos2(tx, y0 + 2.0), job(head, ui_strong(26.0), T1, -0.01, Some(32.0)), tw);
+    let lh = wrapped(ctx, &p, pos2(tx, y0 + 10.0 + hh), job(lead, ui_f(15.0), T2, 0.0, Some(22.0)), tw);
+    let mut y = (y0 + 10.0 + hh + lh + 16.0).max(y0 + 112.0);
+    let dev_i = app.model.devices.iter().position(|d| d.held_keyboard && d.present).or_else(|| app.model.devices.iter().position(|d| d.burst.is_some()));
+    if let Some(d) = dev_i.map(|i| &app.model.devices[i]) {
+        let pl = Rect::from_min_size(pos2(tx, y), vec2(36.0, 36.0));
         p.rect_filled(pl, 0.0, hex(0x21110D));
-        app.gfx.icon(ctx, &p, pl.min + vec2(8.0, 8.0), "keyboard", 2.0, VERM, 2);
-        widgets::clip(ctx, &p, pos2(lx + 56.0, y + 2.0), &d.title(), ui_strong(14.0), T1, 360.0);
+        app.gfx.icon(ctx, &p, pl.min + vec2(6.0, 6.0), "keyboard", 2.0, VERM, 2);
+        let name = crate::gate::untrusted_label(Some(&d.title()));
+        widgets::clip(ctx, &p, pos2(tx + 48.0, y), &name, ui_strong(14.0), T1, tw - 48.0 - 90.0);
         let mut sub = d.report.as_ref().map(|r| r.vid_pid()).unwrap_or_default();
         if let Some(a) = d.report.as_ref().and_then(|r| r.attack_match) {
             sub.push_str(&format!(" · matches {}", a.name.split(' ').next().unwrap_or("")));
         }
         if let Some(u) = d.report.as_ref().and_then(|r| r.usb.as_ref()) {
-            sub.push_str(&format!(" · Port {}", u.port));
+            sub.push_str(&format!(" · port {}", u.port));
         }
-        widgets::clip(ctx, &p, pos2(lx + 56.0, y + 22.0), &sub, monof(12.0), T2, 360.0);
+        widgets::clip(ctx, &p, pos2(tx + 48.0, y + 19.0), &sub, monof(12.0), T2, tw - 48.0 - 90.0);
         let mut cx = Cx { ctx, gfx: &mut app.gfx };
-        widgets::badge(&mut cx, &p, pos2(r.min.x + r.width() * 0.56, y + 11.0), Badge::Danger, None);
+        widgets::badge(&mut cx, &p, pos2(rx - 40.0, y + 9.0), Badge::Danger, None);
+        y += 36.0;
     }
+    let _ = colw;
 
-    // Right column: countdown + reasons.
-    let rx = r.min.x + r.width() * 0.62;
+    // Right: when Windows locks.
     let rw2 = r.max.x - 40.0 - rx;
-    let mut ry = r.min.y + 80.0;
+    let mut ry = y0;
     app.gfx.icon(ctx, &p, pos2(rx, ry), "lock", 1.0, T2, 2);
-    widgets::job_at(ctx, &p, pos2(rx + 18.0, ry), caps("keyboard locked", T2), 200.0);
+    widgets::job_at(ctx, &p, pos2(rx + 18.0, ry), caps(if held { "windows locks in" } else { "released in" }, T2), 200.0);
     ry += 24.0;
-    let left_ms = if held {
-        shared.deadline(BlockReason::NewKeyboard).saturating_sub(crate::win::tick_ms())
-    } else {
-        shared.remaining_ms()
-    };
-    let cd = app.gfx.ptext(ctx, &p, pos2(rx, ry), &fmt_mmss(left_ms), 8.0, VERM, Pt { shadow: Some((VERM_DIM, 8)), ..Default::default() });
-    p.text(pos2(cd.max.x + 12.0, cd.max.y - 10.0), Align2::LEFT_BOTTOM, if held { "until Windows locks" } else { "until released" }, ui_f(12.0), T2);
-    ry = cd.max.y + 16.0;
-    let total = shared.cfg.lock_ms.load(Relaxed) as f32;
-    let frac = (left_ms as f32 / total.max(1.0)).clamp(0.0, 1.0);
+    let left_ms = if held { sh.held_ms } else { sh.remaining_ms };
+    let cd = p.text(pos2(rx - 2.0, ry - 6.0), Align2::LEFT_TOP, fmt_mmss(left_ms), lbf(56.0), VERM);
+    ry = cd.max.y + 6.0;
+    let frac = (left_ms as f32 / (if held { sh.lock_ms } else { sh.settle_ms.max(sh.remaining_ms) }) as f32).clamp(0.0, 1.0);
     let bar = Rect::from_min_size(pos2(rx, ry), vec2(rw2, 8.0));
     p.rect_filled(bar, 0.0, hex(0x2A1510));
-    let k = (64.0 * frac).round() as u8;
-    app.gfx.field(ctx, &p, bar, Pattern::Bayer { m: 8, k }, VERM, None, 1.0);
+    app.gfx.field(ctx, &p, bar, Pattern::Bayer { m: 8, k: (64.0 * frac).round() as u8 }, VERM, None, 1.0);
     ry += 18.0;
-    let note = if held {
-        "Released when the device is unplugged, or when you type its code. If it is still plugged in at 0:00, Windows locks."
-    } else {
-        "The hold ends by itself; Windows was locked as a precaution."
-    };
-    let mut j = job(note, ui_f(12.0), T2, 0.0, Some(16.0));
-    j.wrap.max_width = rw2;
-    let g = ctx.fonts(|f| f.layout_job(j));
-    let gh = g.size().y;
-    p.galley(pos2(rx, ry), g, T2);
-    ry += gh + 18.0;
-    // Unlock code (D19): the only way to release an attached unknown keyboard besides
-    // unplugging it. Typed digits fill solid; untyped ones are dithered.
-    let code = shared.unlock_code.load(Relaxed);
-    if held && code != 0 {
-        let typed = shared.code_typed.load(Relaxed) as usize;
-        let misses = shared.code_misses.load(Relaxed);
-        widgets::job_at(ctx, &p, pos2(rx, ry), caps("is this your keyboard?", T1), rw2);
-        ry += 22.0;
-        let s = format!("{:03} {:03}", code / 1000, code % 1000);
-        let mut x = rx;
-        let mut di = 0;
-        let mut bottom = ry;
-        for ch in s.chars() {
-            let filled = ch == ' ' || di < typed;
-            let o = if filled { Pt::default() } else { Pt { fill: Some((4, 10)), ..Default::default() } };
-            let gr = app.gfx.ptext(ctx, &p, pos2(x, ry), &ch.to_string(), 5.0, if filled && ch != ' ' { MINT } else { T1 }, o);
-            x = gr.max.x + 5.0;
-            bottom = gr.max.y;
-            if ch != ' ' {
-                di += 1;
-            }
-        }
-        ry = bottom + 10.0;
-        let tail = if misses > 0 {
-            format!("Type it on that keyboard to trust it. {} of 3 tries left; Esc clears.", 3 - misses.min(3))
+    let note = if held { "Unless you type the code or unplug it." } else { "Windows was locked to be safe." };
+    wrapped(ctx, &p, pos2(rx, ry), job(note, ui_f(12.0), T2, 0.0, Some(16.0)), rw2);
+
+    // The way out for your own keyboard: the code, as big as the panel allows.
+    y = y.max(ry + 24.0) + 28.0;
+    if held && sh.code != 0 {
+        let block = Rect::from_min_max(pos2(lx, y), pos2(r.max.x - 40.0, y + 150.0));
+        p.rect_filled(block, 0.0, hex(0x1A0F0C));
+        p.rect_filled(Rect::from_min_size(block.min, vec2(3.0, block.height())), 0.0, MINT);
+        let s = 10.0;
+        let bx = block.min.x + 28.0;
+        let cy = block.min.y + 24.0;
+        let t = p.text(pos2(bx, cy + 35.0), Align2::LEFT_CENTER, "Type", ui_strong(24.0), T1);
+        let dr = code_digits(app, ctx, &p, pos2(t.max.x + 22.0, cy), sh.code, sh.code_typed, s, true);
+        p.text(pos2(dr.max.x + 24.0, cy + 35.0), Align2::LEFT_CENTER, "on your keyboard", ui_strong(24.0), T1);
+        let who = format!("to let {} type.", super::rail::held_name(app));
+        let mut j = job(&who, ui_f(17.0), T1, 0.0, Some(24.0));
+        let tail = if sh.code_misses > 0 {
+            format!("   Not yours? Unplug it. {} of 3 tries left, Esc clears.", 3 - sh.code_misses.min(3))
         } else {
-            "Type it on that keyboard to trust it. Esc clears.".to_string()
+            "   Not yours? Unplug it.".to_string()
         };
-        let mut j = job(&tail, ui_f(12.0), T2, 0.0, Some(16.0));
-        j.wrap.max_width = rw2;
-        let g = ctx.fonts(|f| f.layout_job(j));
-        let gh = g.size().y;
-        p.galley(pos2(rx, ry), g, T2);
-        ry += gh + 16.0;
+        j.append(&tail, 0.0, egui::TextFormat { font_id: ui_f(15.0), color: T2, ..Default::default() });
+        widgets::job_at(ctx, &p, pos2(bx, dr.max.y + 14.0), j, block.width() - 56.0);
+        y = block.max.y + 24.0;
     }
-    if let Some(rep) = app.model.devices.iter().find(|d| d.held_keyboard && d.present).and_then(|d| d.report.clone()) {
-        for reason in rep.risk.reasons.iter().take(3) {
+
+    // Why it is flagged (top reasons from its verdict).
+    if let Some(rep) = dev_i.and_then(|i| app.model.devices[i].report.clone()) {
+        for reason in rep.risk.reasons.iter().filter(|x| x.weight > 0).take(3) {
+            if y > r.max.y - 216.0 {
+                break;
+            }
             let (icon, c) = if reason.weight >= 20 { ("danger", VERM) } else { ("warn", AMBER) };
-            app.gfx.icon(ctx, &p, pos2(rx, ry + 4.0), icon, 1.0, c, 2);
-            widgets::clip(ctx, &p, pos2(rx + 20.0, ry + 1.0), &reason.text, ui_f(13.0), T1, rw2 - 20.0);
-            ry += 26.0;
+            app.gfx.icon(ctx, &p, pos2(lx, y + 4.0), icon, 1.0, c, 2);
+            widgets::clip(ctx, &p, pos2(lx + 20.0, y + 1.0), &reason.text, ui_f(13.0), T2, r.width() - 100.0);
+            y += 24.0;
         }
     }
 
-    // Capture strip.
-    let cap_y = r.max.y - 196.0;
+    // What it tried to type.
+    let cap_y = r.max.y - 184.0;
     let keys = app.model.hold.as_ref().map(|h| h.keydowns()).unwrap_or(0);
     app.gfx.icon(ctx, &p, pos2(lx, cap_y), "keycap", 1.0, T2, 2);
-    let mut jj = caps("captured, not delivered", T2);
-    jj.append(&format!(" · {keys} keys"), 0.0, egui::TextFormat { font_id: lbf(11.0), color: T1, ..Default::default() });
-    widgets::job_at(ctx, &p, pos2(lx + 18.0, cap_y), jj, 400.0);
-    if let Some(h) = &app.model.hold {
-        if let Some(m) = h.median_gap_ms() {
-            p.text(pos2(r.max.x - 40.0, cap_y + 6.0), Align2::RIGHT_CENTER, format!("decoding live · median {m} ms"), monof(11.0), T2);
-        }
+    let mut jj = caps("it tried to type this · nothing was delivered", T2);
+    jj.append(&format!("   {keys} keys"), 0.0, egui::TextFormat { font_id: lbf(11.0), color: T1, ..Default::default() });
+    widgets::job_at(ctx, &p, pos2(lx + 18.0, cap_y), jj, 600.0);
+    if let Some(m) = app.model.hold.as_ref().and_then(|h| h.median_gap_ms()) {
+        p.text(pos2(r.max.x - 40.0, cap_y + 6.0), Align2::RIGHT_CENTER, format!("median {m} ms between keys"), monof(11.0), T2);
     }
-    let strip = Rect::from_min_max(pos2(lx, cap_y + 20.0), pos2(r.max.x - 40.0, cap_y + 76.0));
+    let strip = Rect::from_min_max(pos2(lx, cap_y + 20.0), pos2(r.max.x - 40.0, cap_y + 72.0));
     p.rect_filled(strip, 0.0, hex(0x080504));
-    p.rect_stroke(strip, 0.0, Stroke::new(1.0, hex(0x3A1A13)), StrokeKind::Inside);
+    p.rect_stroke(strip, 0.0, Stroke::new(1.0, line), StrokeKind::Inside);
     if let Some(h) = &app.model.hold {
         let toks = h.tokens();
         let sp = p.with_clip_rect(strip.shrink(1.0));
         if toks.is_empty() {
-            sp.text(strip.left_center() + vec2(14.0, 0.0), Align2::LEFT_CENTER, "nothing typed yet", ui_f(13.0), T3);
+            sp.text(strip.left_center() + vec2(14.0, 0.0), Align2::LEFT_CENTER, "Nothing yet.", ui_f(13.0), T3);
         } else {
             tokens_strip(ctx, &sp, strip.shrink2(vec2(10.0, 0.0)), &toks, 20.0, T1);
         }
@@ -381,14 +384,12 @@ pub fn takeover(app: &mut App, ctx: &Context, ui: &mut Ui, area: Rect) {
         cadence(&p, ticks, h, VERM);
     }
 
-    // Footer: escape hatches + unlock code + mute.
+    // Footer: the escape hatch and the alarm.
     let fy = r.max.y - 72.0;
-    p.hline(r.min.x + 2.0..=r.max.x - 2.0, fy + 0.5, Stroke::new(1.0, hex(0x3A1A13)));
+    p.hline(r.min.x + 2.0..=r.max.x - 2.0, fy + 0.5, Stroke::new(1.0, line));
     let mut j = egui::text::LayoutJob::default();
-    j.append("Ctrl + Alt + Del always works. ", 0.0, egui::TextFormat { font_id: ui_strong(13.0), color: T1, ..Default::default() });
-    j.append("The mouse is not blocked.", 0.0, egui::TextFormat { font_id: ui_f(13.0), color: T2, ..Default::default() });
+    j.append("Ctrl + Alt + Del always works.", 0.0, egui::TextFormat { font_id: ui_strong(13.0), color: T1, ..Default::default() });
     widgets::job_at(ctx, &p, pos2(lx, fy + 26.0), j, 380.0);
-
     let mut cx = Cx { ctx, gfx: &mut app.gfx };
     let mute_label = if app.model.muted { "Alarm muted" } else { "Mute alarm" };
     let mw = widgets::button_w(ctx, mute_label, true, false);
