@@ -532,10 +532,15 @@ impl Shared {
         self.switched_off.lock().map(|s| s.contains(root_upper)).unwrap_or(false)
     }
 
-    /// Switched-off roots that are no longer plugged in (removed from the set).
+    /// Switched-off roots that are no longer plugged in (removed from the set). Allowed roots
+    /// that left are dropped here too (an allow never outlives the device).
     pub fn switched_off_gone(&self) -> Vec<String> {
+        let present = |r: &String| crate::device::cfg::locate(r, false).is_some();
+        if let Ok(mut a) = self.allowed_roots.write() {
+            a.retain(present);
+        }
         let Ok(mut s) = self.switched_off.lock() else { return Vec::new() };
-        let gone: Vec<String> = s.iter().filter(|r| crate::device::cfg::locate(r, false).is_none()).cloned().collect();
+        let gone: Vec<String> = s.iter().filter(|r| !present(r)).cloned().collect();
         for g in &gone {
             s.remove(g);
         }
@@ -764,6 +769,7 @@ impl Engine {
         if !self.shared.is_switched_off(&up) {
             return false;
         }
+        // Marked before switching on (its functions arrive right after), rolled back if that fails.
         if let Ok(mut a) = self.shared.allowed_roots.write() {
             a.insert(up.clone());
         }
@@ -773,6 +779,8 @@ impl Engine {
                 s.remove(&up);
             }
             self.send(Event::SwitchedOffEnded { root: up, allowed: true });
+        } else if let Ok(mut a) = self.shared.allowed_roots.write() {
+            a.remove(&up);
         }
         ok
     }

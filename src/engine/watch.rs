@@ -125,6 +125,14 @@ fn try_switch_off(shared: &super::Shared, root_upper: &str) -> bool {
     true
 }
 
+/// True when Windows reports the device as disabled (problem 22) right now.
+pub fn is_disabled(root_upper: &str) -> bool {
+    use windows_sys::Win32::Devices::DeviceAndDriverInstallation::CM_Get_DevNode_Status;
+    let Some(dn) = cfg::locate(root_upper, false) else { return false };
+    let (mut st, mut pr) = (0u32, 0u32);
+    unsafe { CM_Get_DevNode_Status(&mut st, &mut pr, dn, 0) == 0 && st & 0x400 != 0 && pr == 22 }
+}
+
 /// Switches a device back on (after you allowed it).
 pub fn switch_on(root_upper: &str) -> bool {
     use windows_sys::Win32::Devices::DeviceAndDriverInstallation::CM_Enable_DevNode;
@@ -215,6 +223,13 @@ fn on_interface(arrival: bool, class_guid: GUID, path: String) {
         }
     };
 
+    // The device's own USB interface arriving means it is running: whatever we switched off
+    // before is gone (a disabled device produces no arrival).
+    if arrival && root_up.as_deref() == Some(upper.as_str()) {
+        if let Ok(mut s) = shared.switched_off.lock() {
+            s.remove(&upper);
+        }
+    }
     if arrival {
         // Fresh hook at the moment it matters most (make-before-break, no gap).
         super::hook::request_reinstall(false);
@@ -234,7 +249,9 @@ fn on_interface(arrival: bool, class_guid: GUID, path: String) {
             // Running as admin: switch the whole untrusted device off (Device Manager style).
             // It then cannot type, click or press media keys, and nothing else needs holding:
             // your own keyboard and mouse keep working.
-            let switched = is_new && root_up.as_deref().is_some_and(|r| shared.is_switched_off(r) || try_switch_off(shared, r));
+            // "Already switched off" only if Windows confirms it is disabled right now: a quick
+            // unplug and re-plug brings it back running under the same ID.
+            let switched = is_new && root_up.as_deref().is_some_and(|r| (shared.is_switched_off(r) && is_disabled(r)) || try_switch_off(shared, r));
             if switched {
                 if let Some(r) = root_up.as_deref() {
                     let _ = ctx.tx.send(Event::SwitchedOff { root: r.to_string(), class });

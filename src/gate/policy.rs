@@ -356,6 +356,7 @@ pub fn restore_verified(log: Log) -> Result<(), String> {
 /// Finishes an interrupted transition. Called at the start of every privileged operation.
 pub fn recover(log: Log) -> Result<(), String> {
     restore_write_protect(log);
+    super::capture::recover(log);
     match phase() {
         Phase::Enabling | Phase::Disabling => {
             log("finishing an interrupted gate change: restoring the previous policy");

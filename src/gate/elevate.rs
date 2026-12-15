@@ -271,8 +271,8 @@ pub fn cli(args: &[String]) -> u32 {
         // command from THAT copy (inherits this elevation: one prompt), and if the gate ends
         // up off (failed, declined, reverted) remove the helper again.
         "install-then" => {
-            if !matches!(args.get(1).map(String::as_str), Some("enable" | "approve")) {
-                return fail("install-then only runs enable or approve");
+            if !matches!(args.get(1).map(String::as_str), Some("enable" | "approve" | "capture-test")) {
+                return fail("install-then only runs enable, approve or capture-test");
             }
             // Start the service now only if the gate is already on (approve); after an
             // enable it is started once the gate is on (below).
@@ -378,6 +378,25 @@ pub fn cli(args: &[String]) -> u32 {
                     }
                 }
                 Err(e) => fail(&e),
+            }
+        }
+        // Safety experiment for the capture-only driver (docs/review/capture-driver.md §8).
+        // The device stays switched off throughout; everything is undone at the end.
+        "capture-test" => {
+            let Some(id) = args.get(1).filter(|i| super::safe_instance_id(i)) else {
+                return fail("usage: --gate capture-test <USB instance id of a device the gate is holding>");
+            };
+            let _g = match take_lock() {
+                Ok(l) => l,
+                Err(code) => return code,
+            };
+            match super::capture::test(id, &mut log) {
+                Ok(r) => {
+                    console(&format!("CAPTURE TEST PASSED\n{r}"));
+                    show("notsobadUSB capture test", &format!("PASSED\n\n{r}"), false);
+                    EXIT_OK
+                }
+                Err(e) => fail(&format!("CAPTURE TEST FAILED\n{e}")),
             }
         }
         "approve" => {
