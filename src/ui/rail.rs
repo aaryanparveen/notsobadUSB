@@ -111,7 +111,7 @@ fn layers(app: &mut App, ctx: &Context, ui: &mut Ui, r: Rect) -> f32 {
     let hardening_on = Toggle::ALL.iter().all(|t| t.is_on());
     let armed = app.engine.is_armed();
     let _ = armed;
-    app.gfx.ptext(ctx, &p, r.min + vec2(20.0, 9.0), "MORE LAYERS", 2.0, T2, Pt::default());
+    app.gfx.ptext(ctx, &p, r.min + vec2(20.0, 9.0), "LAYERS", 2.0, T2, Pt::default());
     // The service only matters while the gate is on; say so only when something is wrong.
     if app.model.gate.enabled && app.model.gate.service != crate::gate::service::SvcState::Running {
         let svc = "SERVICE MISSING";
@@ -127,6 +127,7 @@ fn layers(app: &mut App, ctx: &Context, ui: &mut Ui, r: Rect) -> f32 {
         enabled: bool,
     }
     let rows = [
+        L { name: "KEYBOARD SHIELD", sub: if armed { "on · switches off unknown keyboards".into() } else { "off".into() }, admin: false, on: armed, enabled: true },
         L {
             name: "QUARANTINE GATE",
             sub: if app.model.gate_busy {
@@ -160,12 +161,19 @@ fn layers(app: &mut App, ctx: &Context, ui: &mut Ui, r: Rect) -> f32 {
         widgets::clip(ctx, &p, lr.min + vec2(42.0, 21.0), &l.sub, monof(11.0), T3, 220.0);
         let tg = Rect::from_min_size(pos2(lr.max.x - 56.0, lr.min.y + 11.0), vec2(36.0, 18.0));
         let resp = widgets::toggle(ui, &p, tg, l.on, l.enabled, MINT, ("layer", i));
-        if i == 0 && app.model.gate_busy {
+        if i == 1 && app.model.gate_busy {
             resp.clone().on_hover_text("The admin helper is running: answer its dialogs.");
         }
         if resp.clicked() && l.enabled {
             match i {
-                0 => {
+                0 if !app.engine.release_locked() => {
+                    if armed {
+                        app.engine.disarm();
+                    } else {
+                        app.engine.arm();
+                    }
+                }
+                1 => {
                     // A left-over helper (gate off) is removed by "disable".
                     let action = if app.model.gate.enabled || app.model.gate.installed { "disable" } else { "enable" };
                     let mut args = format!("--gate {action}");
@@ -188,7 +196,7 @@ fn layers(app: &mut App, ctx: &Context, ui: &mut Ui, r: Rect) -> f32 {
                     }
                     app.gate_run(action, args);
                 }
-                1 => {
+                2 => {
                     for t in Toggle::ALL {
                         t.set(!hardening_on);
                     }
