@@ -154,6 +154,55 @@ pub struct ReportMap {
     pub reports: Vec<Report>,
     /// Why decoding may miss input this descriptor declares (empty: nothing known).
     pub lossy: Vec<String>,
+    /// The keyboard's LED output report, if a Keyboard/Keypad collection declares one with a
+    /// Num, Caps or Scroll Lock LED (the first such report ID).
+    pub leds: Option<LedReport>,
+}
+
+/// Longest LED output report built (payload bytes, report ID excluded).
+pub const MAX_LED_REPORT: usize = 64;
+
+/// A keyboard's LED output report as its descriptor declares it: where the Num, Caps and
+/// Scroll Lock LEDs (page 0x08, usages 1-3) sit, and how long the whole report is.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct LedReport {
+    /// Report ID (0 when the descriptor uses none).
+    pub id: u8,
+    pub uses_ids: bool,
+    /// Output bytes declared for this report ID (report ID excluded), padding included.
+    pub len: usize,
+    /// Bit offsets (in the payload) of the Num, Caps and Scroll Lock LEDs.
+    pub num: Option<u32>,
+    pub caps: Option<u32>,
+    pub scroll: Option<u32>,
+}
+
+impl LedReport {
+    /// The LEDs it has, as boot LED bits: Num 0x01, Caps 0x02, Scroll 0x04.
+    pub fn available(&self) -> u8 {
+        let fits =
+            |b: Option<u32>| b.is_some_and(|b| (b as usize) < self.len.min(MAX_LED_REPORT) * 8);
+        (fits(self.num) as u8) | (fits(self.caps) as u8) << 1 | (fits(self.scroll) as u8) << 2
+    }
+
+    /// The output report that sets the LEDs to `bits` (boot LED bits) and every other output
+    /// field to zero: the report ID first when the descriptor uses them, as a host sends it.
+    /// At most [`MAX_LED_REPORT`] payload bytes.
+    pub fn report(&self, bits: u8) -> Vec<u8> {
+        let len = self.len.min(MAX_LED_REPORT);
+        let mut payload = vec![0u8; len];
+        for (mask, at) in [(0x01, self.num), (0x02, self.caps), (0x04, self.scroll)] {
+            if let Some(at) = at.map(|a| a as usize).filter(|&a| a < len * 8) {
+                if bits & mask != 0 {
+                    payload[at / 8] |= 1 << (at % 8);
+                }
+            }
+        }
+        if self.uses_ids {
+            payload.insert(0, self.id);
+        }
+        payload
+    }
 }
 
 /// One report taken from a transfer.
@@ -394,6 +443,9 @@ pub fn parse(desc: &[u8]) -> (Layout, ReportMap) {
     // the minimum/maximum, as that decoder reads them.
     let mut usages: Vec<LocalUsage> = Vec::new();
     let (mut umin, mut umax): (Option<LocalUsage>, Option<LocalUsage>) = (None, None);
+    // Output bits declared per report ID, and LED fields found in keyboard collections.
+    let mut out_bits: Vec<(u8, u32)> = Vec::new();
+    let mut leds: Vec<LedReport> = Vec::new();
     let mut i = 0usize;
     while i < desc.len() {
         let b = desc[i];
@@ -616,6 +668,57 @@ pub fn parse(desc: &[u8]) -> (Layout, ReportMap) {
                 l.consumer_id = l.consumer.and_then(|r| r.id);
                 l.system_id = l.system.and_then(|r| r.id);
             }
+            0x90 => {
+                // Output: how long each output report is, and where a keyboard's LEDs sit.
+                let rid = g.rid;
+                let oi = match out_bits.iter().position(|o| o.0 == rid) {
+                    Some(oi) => oi,
+                    None => {
+                        out_bits.push((rid, 0));
+                        out_bits.len() - 1
+                    }
+                };
+                let off = out_bits[oi].1;
+                out_bits[oi].1 = off.saturating_add(g.rsize.saturating_mul(g.rcount));
+                // A variable data field of a Keyboard/Keypad collection: element k is the
+                // k-th usage of its list. Only the first 256 elements are looked at.
+                if tlc == Tlc::Keyboard && data & 0x03 == 0x02 && (1..=32).contains(&g.rsize) {
+                    let count = g.rcount.min(256) as u64;
+                    let mut found: [Option<u32>; 3] = [None; 3];
+                    let mut k = 0u64;
+                    'runs: for &(p, a, z) in &runs {
+                        let page = p.unwrap_or(g.page);
+                        for u in a.min(z)..=a.max(z) {
+                            if k >= count {
+                                break 'runs;
+                            }
+                            if page == 0x08 && (1..=3).contains(&u) {
+                                let bit = off as u64 + k * g.rsize as u64;
+                                if let Ok(bit) = u32::try_from(bit) {
+                                    found[(u - 1) as usize].get_or_insert(bit);
+                                }
+                            }
+                            k += 1;
+                        }
+                    }
+                    if found.iter().any(Option::is_some) {
+                        let li = match leds.iter().position(|r| r.id == rid) {
+                            Some(li) => li,
+                            None => {
+                                leds.push(LedReport {
+                                    id: rid,
+                                    ..Default::default()
+                                });
+                                leds.len() - 1
+                            }
+                        };
+                        let r = &mut leds[li];
+                        r.num = r.num.or(found[0]);
+                        r.caps = r.caps.or(found[1]);
+                        r.scroll = r.scroll.or(found[2]);
+                    }
+                }
+            }
             0xA0 => {
                 // Collection: a top-level one decides the kind of everything inside it. Its
                 // usage may be extended (`0B 06 00 01 00` is Keyboard whatever the page).
@@ -656,6 +759,15 @@ pub fn parse(desc: &[u8]) -> (Layout, ReportMap) {
         }
         i += 1 + size;
     }
+    // The first keyboard LED report, now that every output field of its ID is counted.
+    map.leds = leds.into_iter().next().map(|mut r| {
+        r.uses_ids = map.uses_ids;
+        r.len = out_bits
+            .iter()
+            .find(|o| o.0 == r.id)
+            .map_or(0, |o| (o.1 as usize).div_ceil(8));
+        r
+    });
     (l, map)
 }
 
@@ -1518,6 +1630,65 @@ mod tests {
         0x03, 0x91, 0x03, 0x95, 0x06, 0x75, 0x08, 0x15, 0x00, 0x26, 0xFF, 0x00, 0x05, 0x07, 0x19,
         0x00, 0x2A, 0xFF, 0x00, 0x81, 0x00, 0xC0,
     ];
+
+    #[test]
+    fn finds_the_keyboard_led_report() {
+        // Boot keyboard, no report IDs: Num, Caps, Scroll in bits 0-2 of one output byte.
+        let l = report_map(BOOT_KEYBOARD).leds.unwrap();
+        assert_eq!((l.id, l.uses_ids, l.len), (0, false, 1));
+        assert_eq!((l.num, l.caps, l.scroll), (Some(0), Some(1), Some(2)));
+        assert_eq!(l.available(), 0x07);
+        assert_eq!(l.report(0x02), vec![0x02]);
+        assert_eq!(l.report(0), vec![0x00]);
+        // Report ID 1: the ID goes first.
+        let l = report_map(KEYBOARD_1).leds.unwrap();
+        assert_eq!(l.report(0x04), vec![0x01, 0x04]);
+        // A composite: the keyboard's (a vendor collection's output is no LED report).
+        assert_eq!(report_map(&logitech_like()).leds.map(|l| l.id), Some(1));
+        // No output report, or a mouse: none.
+        assert_eq!(report_map(DESC).leds, None);
+        assert_eq!(report_map(BOOT_MOUSE).leds, None);
+    }
+
+    #[test]
+    fn led_report_follows_the_declared_order_and_padding() {
+        // Report ID 3: 8 constant output bits first, then Scroll, Num, Caps as explicit usages,
+        // then 5 bits of padding: 2 bytes.
+        let desc = [
+            0x05, 0x01, 0x09, 0x06, 0xA1, 0x01, 0x85, 0x03, 0x05, 0x07, 0x19, 0xE0, 0x29, 0xE7,
+            0x15, 0x00, 0x25, 0x01, 0x75, 0x01, 0x95, 0x08, 0x81, 0x02, 0x75, 0x08, 0x95, 0x01,
+            0x91, 0x03, 0x05, 0x08, 0x09, 0x03, 0x09, 0x01, 0x09, 0x02, 0x75, 0x01, 0x95, 0x03,
+            0x91, 0x02, 0x75, 0x05, 0x95, 0x01, 0x91, 0x03, 0xC0,
+        ];
+        let l = report_map(&desc).leds.unwrap();
+        assert_eq!((l.id, l.uses_ids, l.len), (3, true, 2));
+        assert_eq!((l.scroll, l.num, l.caps), (Some(8), Some(9), Some(10)));
+        assert_eq!(l.report(0x02), vec![0x03, 0x00, 0x04]);
+        assert_eq!(l.report(0x05), vec![0x03, 0x00, 0x03]);
+        // LEDs outside a keyboard collection are not a keyboard's.
+        let mut vendor = desc;
+        vendor[3] = 0x05; // Game Pad
+        assert_eq!(report_map(&vendor).leds, None);
+    }
+
+    #[test]
+    fn hostile_led_reports_stay_bounded() {
+        // 65535 32-bit constant output elements, then the LEDs: far past any keyboard's report.
+        let desc = [
+            0x05, 0x01, 0x09, 0x06, 0xA1, 0x01, 0x75, 0x20, 0x96, 0xFF, 0xFF, 0x91, 0x03, 0x05,
+            0x08, 0x19, 0x01, 0x29, 0x03, 0x75, 0x01, 0x96, 0xFF, 0xFF, 0x91, 0x02, 0xC0,
+        ];
+        let l = report_map(&desc).leds.unwrap();
+        assert!(l.len > MAX_LED_REPORT);
+        assert_eq!(l.available(), 0);
+        assert_eq!(l.report(0x07).len(), MAX_LED_REPORT);
+        assert!(l.report(0x07).iter().all(|&b| b == 0));
+        // An LED field with a huge usage range and count is walked only so far.
+        let _ = report_map(&[
+            0x05, 0x01, 0x09, 0x06, 0xA1, 0x01, 0x05, 0x08, 0x19, 0x00, 0x2A, 0xFF, 0xFF, 0x75,
+            0x01, 0x97, 0xFF, 0xFF, 0xFF, 0xFF, 0x91, 0x02, 0xC0,
+        ]);
+    }
 
     /// A Logitech-receiver-like composite: keyboard (1), mouse with an AC Pan wheel (2),
     /// consumer control as two 16-bit array slots (3), system control as a 2-bit array over an

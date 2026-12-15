@@ -506,8 +506,8 @@ pub fn test(instance: &str, log: Log) -> Result<String, String> {
 // ------------------------------------------------------------------ live capture session
 
 /// Streams one line per event to the app (stdout of the helper): `STATUS\t…`, `KEY\t…`,
-/// `MOUSE\t…`, `RAW\t…`, then `DONE\t…` or `ERROR\t…`. Typed content goes nowhere else (not
-/// the gate log).
+/// `MOUSE\t…`, `RAW\t…`, `KEYSTATS\t…` and `PROBE\t…` (keyprobe.rs), then `DONE\t…` or
+/// `ERROR\t…`. Typed content goes nowhere else (not the gate log).
 pub struct Out(pub std::io::Stdout);
 
 /// Microseconds on the system-wide performance counter (comparable across processes, so
@@ -655,6 +655,9 @@ struct InPipe {
     max: u16,
     kind: &'static str,
     map: Option<super::hidcap::ReportMap>,
+    /// A keyboard with LEDs: its interface's interrupt OUT pipe, if it has one (where a host
+    /// sends LED reports; see [`LedTarget`]).
+    intr_out: Option<u8>,
 }
 
 impl InPipe {
@@ -873,7 +876,11 @@ fn hid_map(
                 incomplete(
                     "its report descriptor could not be read; reports are decoded as a boot keyboard's, which may be wrong",
                 );
-                hidcap::report_map(hidcap::BOOT_KEYBOARD)
+                // Its LED report would be a guess too: the LED challenge never sends one.
+                hidcap::ReportMap {
+                    leds: None,
+                    ..hidcap::report_map(hidcap::BOOT_KEYBOARD)
+                }
             }
             (1, 2) => {
                 incomplete(
@@ -1153,8 +1160,34 @@ fn open_winusb(instance: &str, out: &Out) -> Result<Opened, String> {
         }
         // HID: the report descriptor, mapped field by field (where every key is).
         let map = (d.bInterfaceClass == 0x03).then(|| hid_map(out, h, &d, &config_raw));
+        // A keyboard with LEDs: its interrupt OUT pipe, if it has one, is where a host sends
+        // LED reports (the LED challenge's, the only writes ever made to a HID interface).
+        // Never forever: 1 s per write.
+        let mut intr_out = None;
+        if map.as_ref().is_some_and(|m| m.leds.is_some()) {
+            for p in 0..d.bNumEndpoints.min(16) {
+                let mut pi: WINUSB_PIPE_INFORMATION = unsafe { std::mem::zeroed() };
+                if unsafe { WinUsb_QueryPipe(h, 0, p, &mut pi) } != 0
+                    && pi.PipeId & 0x80 == 0
+                    && pi.PipeType == UsbdPipeTypeInterrupt
+                {
+                    let timeout = 1000u32;
+                    unsafe {
+                        WinUsb_SetPipePolicy(
+                            h,
+                            pi.PipeId,
+                            PIPE_TRANSFER_TIMEOUT,
+                            4,
+                            &timeout as *const u32 as *const _,
+                        )
+                    };
+                    intr_out = Some(pi.PipeId);
+                    break;
+                }
+            }
+        }
         // Every IN pipe, interrupt or bulk: whatever the device sends is logged. Nothing is
-        // ever written to these interfaces' OUT pipes.
+        // written to these interfaces' OUT pipes but those LED reports.
         for p in 0..d.bNumEndpoints.min(16) {
             let mut pi: WINUSB_PIPE_INFORMATION = unsafe { std::mem::zeroed() };
             if unsafe { WinUsb_QueryPipe(h, 0, p, &mut pi) } == 0 || pi.PipeId & 0x80 == 0 {
@@ -1191,6 +1224,7 @@ fn open_winusb(instance: &str, out: &Out) -> Result<Opened, String> {
                 max: pi.MaximumPacketSize,
                 kind,
                 map: map.clone(),
+                intr_out,
             });
         }
     }
@@ -1231,10 +1265,21 @@ struct HidSink {
     clicks: u32,
     at: Option<(Option<i32>, Option<i32>)>,
     last_mouse: u64,
+    /// Keystroke timing (KEYSTATS), lock-key probing and the LED challenge (PROBE lines):
+    /// keyprobe.rs, fed with each report's completion time.
+    timing: super::keyprobe::KeyTiming,
+    locks: super::keyprobe::LockProbe,
+    led: super::keyprobe::LedChallenge,
+}
+
+/// A `PROBE  <what>  <verdict>  <text>` line.
+fn probe_line(out: &Out, what: &str, verdict: &str, text: String) {
+    out.fields("PROBE", &[what.to_string(), verdict.to_string(), text]);
 }
 
 impl HidSink {
-    fn new() -> Self {
+    /// `started`: when the HID readers started (qpc µs).
+    fn new(started: u64, led: super::keyprobe::LedChallenge) -> Self {
         Self {
             decoder: Default::default(),
             keys: KeyOut::new(),
@@ -1246,6 +1291,28 @@ impl HidSink {
             clicks: 0,
             at: None,
             last_mouse: 0,
+            timing: super::keyprobe::KeyTiming::new(started),
+            locks: super::keyprobe::LockProbe::new(started),
+            led,
+        }
+    }
+
+    /// One decoded report, completed at `t`, for the timing and the probes. `typed`: it
+    /// produced KEY tokens (keys, a modifier tapped alone, or a media/power control).
+    fn probe(&mut self, t: u64, source: u32, d: &super::hidcap::Decoded, typed: bool) {
+        let mut active = typed;
+        // A rollover report cannot say which keys are down: timing leaves it out.
+        if let Some(k) = d.keys.as_ref().filter(|k| !k.rollover) {
+            let seen = self.timing.report(t, source, k.mods, &k.held);
+            for &u in &seen.pressed {
+                if let Some(l) = super::keyprobe::Lock::of(u) {
+                    self.locks.press(t, l);
+                }
+            }
+            active |= !seen.pressed.is_empty() || seen.mods_down != 0;
+        }
+        if active {
+            self.led.key(t);
         }
     }
 
@@ -1256,12 +1323,12 @@ impl HidSink {
         }
     }
 
-    /// One complete transfer of HID pipe `idx`.
-    fn transfer(&mut self, out: &Out, idx: usize, p: &InPipe, data: &[u8]) {
+    /// One complete transfer of HID pipe `idx`, completed at `t` (qpc µs).
+    fn transfer(&mut self, out: &Out, idx: usize, p: &InPipe, data: &[u8], t: u64) {
         // Device bytes: the decoder never panics on them, and if it did, the capture (and its
         // teardown) would go on with this transfer marked as not decoded.
         let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            self.decode(out, idx, p, data)
+            self.decode(out, idx, p, data, t)
         }));
         if r.is_err() {
             self.once(
@@ -1276,7 +1343,7 @@ impl HidSink {
         }
     }
 
-    fn decode(&mut self, out: &Out, idx: usize, p: &InPipe, data: &[u8]) {
+    fn decode(&mut self, out: &Out, idx: usize, p: &InPipe, data: &[u8], t: u64) {
         use super::hidcap::{MAX_HELD, MAX_PIECES};
         let Some(map) = &p.map else { return };
         let iface = p.iface;
@@ -1307,9 +1374,9 @@ impl HidSink {
                 );
                 continue;
             };
-            let ev = self
-                .decoder
-                .feed(((idx as u32) << 8) | pc.id.unwrap_or(0) as u32, &d);
+            let source = ((idx as u32) << 8) | pc.id.unwrap_or(0) as u32;
+            let ev = self.decoder.feed(source, &d);
+            self.probe(t, source, &d, !ev.tokens.is_empty());
             if ev.overflow {
                 self.once(
                     out,
@@ -1330,9 +1397,9 @@ impl HidSink {
                     ),
                 );
             }
-            for t in ev.tokens {
+            for tok in ev.tokens {
                 self.typed = self.typed.saturating_add(1);
-                self.keys.push(out, t);
+                self.keys.push(out, tok);
             }
             if let Some(ptr) = ev.pointer {
                 self.moves = self.moves.saturating_add(1);
@@ -1346,13 +1413,21 @@ impl HidSink {
                 }
             }
         }
+        // Every 25 key presses: how it types so far.
+        if let Some(s) = self.timing.due() {
+            out.fields("KEYSTATS", &s.fields());
+        }
     }
 
-    /// Ends the KEY second and writes the pointer summary every half second.
+    /// Ends the KEY second, writes the pointer summary every half second, and says lock-key
+    /// probing once its window has closed.
     fn tick(&mut self, out: &Out) {
         self.keys.tick(out);
         if self.moves > 0 && crate::win::tick_ms().saturating_sub(self.last_mouse) > 500 {
             self.mouse_line(out);
+        }
+        if let Some(text) = self.locks.poll(qpc_us()) {
+            probe_line(out, "locks", "probed", text);
         }
     }
 
@@ -1370,11 +1445,164 @@ impl HidSink {
         self.last_mouse = crate::win::tick_ms();
     }
 
-    /// Writes everything still held.
+    /// Writes everything still held, then the lock-key verdict if one is pending and the
+    /// final KEYSTATS (when anything was typed).
     fn finish(&mut self, out: &Out) {
         self.keys.flush(out);
         if self.moves > 0 {
             self.mouse_line(out);
+        }
+        if let Some(text) = self.locks.finish() {
+            probe_line(out, "locks", "probed", text);
+        }
+        if self.timing.presses() > 0 {
+            out.fields("KEYSTATS", &self.timing.stats().fields());
+        }
+    }
+}
+
+/// Where the LED challenge's output reports go: the first keyboard interface whose report
+/// descriptor declares LEDs. They are the only thing ever written to a captured HID device.
+struct LedTarget {
+    handle: usize,
+    iface: u8,
+    intr_out: Option<u8>,
+    leds: super::hidcap::LedReport,
+}
+
+impl LedTarget {
+    /// Sets the keyboard's LEDs to `bits` (Num 0x01, Caps 0x02, Scroll 0x04) as a host does:
+    /// the output report on the interface's interrupt OUT pipe if it has one, else HID
+    /// SET_REPORT (Output) on the control pipe. Both are logged as packets.
+    fn write(&self, out: &Out, bits: u8) -> Result<(), String> {
+        use windows_sys::Win32::Devices::Usb::{
+            WINUSB_INTERFACE_HANDLE, WINUSB_SETUP_PACKET, WinUsb_ControlTransfer, WinUsb_WritePipe,
+        };
+        let mut report = self.leds.report(bits); // at most 65 bytes
+        let len = report.len();
+        let h = self.handle as WINUSB_INTERFACE_HANDLE;
+        if let Some(ep) = self.intr_out {
+            out.pkt("out", ep, "intr", 0x03, None, &report);
+            let mut n = 0u32;
+            let ok = unsafe {
+                WinUsb_WritePipe(h, ep, report.as_ptr(), len as u32, &mut n, std::ptr::null())
+            } != 0;
+            return match (ok, n as usize == len) {
+                (true, true) => Ok(()),
+                (true, false) => Err(format!("it took {n} of the report's {len} bytes")),
+                (false, _) => Err(format!("error {}", last())),
+            };
+        }
+        // bmRequestType 0x21 (class, interface), SET_REPORT, wValue Output << 8 | report ID.
+        let (value, index) = (0x0200 | self.leds.id as u16, self.iface as u16);
+        let setup = [
+            0x21,
+            0x09,
+            value as u8,
+            (value >> 8) as u8,
+            index as u8,
+            (index >> 8) as u8,
+            len as u8,
+            (len >> 8) as u8,
+        ];
+        out.pkt("out", 0x00, "ctrl", 0x03, Some(&setup), &report);
+        let packet = WINUSB_SETUP_PACKET {
+            RequestType: 0x21,
+            Request: 0x09,
+            Value: value,
+            Index: index,
+            Length: len as u16,
+        };
+        let mut got = 0u32;
+        if unsafe {
+            WinUsb_ControlTransfer(
+                h,
+                packet,
+                report.as_mut_ptr(),
+                len as u32,
+                &mut got,
+                std::ptr::null(),
+            )
+        } == 0
+        {
+            return Err(format!("error {}", last()));
+        }
+        out.pkt("in", 0x80, "ctrl", 0x03, Some(&setup), &[]);
+        Ok(())
+    }
+}
+
+/// The capture's LED challenge and where it writes: the first keyboard interface whose report
+/// descriptor declares an LED output report. A device that types but has none is told so
+/// (PROBE led skipped); a device with no keyboard at all gets no challenge and no line.
+fn led_challenge(
+    hids: &[InPipe],
+    started: u64,
+) -> (Option<LedTarget>, super::keyprobe::LedChallenge) {
+    use super::hidcap::MAX_LED_REPORT;
+    use super::keyprobe::LedChallenge;
+    let typing = hids.iter().any(|p| {
+        p.map
+            .as_ref()
+            .is_some_and(|m| m.reports.iter().any(|r| r.keys))
+    });
+    let Some((p, leds)) = hids.iter().find_map(|p| Some((p, p.map.as_ref()?.leds?))) else {
+        let c = if typing {
+            LedChallenge::skipped(
+                "no keyboard interface with a readable report descriptor declares an LED output report",
+            )
+        } else {
+            LedChallenge::none()
+        };
+        return (None, c);
+    };
+    if leds.len > MAX_LED_REPORT {
+        let why = format!(
+            "its LED output report is {} bytes, longer than any keyboard's",
+            leds.len
+        );
+        return (None, LedChallenge::skipped(why));
+    }
+    if p.intr_out.is_none() {
+        // SET_REPORT goes on the control pipe: never forever, 1 s per write.
+        use windows_sys::Win32::Devices::Usb::{PIPE_TRANSFER_TIMEOUT, WinUsb_SetPipePolicy};
+        let timeout = 1000u32;
+        unsafe {
+            WinUsb_SetPipePolicy(
+                p.handle as _,
+                0,
+                PIPE_TRANSFER_TIMEOUT,
+                4,
+                &timeout as *const u32 as *const _,
+            )
+        };
+    }
+    let target = LedTarget {
+        handle: p.handle,
+        iface: p.iface,
+        intr_out: p.intr_out,
+        leds,
+    };
+    (Some(target), LedChallenge::new(started, leds.available()))
+}
+
+/// Does what the LED challenge asks now: sends the LED reports it is due (each change timed
+/// from when its write began: it cannot reach the device earlier) and says its verdict.
+fn led_drive(out: &Out, led: &mut super::keyprobe::LedChallenge, target: Option<&LedTarget>) {
+    use super::keyprobe::Action;
+    // Bounded: each poll idles, says something, or sends (answered before the next poll).
+    for _ in 0..4 {
+        match led.poll(qpc_us()) {
+            Action::Idle => return,
+            Action::Send(bits) => {
+                let t = qpc_us();
+                match target.map(|x| x.write(out, bits)) {
+                    Some(Ok(())) => led.sent(bits, t),
+                    Some(Err(e)) => led.failed(&e),
+                    None => led.failed("there is no LED report to send"),
+                }
+            }
+            Action::Probe(verdict, text) => probe_line(out, "led", verdict, text),
         }
     }
 }
@@ -1462,7 +1690,12 @@ pub fn session(
         );
         // Bounded: if a device floods, its readers wait (the device is simply not read faster);
         // memory never grows without limit. The capture keeps running.
-        let (tx, rx) = std::sync::mpsc::sync_channel::<(usize, Vec<u8>)>(4096);
+        // Each read goes with when it completed (qpc µs): keystroke timing and the LED
+        // challenge count from the transfers themselves, not from when they are handled.
+        let (tx, rx) = std::sync::mpsc::sync_channel::<(usize, Vec<u8>, u64)>(4096);
+        // When the HID readers started (first_key_ms, lock-key probing and the challenge's
+        // quiet clock count from here).
+        let hid_started = qpc_us();
         // Every reader with what it reads, so one that dies is named (M6).
         let mut threads: Vec<(String, std::thread::JoinHandle<()>)> = Vec::new();
         for (idx, hif) in hids.iter().enumerate() {
@@ -1492,7 +1725,9 @@ pub fn session(
                         if ok {
                             // HID: an empty packet ends a transfer too, so it is passed on.
                             let got = (got as usize).min(buf.len());
-                            if (got > 0 || hid) && tx.send((idx, buf[..got].to_vec())).is_err() {
+                            if (got > 0 || hid)
+                                && tx.send((idx, buf[..got].to_vec(), qpc_us())).is_err()
+                            {
                                 break;
                             }
                             continue;
@@ -1575,22 +1810,30 @@ pub fn session(
         let keep_open = hids.is_empty().then(|| tx.clone());
         drop(tx);
         let mut transfers = Transfers::default();
-        let mut sink = HidSink::new();
+        let (led_target, led) = led_challenge(&hids, hid_started);
+        let mut sink = HidSink::new(hid_started, led);
         // Runs until you stop it (the app closes our stdin) or the device is really gone. No time
         // or volume limit: the app caps what it keeps on screen.
         let end_reason = loop {
             if stop.load(Ordering::Acquire) {
                 break "stopped by you";
             }
-            match rx.recv_timeout(std::time::Duration::from_millis(250)) {
-                Ok((idx, data)) => {
+            // Shorter waits when an LED challenge step is due sooner, so each LED state lasts
+            // its 3 s and no longer.
+            let wait = sink
+                .led
+                .due()
+                .map_or(250_000, |d| d.saturating_sub(qpc_us()))
+                .clamp(1_000, 250_000);
+            match rx.recv_timeout(std::time::Duration::from_micros(wait)) {
+                Ok((idx, data, at)) => {
                     let p = &hids[idx];
                     if !data.is_empty() {
                         out.pkt("in", p.pipe, p.kind, p.class, None, &data);
                     }
                     if p.map.is_some() {
                         if let Some(t) = transfers.add(idx, p, &data) {
-                            sink.transfer(out, idx, p, &t);
+                            sink.transfer(out, idx, p, &t, at);
                         }
                     }
                 }
@@ -1604,10 +1847,28 @@ pub fn session(
                 }
             }
             sink.tick(out);
+            if !stop.load(Ordering::Acquire) {
+                led_drive(out, &mut sink.led, led_target.as_ref());
+            }
         };
+        // The LED challenge ends here, whatever it was doing: LEDs back off, then its verdict.
+        for a in sink.led.finish() {
+            match a {
+                super::keyprobe::Action::Send(bits) => {
+                    if let Some(x) = &led_target {
+                        let _ = x.write(out, bits);
+                    }
+                }
+                super::keyprobe::Action::Probe(verdict, text) => {
+                    probe_line(out, "led", verdict, text)
+                }
+                super::keyprobe::Action::Idle => {}
+            }
+        }
         // A report still half-sent is decoded as far as it goes.
+        let now = qpc_us();
         for (idx, t) in transfers.rest() {
-            sink.transfer(out, idx, &hids[idx], &t);
+            sink.transfer(out, idx, &hids[idx], &t, now);
         }
         sink.finish(out);
         let keys = sink.typed;
