@@ -650,6 +650,7 @@ fn check_fs(dev: &mut dyn Blocks, l: &Layout, label: &str, c: &mut Check) {
         max_entries: 64,
         max_depth: 4,
         max_read_bytes: 16 << 20,
+        now_unix: None,
     };
     let mut vols = Vec::new();
     let mut entries = Vec::new();
@@ -658,11 +659,19 @@ fn check_fs(dev: &mut dyn Blocks, l: &Layout, label: &str, c: &mut Check) {
     // What is read back comes from the device: diskfs treats it as hostile and never panics,
     // and a panic would only fail this check.
     let scanned = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        diskfs::scan(dev, &limits, &mut |f| match f {
+        diskfs::scan(dev, &limits, &mut |f| {
+            match f {
             Found::Volume(v) => vols.push(v),
             Found::Entry(e) => entries.push(e.path),
             Found::Incomplete(r) => gaps.push(r),
             Found::Note(n) => notes.push(n),
+            // Data left outside the new volume (no wipe): said, not a failed check.
+            Found::Gap(g) if g.nonzero => notes.push(format!(
+                "old data remains outside the new volume: {} block(s) at LBA {} ({}); Wipe clears it",
+                g.sectors, g.start_lba, g.kind
+            )),
+            Found::Gap(_) => {}
+        }
         })
     }));
     for n in notes {
@@ -1162,7 +1171,7 @@ mod tests {
             Found::Volume(v) => vols.push(v),
             Found::Entry(_) => entries += 1,
             Found::Incomplete(r) => gaps.push(r),
-            Found::Note(_) => {}
+            Found::Note(_) | Found::Gap(_) => {}
         });
         (vols, entries, gaps)
     }
