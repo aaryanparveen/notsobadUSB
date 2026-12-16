@@ -513,8 +513,7 @@ pub fn code_digits(
 /// device, the way out (its code, or unplugging it), what it tried to type, the countdown.
 pub fn takeover(app: &mut App, ctx: &Context, ui: &mut Ui, area: Rect) {
     let p = ui.painter().clone();
-    // Block clicks to everything below. A click outside the card ends the danger and trusts
-    // what it was about until unplugged.
+    // Block clicks to everything below.
     let scrim = ui.interact(
         area,
         ui.id().with("takeover-block"),
@@ -573,7 +572,6 @@ pub fn takeover(app: &mut App, ctx: &Context, ui: &mut Ui, area: Rect) {
     {
         app.model.takeover = false;
         app.model.muted = true;
-        // The danger ends and what it was about is trusted until unplugged.
         let roots: Vec<String> = app
             .model
             .devices

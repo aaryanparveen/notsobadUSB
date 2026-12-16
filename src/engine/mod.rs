@@ -1286,8 +1286,6 @@ impl Engine {
         hook::request_reinstall(true);
     }
 
-    /// The alarm card was clicked away: the devices it was about are trusted until unplugged,
-    /// and every hold and block ends (the keys come back, no lock countdown).
     pub fn dismiss_alarm(&self, roots: &[String]) {
         for r in roots {
             self.trust_root_for_session(r);
