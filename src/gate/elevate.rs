@@ -485,6 +485,34 @@ pub fn cli(args: &[String]) -> u32 {
                 Err(e) => fail(&format!("RESULT: FAIL: {e}")),
             }
         }
+        // Takes a device off the allow list (tightens only, so any elevated copy may run it).
+        "untrust" => {
+            let Some(id) = args
+                .get(1)
+                .filter(|i| super::safe_instance_id(i) && args.len() == 2)
+            else {
+                return fail("usage: --gate untrust <USB instance id>");
+            };
+            // Forgetting it on unplug is the service's job: make sure it runs.
+            if policy::phase() == policy::Phase::On
+                && super::service::status() != super::service::SvcState::Running
+            {
+                let _ = super::service::start();
+            }
+            let _g = match take_lock() {
+                Ok(l) => l,
+                Err(code) => return code,
+            };
+            match policy::untrust(id, &mut log) {
+                Ok(n) => {
+                    console(&format!(
+                        "untrusted at the gate ({n} allow entries removed)"
+                    ));
+                    EXIT_OK
+                }
+                Err(e) => fail(&e),
+            }
+        }
         // Everything below loosens or sets security state: only from the installed copy.
         _ if !running_installed() => {
             fail("refused: enable and approve run only from the installed copy in Program Files")

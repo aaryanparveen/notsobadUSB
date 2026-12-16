@@ -541,6 +541,11 @@ impl App {
             e.set_trusted(self.settings.trusted.iter().cloned());
         }
         self.save_settings();
+        // The quarantine gate too: otherwise it still lets the device straight in (it allows
+        // what was plugged in when it was turned on, and what you approved for good).
+        if self.model.gate.enabled && crate::gate::safe_instance_id(id) {
+            self.gate_run("untrust", format!("--gate untrust \"{id}\""));
+        }
     }
 
     /// Right-click "Trust": exempt the whole device from the shield for good, and if it is
@@ -1009,6 +1014,7 @@ impl App {
                     match action.as_str() {
                         "enable" => "on, self-test passed".to_string(),
                         "disable" => "off, policy restored".to_string(),
+                        "untrust" => "it waits here next time it's plugged in".to_string(),
                         _ => "approved".to_string(),
                     },
                 ),

@@ -924,6 +924,70 @@ fn approve_inner(instance: &str, mode: Mode, log: Log) -> Result<Approved, Strin
     Ok((added, pending, failed))
 }
 
+/// Untrust at the gate: the device and its functions come off the allow list (whether they
+/// were there since the gate was turned on or approved for good). Plugged in, it keeps working
+/// (never retroactive) and is forgotten when unplugged, like a one-time approval; unplugged,
+/// it is forgotten now. Either way its next plug-in waits at the gate. Returns how many allow
+/// entries were removed.
+pub fn untrust(root: &str, log: Log) -> Result<usize, String> {
+    recover(log)?;
+    if phase() != Phase::On {
+        // Off: nothing is allowed; turning it on forgets unplugged devices you don't keep.
+        return Ok(0);
+    }
+    let up = root.to_uppercase();
+    if !super::safe_instance_id(root) || !is_usb_device_root(&up) {
+        return Err("not a USB device".into());
+    }
+    let (ids, on_list) = untrust_ids(&up);
+    remove_allows(&ids)?;
+    for id in &on_list {
+        log(&format!("untrusted {id}"));
+    }
+    if cfg::locate(&up, false).is_some() {
+        // The service forgets it on unplug (see revoke_once).
+        let k = reg::create(ONCE_KEY).map_err(|e| format!("once key: error {e}"))?;
+        let mut all = k.multi(&up);
+        all.extend(
+            ids.iter()
+                .filter(|i| !all.contains(i))
+                .cloned()
+                .collect::<Vec<_>>(),
+        );
+        k.set_multi(&up, &all)
+            .map_err(|e| format!("once record: error {e}"))?;
+        k.flush();
+        log("untrusted while plugged in: forgotten when unplugged");
+    } else {
+        uninstall_nodes(&ids);
+        log("untrusted: forgotten now");
+    }
+    sync(log);
+    Ok(on_list.len())
+}
+
+/// What untrusting `up` (a USB device root, upper-case) covers: the device and its functions
+/// (through Windows' stored parent links, kept for unplugged devices too), and which of them
+/// are on the allow list. Read-only.
+fn untrust_ids(up: &str) -> (Vec<String>, Vec<String>) {
+    let allowed = reg::read_list(&list_path(ALLOW_IDS));
+    let mut candidates: Vec<String> = allowed.clone();
+    if let Some(dn) = cfg::locate(up, false) {
+        let mut nodes = Vec::new();
+        subtree(dn, &mut nodes);
+        candidates.extend(nodes.into_iter().map(|(_, id)| id));
+    }
+    let ids: Vec<String> = with_children(&[up.to_string()].into_iter().collect(), &candidates)
+        .into_iter()
+        .collect();
+    let on_list: Vec<String> = allowed
+        .iter()
+        .filter(|a| ids.contains(&a.to_uppercase()))
+        .cloned()
+        .collect();
+    (ids, on_list)
+}
+
 /// Revokes a one-time approval: removes only the allow entries it added and uninstalls those
 /// nodes, so the next plug is checked again (policy never re-checks an installed device).
 pub fn revoke_once(root: &str, log: Log) {
@@ -1119,6 +1183,22 @@ mod tests {
 
 #[cfg(test)]
 mod root_tests {
+    /// Dry run on this machine: what untrusting the device in NSB_ROOT would cover (run with
+    /// --ignored; reads only).
+    #[test]
+    #[ignore]
+    fn untrust_dry_run() {
+        let root = std::env::var("NSB_ROOT").unwrap_or_default().to_uppercase();
+        let (ids, on_list) = super::untrust_ids(&root);
+        println!("covers {}:", ids.len());
+        for i in &ids {
+            println!("  {i}");
+        }
+        println!("on the allow list {}:", on_list.len());
+        for i in &on_list {
+            println!("  {i}");
+        }
+    }
     #[test]
     fn device_root_ignores_the_device_chosen_serial() {
         assert!(super::is_usb_device_root(r"USB\VID_1234&PID_5678\X&MI_00"));
