@@ -593,6 +593,58 @@ pub fn app_icon(size: usize) -> egui::IconData {
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// Writes assets/app.ico (the exe's icon, compiled in by build.rs) from the same pixel
+    /// art as the window icon: `cargo test --lib write_app_icon -- --ignored`.
+    #[test]
+    #[ignore]
+    fn write_app_icon() {
+        let sizes = [16usize, 20, 24, 32, 40, 48, 64, 96, 128, 256];
+        let images: Vec<Vec<u8>> = sizes
+            .iter()
+            .map(|&n| {
+                let rgba = app_icon(n).rgba;
+                // A 32-bit DIB: header, BGRA rows bottom-up, then an all-zero AND mask.
+                let mut d = Vec::new();
+                for v in [40u32, n as u32, 2 * n as u32] {
+                    d.extend_from_slice(&v.to_le_bytes());
+                }
+                d.extend_from_slice(&1u16.to_le_bytes());
+                d.extend_from_slice(&32u16.to_le_bytes());
+                let mask_row = n.div_ceil(32) * 4;
+                for v in [0u32, (n * n * 4 + mask_row * n) as u32, 0, 0, 0, 0] {
+                    d.extend_from_slice(&v.to_le_bytes());
+                }
+                for y in (0..n).rev() {
+                    for x in 0..n {
+                        let i = (y * n + x) * 4;
+                        d.extend_from_slice(&[rgba[i + 2], rgba[i + 1], rgba[i], rgba[i + 3]]);
+                    }
+                }
+                d.extend(std::iter::repeat_n(0u8, mask_row * n));
+                d
+            })
+            .collect();
+        let mut ico = Vec::new();
+        ico.extend_from_slice(&[0, 0, 1, 0]);
+        ico.extend_from_slice(&(sizes.len() as u16).to_le_bytes());
+        let mut offset = 6 + 16 * sizes.len();
+        for (&n, img) in sizes.iter().zip(&images) {
+            let b = if n >= 256 { 0 } else { n as u8 };
+            ico.extend_from_slice(&[b, b, 0, 0]);
+            ico.extend_from_slice(&1u16.to_le_bytes());
+            ico.extend_from_slice(&32u16.to_le_bytes());
+            ico.extend_from_slice(&(img.len() as u32).to_le_bytes());
+            ico.extend_from_slice(&(offset as u32).to_le_bytes());
+            offset += img.len();
+        }
+        for img in &images {
+            ico.extend_from_slice(img);
+        }
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/app.ico");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, ico).unwrap();
+    }
+
     #[test]
     fn bayer4_is_a_permutation() {
         let b = bayer(4);
