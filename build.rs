@@ -81,7 +81,10 @@ END
 
 /// The newest x64 rc.exe of an installed Windows 10/11 SDK (or RC from the environment).
 fn find_rc() -> Option<PathBuf> {
-    if let Some(p) = std::env::var_os("RC").map(PathBuf::from).filter(|p| p.is_file()) {
+    if let Some(p) = std::env::var_os("RC")
+        .map(PathBuf::from)
+        .filter(|p| p.is_file())
+    {
         return Some(p);
     }
     let kits = Path::new(r"C:\Program Files (x86)\Windows Kits\10\bin");

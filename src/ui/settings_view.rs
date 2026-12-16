@@ -239,17 +239,6 @@ pub fn show(app: &mut App, ctx: &Context, ui: &mut Ui, r: Rect) {
                 x,
                 &mut y,
                 w,
-                "Alarm sound",
-                "while a keyboard is locked",
-                &mut s.sounds,
-                "a4",
-            );
-            changed |= switch(
-                ui,
-                &p,
-                x,
-                &mut y,
-                w,
                 "Bring the window up on a threat",
                 "topmost takeover",
                 &mut s.alert_window,

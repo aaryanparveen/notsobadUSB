@@ -20,7 +20,6 @@ pub struct Settings {
     // App
     pub start_with_windows: bool,
     pub close_to_tray: bool,
-    pub sounds: bool,
     pub alert_window: bool,
     /// Delete the app's logs and saved reports when it closes (and any left by a crash when
     /// it starts). Settings and trusted devices are kept.
@@ -53,7 +52,6 @@ impl Default for Settings {
             lock_on_burst: true,
             start_with_windows: false,
             close_to_tray: true,
-            sounds: true,
             alert_window: true,
             wipe_on_exit: true,
             run_as_admin: true,
@@ -113,7 +111,6 @@ impl Settings {
                 }
                 "start_with_windows" => s.start_with_windows = b(v).unwrap_or(s.start_with_windows),
                 "close_to_tray" => s.close_to_tray = b(v).unwrap_or(s.close_to_tray),
-                "sounds" => s.sounds = b(v).unwrap_or(s.sounds),
                 "alert_window" => s.alert_window = b(v).unwrap_or(s.alert_window),
                 "wipe_on_exit" => s.wipe_on_exit = b(v).unwrap_or(s.wipe_on_exit),
                 "run_as_admin" => s.run_as_admin = b(v).unwrap_or(s.run_as_admin),
@@ -170,7 +167,6 @@ impl Settings {
         kv("lock_on_burst", self.lock_on_burst.to_string());
         kv("start_with_windows", self.start_with_windows.to_string());
         kv("close_to_tray", self.close_to_tray.to_string());
-        kv("sounds", self.sounds.to_string());
         kv("alert_window", self.alert_window.to_string());
         kv("wipe_on_exit", self.wipe_on_exit.to_string());
         kv("run_as_admin", self.run_as_admin.to_string());

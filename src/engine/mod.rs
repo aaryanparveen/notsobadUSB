@@ -1286,6 +1286,17 @@ impl Engine {
         hook::request_reinstall(true);
     }
 
+    /// The alarm card was clicked away: the devices it was about are trusted until unplugged,
+    /// and every hold and block ends (the keys come back, no lock countdown).
+    pub fn dismiss_alarm(&self, roots: &[String]) {
+        for r in roots {
+            self.trust_root_for_session(r);
+        }
+        self.shared.release_keyboards();
+        self.shared.clear_all();
+        self.shared.threat.store(false, Release);
+    }
+
     /// Ends the current block immediately (user override). Refused for threats, like `disarm`.
     pub fn release(&self) -> bool {
         if self.release_locked() {
@@ -1392,6 +1403,26 @@ impl Engine {
     /// switches off its keyboard/mouse functions, and if it is switched off right now it is
     /// switched back on. Saved for good only if it has a unique serial number; otherwise
     /// until it is unplugged.
+    /// Trusts the device until it is unplugged, never saved: the functions it has now, a
+    /// switched-off one is switched back on, and its held keyboards are let go.
+    pub fn trust_root_for_session(&self, root: &str) {
+        let up = root.to_uppercase();
+        let mut functions = Vec::new();
+        if let Some(dn) = crate::device::cfg::locate(&up, false) {
+            descendants(dn, &mut functions);
+        }
+        for f in &functions {
+            self.shared.trust_function_for_session(&f.to_uppercase());
+        }
+        if self.shared.is_switched_off(&up) {
+            if let Ok(mut p) = self.shared.trust_pending.lock() {
+                p.insert(up.clone(), tick_ms());
+            }
+            self.allow_switched_off(&up);
+        }
+        self.shared.release_keyboards_under(&up);
+    }
+
     pub fn trust_root(&self, root: &str) {
         let up = root.to_uppercase();
         // Trust covers the functions the device has now (exact instance IDs), never ones it

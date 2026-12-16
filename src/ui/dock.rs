@@ -513,8 +513,8 @@ pub fn code_digits(
 /// device, the way out (its code, or unplugging it), what it tried to type, the countdown.
 pub fn takeover(app: &mut App, ctx: &Context, ui: &mut Ui, area: Rect) {
     let p = ui.painter().clone();
-    // Block clicks to everything below; a click outside the alarm card closes the alarm
-    // (and silences it). The hold itself keeps going.
+    // Block clicks to everything below. A click outside the card ends the danger and trusts
+    // what it was about until unplugged.
     let scrim = ui.interact(
         area,
         ui.id().with("takeover-block"),
@@ -564,7 +564,7 @@ pub fn takeover(app: &mut App, ctx: &Context, ui: &mut Ui, area: Rect) {
     }
     h += 24.0 + if held { 20.0 } else { 44.0 }; // the other way out
     h += 32.0 + 24.0 + 24.0 + 44.0; // rule, label, what it typed
-    h += 24.0 + 28.0 + 28.0; // countdown and mute, bottom padding
+    h += 24.0 + 28.0 + 28.0; // countdown, bottom padding
     let r = Rect::from_center_size(area.center(), vec2(w, h.min(area.height() - 24.0)));
     if scrim.clicked()
         && scrim
@@ -573,6 +573,26 @@ pub fn takeover(app: &mut App, ctx: &Context, ui: &mut Ui, area: Rect) {
     {
         app.model.takeover = false;
         app.model.muted = true;
+        // The danger ends and what it was about is trusted until unplugged.
+        let roots: Vec<String> = app
+            .model
+            .devices
+            .iter()
+            .filter(|d| d.present && (d.held_keyboard || d.burst.is_some()))
+            .map(|d| d.id.to_uppercase())
+            .collect();
+        if let Some(e) = app.engine.clone() {
+            e.dismiss_alarm(&roots);
+        }
+        for d in app.model.devices.iter_mut() {
+            if roots.contains(&d.id.to_uppercase()) {
+                d.held_keyboard = false;
+                d.burst = None;
+            }
+        }
+        for r in roots {
+            app.model.trusted_session.insert(r);
+        }
         return;
     }
     let p = p.with_clip_rect(r);
@@ -737,7 +757,7 @@ pub fn takeover(app: &mut App, ctx: &Context, ui: &mut Ui, area: Rect) {
     }
     y += 44.0;
 
-    // When Windows locks (or the keys come back), and the alarm sound.
+    // When Windows locks (or the keys come back).
     y += 24.0;
     app.gfx.icon(ctx, &p, pos2(x, y + 8.0), "lock", 1.0, T2, 2);
     let mut j = egui::text::LayoutJob::default();
@@ -758,27 +778,6 @@ pub fn takeover(app: &mut App, ctx: &Context, ui: &mut Ui, area: Rect) {
     j.append(&fmt_mmss(left_ms), 0.0, fmt(ui_strong(16.0), VERM));
     let g = ctx.fonts(|f| f.layout_job(j));
     p.galley(pos2(x + 20.0, y + 14.0 - g.size().y / 2.0), g, T2);
-    let mute_label = if app.model.muted { "Muted" } else { "Mute" };
-    let mw = widgets::button_w(ctx, mute_label, true, true);
-    let mr = Rect::from_min_size(pos2(x + cw - mw + 10.0, y), vec2(mw, 28.0));
-    let mut cx = Cx {
-        ctx,
-        gfx: &mut app.gfx,
-    };
-    if widgets::button(
-        &mut cx,
-        ui,
-        &p,
-        mr,
-        mute_label,
-        Some("speaker"),
-        Btn::Ghost,
-        "mute",
-    )
-    .clicked()
-    {
-        app.model.muted = !app.model.muted;
-    }
 }
 
 fn ui_f(s: f32) -> egui::FontId {

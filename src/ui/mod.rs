@@ -181,7 +181,6 @@ pub struct App {
     pub show_settings: bool,
     quitting: bool,
     was_takeover: bool,
-    last_alarm: u64,
     pub prop_filter: String,
     /// The bottom dock (timeline, last hold) folded to its header; kept for the session.
     pub dock_collapsed: bool,
@@ -410,7 +409,6 @@ impl App {
             show_settings: false,
             quitting: false,
             was_takeover: false,
-            last_alarm: 0,
             prop_filter: String::new(),
             dock_collapsed: false,
             capture_procs: Default::default(),
@@ -436,7 +434,6 @@ impl App {
         install_style(&cc.egui_ctx);
         let mut settings = Settings {
             close_to_tray: false,
-            sounds: false,
             alert_window: false,
             start_with_windows: false,
             ..Settings::default()
@@ -480,7 +477,6 @@ impl App {
             show_packets: dev.view == shot::View::Packets,
             quitting: false,
             was_takeover: false,
-            last_alarm: 0,
             prop_filter: String::new(),
             dock_collapsed: dev.fold,
             capture_procs: Default::default(),
@@ -1164,17 +1160,6 @@ impl App {
         }
     }
 
-    fn alarm(&mut self) {
-        if self.engine.is_none() || !self.settings.sounds || self.model.muted {
-            return;
-        }
-        let now = crate::win::tick_ms();
-        if now.saturating_sub(self.last_alarm) > 2500 {
-            self.last_alarm = now;
-            unsafe { windows_sys::Win32::System::Diagnostics::Debug::MessageBeep(0x10) };
-        }
-    }
-
     fn title_bar(&mut self, ctx: &Context, ui: &mut egui::Ui, rect: Rect) {
         let p = ui.painter().clone();
         let tone = self.tone();
@@ -1400,9 +1385,6 @@ impl eframe::App for App {
             ctx.send_viewport_cmd(ViewportCommand::WindowLevel(egui::WindowLevel::Normal));
         }
         self.was_takeover = takeover;
-        if takeover {
-            self.alarm();
-        }
 
         // A device the quarantine gate is holding: bring the window forward once and show
         // its card. The held device has no driver, so it cannot type into the window.
