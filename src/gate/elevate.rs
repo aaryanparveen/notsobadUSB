@@ -493,11 +493,15 @@ pub fn cli(args: &[String]) -> u32 {
             else {
                 return fail("usage: --gate untrust <USB instance id>");
             };
-            // Forgetting it on unplug is the service's job: make sure it runs.
+            // Forgetting it on unplug is the service's job: make sure it runs (as approve does;
+            // it takes the lock at start, so before ours).
             if policy::phase() == policy::Phase::On
                 && super::service::status() != super::service::SvcState::Running
             {
-                let _ = super::service::start();
+                if let Err(e) = super::service::install(true) {
+                    console(&format!("could not start the service: {e}"));
+                }
+                std::thread::sleep(std::time::Duration::from_millis(500));
             }
             let _g = match take_lock() {
                 Ok(l) => l,
@@ -508,6 +512,14 @@ pub fn cli(args: &[String]) -> u32 {
                     console(&format!(
                         "untrusted at the gate ({n} allow entries removed)"
                     ));
+                    if crate::device::cfg::locate(id, false).is_some()
+                        && policy::phase() == policy::Phase::On
+                        && super::service::status() != super::service::SvcState::Running
+                    {
+                        return fail(
+                            "It is off the allow list, but the notsobadUSB service is not running, so Windows forgets it only once the service runs again. Until then, plugging it back in skips the gate.",
+                        );
+                    }
                     EXIT_OK
                 }
                 Err(e) => fail(&e),

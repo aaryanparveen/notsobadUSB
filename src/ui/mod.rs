@@ -184,6 +184,8 @@ pub struct App {
     pub prop_filter: String,
     /// The bottom dock (timeline, last hold) folded to its header; kept for the session.
     pub dock_collapsed: bool,
+    /// Devices to take off the quarantine gate's allow list, run one at a time.
+    untrust_queue: Vec<String>,
     /// The running capture helper (device ID, process), if any. Only one at a time.
     /// Running capture helpers by device ID (one per captured device).
     pub capture_procs: std::collections::HashMap<String, std::process::Child>,
@@ -411,6 +413,7 @@ impl App {
             was_takeover: false,
             prop_filter: String::new(),
             dock_collapsed: false,
+            untrust_queue: Vec::new(),
             capture_procs: Default::default(),
             show_packets: false,
             packet_scope_all: true,
@@ -479,6 +482,7 @@ impl App {
             was_takeover: false,
             prop_filter: String::new(),
             dock_collapsed: dev.fold,
+            untrust_queue: Vec::new(),
             capture_procs: Default::default(),
             packet_scope_all: true,
             packet_filter: String::new(),
@@ -544,8 +548,18 @@ impl App {
         // The quarantine gate too: otherwise it still lets the device straight in (it allows
         // what was plugged in when it was turned on, and what you approved for good).
         if self.model.gate.enabled && crate::gate::safe_instance_id(id) {
-            self.gate_run("untrust", format!("--gate untrust \"{id}\""));
+            self.untrust_queue.push(id.to_string());
+            self.run_untrust_queue();
         }
+    }
+
+    /// The next queued gate untrust, once no other gate command is running.
+    fn run_untrust_queue(&mut self) {
+        if self.model.gate_busy || self.untrust_queue.is_empty() {
+            return;
+        }
+        let id = self.untrust_queue.remove(0);
+        self.gate_run("untrust", format!("--gate untrust \"{id}\""));
     }
 
     /// Right-click "Trust": exempt the whole device from the shield for good, and if it is
@@ -1355,6 +1369,7 @@ impl eframe::App for App {
         }
         self.drain(ctx);
         self.model.pump();
+        self.run_untrust_queue();
         self.poll_save(ctx);
         if self
             .model
