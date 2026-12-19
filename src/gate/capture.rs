@@ -56,9 +56,9 @@ fn problem(instance: &str) -> Option<u32> {
     (unsafe { CM_Get_DevNode_Status(&mut st, &mut pr, dn, 0) } == 0).then_some(pr)
 }
 
-struct DevInfo {
-    set: HDEVINFO,
-    dev: SP_DEVINFO_DATA,
+pub(super) struct DevInfo {
+    pub(super) set: HDEVINFO,
+    pub(super) dev: SP_DEVINFO_DATA,
 }
 
 impl Drop for DevInfo {
@@ -67,7 +67,7 @@ impl Drop for DevInfo {
     }
 }
 
-fn open(instance: &str) -> Result<DevInfo, String> {
+pub(super) fn open(instance: &str) -> Result<DevInfo, String> {
     let set = unsafe { SetupDiCreateDeviceInfoList(std::ptr::null(), std::ptr::null_mut()) };
     if set == INVALID_HANDLE_VALUE || set == 0 {
         return Err("SetupDiCreateDeviceInfoList failed".into());

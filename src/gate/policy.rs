@@ -819,6 +819,7 @@ pub fn approve(instance: &str, mode: Mode, persist: bool, log: Log) -> Result<Ve
         all.extend(added.iter().cloned());
         k.set_multi(instance, &all)
             .map_err(|e| format!("once record: error {e}"))?;
+        note_arrival(&k, instance);
         k.flush();
         log("one-time approval: revoked when unplugged");
     }
@@ -956,6 +957,7 @@ pub fn untrust(root: &str, log: Log) -> Result<usize, String> {
         );
         k.set_multi(&up, &all)
             .map_err(|e| format!("once record: error {e}"))?;
+        note_arrival(&k, &up);
         k.flush();
         log("untrusted while plugged in: forgotten when unplugged");
     } else {
@@ -991,24 +993,95 @@ fn untrust_ids(up: &str) -> (Vec<String>, Vec<String>) {
 /// Revokes a one-time approval: removes only the allow entries it added and uninstalls those
 /// nodes, so the next plug is checked again (policy never re-checks an installed device).
 pub fn revoke_once(root: &str, log: Log) {
-    use windows_sys::Win32::Devices::DeviceAndDriverInstallation::CM_Uninstall_DevNode;
+    use windows_sys::Win32::Devices::DeviceAndDriverInstallation::{
+        CM_Reenumerate_DevNode, CM_Uninstall_DevNode, DiUninstallDevice,
+    };
     let Some(k) = reg::open(ONCE_KEY, true) else {
         return;
     };
     let mut ids = k.multi(root);
     let _ = remove_allows(&ids);
     ids.sort_by_key(|id| uninstall_rank(id));
+
+    // Plugged back in before it could be forgotten (a quick replug): it would keep its drivers
+    // and never meet the gate again. Remove it now, then have Windows find it again: it is
+    // installed afresh, its allow entries are gone, and the gate holds it.
+    let mut parent = None;
+    if let Some(dn) = cfg::locate(root, false) {
+        parent = cfg::parent(dn);
+        let removed = super::capture::open(root).is_ok_and(|d| {
+            let mut reboot = 0;
+            unsafe { DiUninstallDevice(std::ptr::null_mut(), d.set, &d.dev, 0, &mut reboot) != 0 }
+        });
+        log(&format!(
+            "{root} was back before it could be forgotten: {}",
+            if removed {
+                "removed it so the gate checks it again"
+            } else {
+                "could not remove it (retrying)"
+            }
+        ));
+    }
     for id in &ids {
-        if let Some(dn) = cfg::locate(id, true) {
-            if cfg::locate(id, false).is_none() {
+        if cfg::locate(id, false).is_none() {
+            if let Some(dn) = cfg::locate(id, true) {
                 unsafe { CM_Uninstall_DevNode(dn, 0) };
             }
         }
+    }
+    // Only what is really gone counts as revoked; the rest is kept and tried again.
+    let left: Vec<String> = ids
+        .iter()
+        .filter(|id| cfg::locate(id, true).is_some())
+        .cloned()
+        .collect();
+    for id in ids.iter().filter(|id| !left.contains(id)) {
         log(&format!("revoked {id}"));
     }
-    k.delete_value(root);
+    if left.is_empty() {
+        k.delete_value(root);
+        k.delete_value(&arrival_name(root));
+    } else {
+        log(&format!(
+            "could not forget {} part(s) of {root} yet; trying again",
+            left.len()
+        ));
+        let _ = k.set_multi(root, &left);
+        // Wait for the next unplug or replug rather than retrying every few seconds.
+        note_arrival(&k, root);
+    }
     k.flush();
     sync(log);
+    if let Some(p) = parent {
+        unsafe { CM_Reenumerate_DevNode(p, 0) };
+    }
+}
+
+/// Where a one-time record keeps the root's arrival time when the record was written.
+fn arrival_name(root: &str) -> String {
+    format!("{root}|arrived")
+}
+
+/// The root's last arrival (FILETIME), when Windows has it.
+fn arrival_of(root: &str) -> Option<u64> {
+    use windows_sys::Win32::Devices::Properties::DEVPKEY_Device_LastArrivalDate;
+    let dn = cfg::locate(root, true)?;
+    match cfg::prop(dn, &DEVPKEY_Device_LastArrivalDate)? {
+        cfg::PropValue::FileTime(t) => Some(t),
+        _ => None,
+    }
+}
+
+fn note_arrival(k: &reg::Key, root: &str) {
+    if let Some(t) = arrival_of(root) {
+        let _ = k.set_sz(&arrival_name(root), &t.to_string());
+    }
+}
+
+/// A one-time record is due when its root is unplugged, or was unplugged and plugged back in
+/// since the record was written (its arrival time moved), however quick the replug was.
+fn once_due(present: bool, stored: Option<u64>, now: Option<u64>) -> bool {
+    !present || matches!((stored, now), (Some(a), Some(b)) if a != b)
 }
 
 fn uninstall_nodes(ids: &[String]) {
@@ -1167,7 +1240,13 @@ pub fn unplugged_once() -> Vec<String> {
     k.values()
         .into_iter()
         .map(|(n, _)| n)
-        .filter(|n| cfg::locate(n, false).is_none())
+        .filter(|n| !n.contains('|'))
+        .filter(|n| {
+            let stored = k
+                .sz(&arrival_name(n))
+                .and_then(|s| s.trim().parse::<u64>().ok());
+            once_due(cfg::locate(n, false).is_some(), stored, arrival_of(n))
+        })
         .collect()
 }
 
@@ -1183,6 +1262,18 @@ mod tests {
 
 #[cfg(test)]
 mod root_tests {
+    /// A quick replug (arrival time moved while it stayed present) is due like an unplug.
+    #[test]
+    fn once_records_are_due_on_unplug_or_replug() {
+        assert!(super::once_due(false, Some(1), Some(1)));
+        assert!(super::once_due(false, None, None));
+        assert!(super::once_due(true, Some(1), Some(2)));
+        assert!(!super::once_due(true, Some(1), Some(1)));
+        // Without arrival times, a present device is left alone (never yanked on a guess).
+        assert!(!super::once_due(true, None, Some(2)));
+        assert!(!super::once_due(true, Some(1), None));
+    }
+
     /// Dry run on this machine: what untrusting the device in NSB_ROOT would cover (run with
     /// --ignored; reads only).
     #[test]

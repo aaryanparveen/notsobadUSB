@@ -160,7 +160,7 @@ pub fn state() -> GateState {
         since: ours.as_ref().and_then(|k| k.sz("Since")),
         service: service::status(),
         once: reg::open(ONCE_KEY, false)
-            .map(|k| k.values().len())
+            .map(|k| k.values().iter().filter(|(n, _)| !n.contains('|')).count())
             .unwrap_or(0),
         hid_friendly: ours.as_ref().and_then(|k| k.dword("HidFriendly")) == Some(1),
         // Anything of ours under Program Files or a registered service counts: while the gate
