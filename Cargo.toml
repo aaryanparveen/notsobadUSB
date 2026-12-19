@@ -1,6 +1,6 @@
 [package]
 name = "notsobadusb"
-version = "0.17.0"
+version = "0.18.0"
 edition = "2024"
 rust-version = "1.86"
 description = "BadUSB keystroke-injection shield and deep USB device inspector for Windows"
